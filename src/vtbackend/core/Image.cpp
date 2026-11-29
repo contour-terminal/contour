@@ -57,7 +57,7 @@ namespace
     /// Hands every pool the process creates an identity of its own.
     ///
     /// A counter rather than the pool's address: a closed tab's pool may be freed and a new tab's allocated
-    /// at the same address while the renderer still holds textures, or queued discards, for the old one.
+    /// at the same address while the renderer still holds textures for the old one.
     /// @return The next pool identity, starting at 1 so that zero stays "no pool".
     [[nodiscard]] ImagePoolId nextImagePoolId() noexcept
     {
