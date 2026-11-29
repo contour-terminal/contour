@@ -3414,7 +3414,11 @@ TEST_CASE("the indicator line slides to the tab made active, unless motion is re
     {
         // On its way: not yet over the new tab.
         CHECK(slider.x() < target);
-        QTest::qWait(styleGroup(engine, "motion").property("standard").toInt() + 100);
+        // Waits for the slide to land rather than for its nominal duration: on a loaded runner the
+        // animation's last tick can come after a fixed wait, leaving the line a fraction of a pixel short.
+        auto const duration = styleGroup(engine, "motion").property("standard").toInt();
+        CHECK(QTest::qWaitFor([&] { return slider.x() == target && slider.width() == settled.width(); },
+                              (duration * 10) + 1000));
     }
     // Over: on the new tab, as wide as the line it left; under Reduce Motion at once.
     CHECK(slider.x() == target);
