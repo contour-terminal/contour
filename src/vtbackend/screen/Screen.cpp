@@ -3186,6 +3186,11 @@ void Screen::sixelImage(ImageSize pixelSize, LineOffset lastBandTop, Image::Data
     if (!autoScrollAtBottomMargin)
         return;
 
+    // An image that covers no cell is not drawn, so renderImage() left the cursor where it was rather than
+    // on a last image row the band row below could be measured from.
+    if (extent->lines == LineCount(0) || extent->columns == ColumnCount(0))
+        return;
+
     // With sixel scrolling enabled, leaving sixel mode sets "the text cursor ... to the current sixel
     // cursor position" (VT340 manual, vol. 2, §14.4.1,
     // https://vt100.net/docs/vt3xx-gp/chapter14.html#S14.4.1). The sixel cursor sits at the top of the

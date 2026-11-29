@@ -5195,6 +5195,12 @@ TEST_CASE("Sixel.cursor_ends_on_the_row_of_the_last_band", "[screen][sixel]")
     {
         CHECK(cursorAfterSixel(Cells20, "\033[?80h\033[3;4H"sv, lastBandAt102) == at(0));
     }
+    SECTION("an image that paints nothing leaves the cursor where it was")
+    {
+        // Nothing is drawn, so there is no image row for the cursor to be placed on.
+        CHECK(cursorAfterSixel(Cells20, Origin, "\033Pq\033\\"sv) == at(0));
+        CHECK(cursorAfterSixel(Cells20, Origin, "\033Pq#1\033\\"sv) == at(0));
+    }
 }
 
 TEST_CASE("Sixel.large_image_is_followed_directly_by_text", "[screen][sixel]")
