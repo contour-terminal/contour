@@ -5,11 +5,12 @@
 
 #include <contour/input/Win32AltGrLevel.hpp>
 
+#include <core/Utils.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <array>
 #include <cstddef>
-#include <ranges>
 #include <vector>
 
 using contour::input::AltGrLevel;
@@ -20,7 +21,7 @@ TEST_CASE("the AltGr probe holds Ctrl and Alt, and Shift for the shifted level",
     auto const nonZero = [](ShiftLevel shift) {
         auto const state = contour::input::win32AltGrKeyState(shift);
         auto set = std::vector<std::size_t> {};
-        for (auto const [index, value]: state | std::views::enumerate)
+        for (auto const [index, value]: core::views::enumerate(state))
             if (value != 0)
             {
                 CHECK(value == 0x80);
