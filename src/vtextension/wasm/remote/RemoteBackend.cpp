@@ -25,6 +25,7 @@
 #include <vtextension/ExtensionWorkerPool.hpp>
 #include <vtextension/wasm/WasmBinary.hpp>
 #include <vtextension/wasm/WasmRuntime.hpp>
+#include <vtextension/wasm/remote/CompileCache.hpp>
 #include <vtextension/wasm/remote/CopyPathMemory.hpp>
 #include <vtextension/wasm/remote/HelperIncarnation.hpp>
 #include <vtextension/wasm/remote/HostConnector.hpp>
@@ -130,30 +131,79 @@ namespace
         std::vector<ExportDescription> exports; ///< What it exports, as described.
     };
 
+    /// The parent's compile cache as one runtime's loads consult it: what keys its entries besides a module.
+    struct CacheUse
+    {
+        std::shared_ptr<ICompileCache> cache;          ///< The cache; null for none.
+        proto::CreateRuntime const* runtime = nullptr; ///< What the runtime was created with in each host.
+        /// The host the module runs in (ModuleIdentity::key): code one extension's host compiled is never
+        /// another's to load.
+        std::string_view hostId;
+    };
+
     /// Loads @p bytes in @p incarnation, and checks the description against what the module declares: a host
     /// describing more imports or exports than the module has is not believed.
+    ///
+    /// Through @p use, where the incarnation's engine keeps compiled code (a fingerprint): the Load carries
+    /// what the cache kept for the module, and wants the code back; code a host compiled is kept under the
+    /// parent's own key of what it sent -- the bytes, the fingerprint, the runtime -- never under anything
+    /// the host says, and replaces what was kept, which the host did not take. Kept code too large to send
+    /// is dropped, and the module sent without it. A host that dies over a Load that carried kept code, or
+    /// at any time after it took that code back, has it dropped before its death is counted against the
+    /// extension, so that one bad entry cannot fail the extension until it is reloaded (D116); a host that
+    /// compiled the module drops nothing.
     /// @return The module's description; the host's own error if it refused the module (one of HostRefusals),
     ///         `InvalidComponent` if the module is too large to send, `HostUnavailable` if the host died or
     ///         broke the protocol, a refusal of any other kind included.
     [[nodiscard]] std::expected<LoadedModule, ExtensionError> loadInto(HelperIncarnation& incarnation,
-                                                                       std::span<std::byte const> bytes)
+                                                                       std::span<std::byte const> bytes,
+                                                                       CacheUse const& use)
     {
+        auto const fingerprint = incarnation.artifactFingerprint();
+        auto const key = use.cache && !fingerprint.empty()
+                             ? std::optional { artifactKey(bytes, fingerprint, *use.runtime, use.hostId) }
+                             : std::nullopt;
+        auto kept =
+            key ? use.cache->find(*key).value_or(std::vector<std::byte> {}) : std::vector<std::byte> {};
+        auto carried = !kept.empty();
+        auto const hostFailed = [&] {
+            if (carried)
+                use.cache->drop(*key);
+            return std::unexpected(ExtensionError::HostUnavailable);
+        };
+
         auto const moduleId = incarnation.nextModuleId();
-        auto reply = incarnation.request(proto::Load { .runtimeId = HelperIncarnation::RuntimeId,
-                                                       .moduleId = moduleId,
-                                                       .bytes = { bytes.begin(), bytes.end() } },
-                                         HostStep::Load);
+        auto const send = [&](std::vector<std::byte> artifact) {
+            return incarnation.request(proto::Load { .runtimeId = HelperIncarnation::RuntimeId,
+                                                     .moduleId = moduleId,
+                                                     .bytes = { bytes.begin(), bytes.end() },
+                                                     .artifact = std::move(artifact),
+                                                     .wantArtifact = key ? proto::ArtifactRequest::Wanted
+                                                                         : proto::ArtifactRequest::None },
+                                       HostStep::Load);
+        };
+        auto reply = send(std::move(kept));
+        // A Load the stream would not send reached no host, which then still serves: kept code that made it
+        // too large is not the extension's fault, and goes.
+        if (!reply && reply.error() == StreamError::OverCap && incarnation.isAlive() && carried)
+        {
+            use.cache->drop(*key);
+            carried = false;
+            reply = send({});
+        }
         // A module too large to send is the extension's fault; anything else, an over-cap reply included, the
         // host's, which then is dead.
         if (!reply)
-            return std::unexpected(reply.error() == StreamError::OverCap && incarnation.isAlive()
-                                       ? ExtensionError::InvalidComponent
-                                       : ExtensionError::HostUnavailable);
+        {
+            if (reply.error() == StreamError::OverCap && incarnation.isAlive())
+                return std::unexpected(ExtensionError::InvalidComponent);
+            return hostFailed();
+        }
         auto* const loaded = std::get_if<proto::Loaded>(&*reply);
         if (!loaded || loaded->moduleId != moduleId || (loaded->error && !isHostRefusal(*loaded->error)))
         {
             incarnation.markDead();
-            return std::unexpected(ExtensionError::HostUnavailable);
+            return hostFailed();
         }
         if (loaded->error)
             return std::unexpected(*loaded->error);
@@ -162,7 +212,26 @@ namespace
             || loaded->exports.size() > declared->exports)
         {
             incarnation.markDead();
-            return std::unexpected(ExtensionError::HostUnavailable);
+            return hostFailed();
+        }
+        if (key && loaded->source == proto::ModuleSource::Compiled)
+        {
+            // What was kept was not taken: stale, or of another build. It goes whether or not new code
+            // replaces it.
+            if (carried)
+                use.cache->drop(*key);
+            if (!loaded->artifact.empty())
+                use.cache->store(*key, loaded->artifact);
+        }
+        else if (carried)
+        {
+            // The host runs the kept code: should it die, whenever and however, the code may be why.
+            // Held weakly: the hook runs on the supervisor's thread, which must never be the one to destroy
+            // the cache (that removes files).
+            incarnation.whenDead([cache = std::weak_ptr { use.cache }, dropped = *key] {
+                if (auto const held = cache.lock())
+                    held->drop(dropped);
+            });
         }
         return LoadedModule { .moduleId = moduleId,
                               .imports = std::move(loaded->imports),
@@ -292,6 +361,7 @@ namespace
                       std::shared_ptr<IncarnationRoster> roster,
                       std::shared_ptr<IHostConnector> connector,
                       std::shared_ptr<HostRefusalLog> refusals,
+                      std::shared_ptr<ICompileCache> cache,
                       HelperPolicy policy,
                       RuntimeLimits limits,
                       proto::CreateRuntime create) noexcept:
@@ -299,6 +369,7 @@ namespace
             _roster { std::move(roster) },
             _connector { std::move(connector) },
             _refusals { std::move(refusals) },
+            _cache { std::move(cache) },
             _policy { policy },
             _limits { limits },
             _create { std::move(create) }
@@ -320,6 +391,17 @@ namespace
 
         /// @return What every instance is held to.
         [[nodiscard]] RuntimeLimits limits() const noexcept { return _limits; }
+
+        /// Loads @p bytes in @p incarnation, a host of this runtime's for @p hostId, through the backend's
+        /// compile cache.
+        /// @return As loadInto().
+        [[nodiscard]] std::expected<LoadedModule, ExtensionError> loadIn(HelperIncarnation& incarnation,
+                                                                         std::span<std::byte const> bytes,
+                                                                         std::string_view hostId) const
+        {
+            return loadInto(
+                incarnation, bytes, CacheUse { .cache = _cache, .runtime = &_create, .hostId = hostId });
+        }
 
         /// @return Its host functions, as CallHost indexes them.
         [[nodiscard]] std::span<proto::WireHostFunction const> functions() const noexcept
@@ -350,6 +432,7 @@ namespace
         std::shared_ptr<IncarnationRoster> _roster;
         std::shared_ptr<IHostConnector> _connector;
         std::shared_ptr<HostRefusalLog> _refusals;
+        std::shared_ptr<ICompileCache> _cache; ///< Where compiled code is kept; null for nowhere.
         HelperPolicy _policy;
         RuntimeLimits _limits;
         proto::CreateRuntime _create; ///< What creates the runtime in each of its hosts.
@@ -367,12 +450,14 @@ namespace
       public:
         RemoteModule(std::shared_ptr<RemoteRuntime> runtime,
                      std::shared_ptr<HelperSlot> slot,
+                     std::string hostId,
                      std::vector<std::byte> bytes,
                      ModuleMemory memory,
                      std::shared_ptr<HelperIncarnation> loadedIn,
                      LoadedModule loaded) noexcept:
             _runtime { std::move(runtime) },
             _slot { std::move(slot) },
+            _hostId { std::move(hostId) },
             _bytes { std::move(bytes) },
             _memory { memory },
             _imports { std::move(loaded.imports) },
@@ -427,6 +512,7 @@ namespace
       private:
         std::shared_ptr<RemoteRuntime> _runtime; // First, so that it goes last.
         std::shared_ptr<HelperSlot> _slot;
+        std::string _hostId; ///< The host it runs in (ModuleIdentity::key), which its kept code is keyed by.
         std::vector<std::byte> _bytes;
         ModuleMemory _memory;
         std::vector<ImportDescription> _imports;
@@ -617,7 +703,7 @@ namespace
         auto incarnation = slot->live();
         if (!incarnation)
             return std::unexpected(incarnation.error());
-        auto loaded = loadInto(**incarnation, bytes);
+        auto loaded = loadIn(**incarnation, bytes, identity.key);
         if (!loaded)
             return std::unexpected(loaded.error());
         auto const memory = ModuleMemory {
@@ -628,6 +714,7 @@ namespace
         };
         return std::make_shared<RemoteModule>(shared_from_this(),
                                               std::move(slot),
+                                              identity.key,
                                               std::move(bytes),
                                               memory,
                                               std::move(*incarnation),
@@ -653,7 +740,7 @@ namespace
             // The host it was loaded in died: loaded again in the new one, it must be the module it was. An
             // honest host describes the same bytes alike every time, so one that does not is not trusted, and
             // the module is adopted there only once it matched.
-            auto reloaded = loadInto(host, _bytes);
+            auto reloaded = _runtime->loadIn(host, _bytes, _hostId);
             if (!reloaded)
                 return std::unexpected(reloaded.error());
             if (reloaded->imports != _imports || reloaded->exports != _exports)
@@ -946,6 +1033,7 @@ namespace
                 _roster,
                 _config.connector,
                 _refusals,
+                _config.compileCache,
                 HelperPolicy { .timeouts = _config.timeouts, .lockdown = _config.lockdown },
                 limits,
                 std::move(create));

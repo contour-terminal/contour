@@ -88,8 +88,15 @@ inline constexpr auto GarbageAnswer = std::to_array<uint8_t>({
     0x06, 0x50, 0x79, 0x8b, 0x70, 0xae, 0xeb, 0x47, 0x27, 0xd1, 0x48, 0x7b, 0x73, 0xf9, 0xcb, 0xe5,
 });
 
+/// What a frame must carry, beyond its kind, for an incident to happen at it.
+enum class FrameContent : uint8_t
+{
+    Any,          ///< Whatever it carries.
+    KeptArtifact, ///< A Load carrying code Contour kept from an earlier compile.
+};
+
 /// The frame an incident happens at: the first one of `kind` travelling `direction` on a channel of kind
-/// `channel`, once a frame of kind `after` passed on any channel either way.
+/// `channel` that carries `content`, once a frame of kind `after` passed on any channel either way.
 struct HostileTrigger
 {
     proto::Direction direction; ///< The way the frame travels.
@@ -97,6 +104,7 @@ struct HostileTrigger
     proto::PduKind kind;        ///< Its kind.
     std::optional<proto::PduKind>
         after {}; ///< Only once a frame of this kind passed; nothing: from the start.
+    FrameContent content = FrameContent::Any; ///< What it must carry.
 };
 
 /// One thing the host does wrong, once.
@@ -211,6 +219,13 @@ inline constexpr auto HostileModes = std::array {
     HostileModeRow { .name = "hang-at-load",
                      .incident = HostileIncident { .trigger = detail::hostOnControl(proto::PduKind::Loaded),
                                                    .action = HostileAction::HoldBack } },
+    HostileModeRow {
+        .name = "die-on-artifact",
+        .incident = HostileIncident { .trigger = HostileTrigger { .direction = proto::Direction::ToHelper,
+                                                                  .channel = proto::ChannelKind::Control,
+                                                                  .kind = proto::PduKind::Load,
+                                                                  .content = FrameContent::KeptArtifact },
+                                      .action = HostileAction::Abort } },
     HostileModeRow { .name = "hang-at-instantiate",
                      .incident =
                          HostileIncident { .trigger = detail::hostOnControl(proto::PduKind::Instantiated),

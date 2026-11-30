@@ -27,6 +27,7 @@
 #include <vtextension/wasm/host/ExecutorThread.hpp>
 #include <vtextension/wasm/host/MemoryProvision.hpp>
 #include <vtextension/wasm/remote/proto/Pdu.hpp>
+#include <vtextension/wasm/remote/proto/PduTable.hpp>
 #include <vtextension/wasm/remote/transport/ControlPage.hpp>
 #include <vtextension/wasm/remote/transport/GuestMemoryMapping.hpp>
 #include <vtextension/wasm/remote/transport/HandleGrant.hpp>
@@ -123,8 +124,7 @@ namespace
     }
 
     /// @return Whether a call can carry @p signature's parameters and results: every value an i32, and no
-    /// more
-    ///         of them than a Call or a CallResult holds.
+    ///         more of them than a Call or a CallResult holds.
     [[nodiscard]] bool isCallable(FunctionSignature const& signature) noexcept
     {
         return signature.isAllI32() && signature.parameters.size() <= proto::MaxCallValues
@@ -588,16 +588,21 @@ Served HostServer::Impl::serve(proto::CreateRuntime const& request)
                                               .stackBytes = static_cast<std::size_t>(request.stackBytes),
                                               .tableElements = static_cast<uint32_t>(request.tableElements) },
                               table);
-    auto error = std::optional<ExtensionError> {};
-    if (created)
+    if (!created)
+        return send(_control,
+                    proto::RuntimeCreated { .runtimeId = request.runtimeId, .error = created.error() });
+    slot->runtime = std::move(*created);
+    // An engine that keeps no artifacts says no fingerprint, which leaves the parent's cache unused.
+    auto const* const artifacts = _engine.artifactsOf(*slot->runtime);
+    auto reply = proto::RuntimeCreated { .runtimeId = request.runtimeId,
+                                         .error = std::nullopt,
+                                         .artifactFingerprint =
+                                             artifacts ? artifacts->fingerprint() : std::string {} };
     {
-        slot->runtime = std::move(*created);
         auto const lock = std::scoped_lock { _mutex };
         _runtimes.emplace(request.runtimeId, std::move(slot));
     }
-    else
-        error = created.error();
-    return send(_control, proto::RuntimeCreated { .runtimeId = request.runtimeId, .error = error });
+    return send(_control, reply);
 }
 
 Served HostServer::Impl::serve(proto::Load& request)
@@ -611,9 +616,21 @@ Served HostServer::Impl::serve(proto::Load& request)
     if (!runtime || !_moduleIds.insert(request.moduleId).second)
         return std::unexpected(ServerExit::ProtocolViolation);
 
-    // The helper is the host the identity names: there is no other to pick.
+    // A kept artifact is taken back first. One the engine refuses -- stale, of another engine, tampered --
+    // is no error: the bytes are compiled, as though none had come.
+    auto* const artifacts = _engine.artifactsOf(*runtime->runtime);
+    auto const takeBack = [&]() -> std::expected<std::shared_ptr<IWasmModule>, ExtensionError> {
+        if (artifacts == nullptr || request.artifact.empty())
+            return std::unexpected(ExtensionError::InvalidComponent);
+        return artifacts->deserialize(request.artifact, request.bytes);
+    };
+    auto source = proto::ModuleSource::Artifact;
     auto loaded = prepare(_controlGuard).and_then([&] {
-        return runtime->runtime->load(ModuleIdentity {}, std::move(request.bytes));
+        return takeBack().or_else([&](ExtensionError /*refused*/) {
+            source = proto::ModuleSource::Compiled;
+            // The helper is the host the identity names: there is no other to pick.
+            return runtime->runtime->load(ModuleIdentity {}, std::move(request.bytes));
+        });
     });
     if (!loaded)
         return send(
@@ -622,22 +639,48 @@ Served HostServer::Impl::serve(proto::Load& request)
                 .moduleId = request.moduleId, .error = loaded.error(), .imports = {}, .exports = {} });
 
     auto const& module = *loaded;
-    auto const description =
+    // Code wanted back is handed back only for a module compiled here, and only up to what a Loaded carries
+    // on this stream: past that the parent goes without, and the module loads all the same.
+    auto const artifactCap = proto::artifactBytesCap(_config.limits);
+    auto artifact = std::vector<std::byte> {};
+    if (artifacts && source == proto::ModuleSource::Compiled
+        && request.wantArtifact == proto::ArtifactRequest::Wanted)
+        if (auto serialized = artifacts->serialize(*module); serialized && serialized->size() <= artifactCap)
+            artifact = std::move(*serialized);
+    auto description =
         proto::Pdu { proto::Loaded { .moduleId = request.moduleId,
                                      .error = std::nullopt,
                                      .imports = { module->imports().begin(), module->imports().end() },
-                                     .exports = { module->exports().begin(), module->exports().end() } } };
+                                     .exports = { module->exports().begin(), module->exports().end() },
+                                     .source = source,
+                                     .artifact = std::move(artifact) } };
     // A description too large to carry fails the load: the module is dropped, and its id stays used.
     auto const refusal = proto::Pdu { proto::Loaded { .moduleId = request.moduleId,
                                                       .error = ExtensionError::InvalidComponent,
                                                       .imports = {},
                                                       .exports = {} } };
-    return sendOrRefuse(_control, description, refusal).transform([&](proto::Pdu const* sent) {
-        if (sent != &description)
-            return;
+    auto const keep = [&] {
         auto const lock = std::scoped_lock { _mutex };
         _modules.emplace(request.moduleId,
                          std::make_shared<ModuleSlot>(ModuleSlot { .runtime = runtime, .module = module }));
+    };
+    // Code that does not fit beside its description is dropped, rather than fail a load it was only wanted
+    // for.
+    if (auto& carried = std::get<proto::Loaded>(description).artifact; !carried.empty())
+    {
+        auto const sent = _control.send(description);
+        if (sent)
+        {
+            keep();
+            return {};
+        }
+        if (sent.error() != StreamError::OverCap)
+            return std::unexpected(exitOf(sent.error()));
+        carried.clear();
+    }
+    return sendOrRefuse(_control, description, refusal).transform([&](proto::Pdu const* sent) {
+        if (sent == &description)
+            keep();
     });
 }
 

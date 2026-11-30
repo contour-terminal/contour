@@ -14,6 +14,7 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #ifdef __linux__
@@ -29,6 +30,7 @@
 #include <vtextension/wasm/WasmRuntime.hpp>
 #include <vtextension/wasm/remote/proto/Pdu.hpp>
 #include <vtextension/wasm/testing/BackendContract.hpp>
+#include <vtextension/wasm/testing/DecoratedEngine.hpp>
 #include <vtextension/wasm/wamr/WamrBackend.hpp>
 #include <vtextension/wasm/wamr/WamrEngine.hpp>
 #include <vtextension/wasm/wamr/WamrHandles.hpp>
@@ -85,6 +87,28 @@ TEST_CASE("WamrEngine.copiesMemory", "[vtextension][wamr]")
     CHECK(engine->memoryMode() == MemoryMode::Copy);
     CHECK(engine->memoryGuardBytes() == 0);
     CHECK(engine->guestCode() == GuestCode::Interpreted);
+}
+
+TEST_CASE("WamrEngine.keepsNoArtifacts", "[vtextension][wamr]")
+{
+    // The interpreter compiles nothing worth keeping: no runtime of it hands out artifacts.
+    auto const made = makeWamrEngine();
+    REQUIRE(made.has_value());
+    auto const& engine = *made;
+    auto const runtime = contract::createRuntime(*engine);
+    CHECK(engine->artifactsOf(*runtime) == nullptr);
+}
+
+TEST_CASE("WamrEngine.decoratedKeepsNoArtifacts", "[vtextension][wamr]")
+{
+    // Nor does a decorated engine over it: the decorated runtime has no artifacts to forward to.
+    auto made = makeWamrEngine();
+    REQUIRE(made.has_value());
+    auto decorated = vtextension::wasm::testing::DecoratedEngine {
+        std::move(*made), [](std::unique_ptr<vtextension::wasm::IWasmInstance> instance) { return instance; }
+    };
+    auto const runtime = contract::createRuntime(decorated);
+    CHECK(decorated.artifactsOf(*runtime) == nullptr);
 }
 
 TEST_CASE("WamrEngine.runtimesShareOneNullDevice", "[vtextension][wamr]")

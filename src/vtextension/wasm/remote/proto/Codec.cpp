@@ -162,10 +162,29 @@ namespace
         }
         return false;
     }
+    constexpr bool isEnumerator(ArtifactRequest value) noexcept
+    {
+        switch (value)
+        {
+            case ArtifactRequest::None:
+            case ArtifactRequest::Wanted: return true;
+        }
+        return false;
+    }
+    constexpr bool isEnumerator(ModuleSource value) noexcept
+    {
+        switch (value)
+        {
+            case ModuleSource::Compiled:
+            case ModuleSource::Artifact: return true;
+        }
+        return false;
+    }
 
     /// A vector field, with the most elements the wire lets it hold. Its count is checked before a single
     /// element is read: the byte caps bound the body, not what its elements cost once decoded, and a
-    /// description costs a hundred times its smallest encoding.
+    /// description costs a hundred times its smallest encoding. A byte string is listed Capped where it has
+    /// a cap of its own, below its frame's.
     /// @tparam Vector The field's type: a std::vector, const or not.
     template <typename Vector>
     struct Capped
@@ -227,18 +246,24 @@ namespace
     }
     constexpr auto members(Of<RuntimeCreated> auto& value) noexcept
     {
-        return fields(value.runtimeId, value.error);
+        return fields(value.runtimeId, value.error, value.artifactFingerprint);
     }
     constexpr auto members(Of<Load> auto& value) noexcept
     {
-        return fields(value.runtimeId, value.moduleId, value.bytes);
+        return fields(value.runtimeId,
+                      value.moduleId,
+                      value.bytes,
+                      capped(value.artifact, MaxArtifactBytes),
+                      value.wantArtifact);
     }
     constexpr auto members(Of<Loaded> auto& value) noexcept
     {
         return fields(value.moduleId,
                       value.error,
                       capped(value.imports, MaxImports),
-                      capped(value.exports, MaxExports));
+                      capped(value.exports, MaxExports),
+                      value.source,
+                      capped(value.artifact, MaxArtifactBytes));
     }
     constexpr auto members(Of<Instantiate> auto& value) noexcept
     {
@@ -301,6 +326,7 @@ namespace
     // encoder refuses first. Declared before any is defined, as the writers below are.
     template <typename T>
     [[nodiscard]] constexpr bool withinCaps(T const& value) noexcept;
+    [[nodiscard]] constexpr bool withinCaps(Capped<std::vector<std::byte> const> const& field) noexcept;
     template <typename T>
     [[nodiscard]] constexpr bool withinCaps(Capped<std::vector<T> const> const& field) noexcept;
     template <Described T>
@@ -311,6 +337,12 @@ namespace
     constexpr bool withinCaps(T const& /*value*/) noexcept
     {
         return true;
+    }
+
+    /// A capped byte string holds no list, only its bytes.
+    constexpr bool withinCaps(Capped<std::vector<std::byte> const> const& field) noexcept
+    {
+        return field.values.size() <= field.maxCount;
     }
 
     template <typename T>
@@ -335,6 +367,7 @@ namespace
     void write(Writer& writer, std::optional<E> const& value);
     void write(Writer& writer, std::string const& value);
     void write(Writer& writer, std::vector<std::byte> const& value);
+    void write(Writer& writer, Capped<std::vector<std::byte> const> const& field);
     template <typename T>
     void write(Writer& writer, Capped<std::vector<T> const> const& field);
     template <Described T>
@@ -375,6 +408,12 @@ namespace
         writer.bytes(value);
     }
 
+    /// A capped byte string is written as any other: its cap is checked by withinCaps(), before.
+    void write(Writer& writer, Capped<std::vector<std::byte> const> const& field)
+    {
+        write(writer, field.values);
+    }
+
     template <typename T>
     void write(Writer& writer, Capped<std::vector<T> const> const& field)
     {
@@ -398,6 +437,7 @@ namespace
     Status read(Reader& reader, std::optional<E>& value);
     Status read(Reader& reader, std::string& value);
     Status read(Reader& reader, std::vector<std::byte>& value);
+    Status read(Reader& reader, Capped<std::vector<std::byte>> const& field);
     template <typename T>
     Status read(Reader& reader, Capped<std::vector<T>> const& field);
     template <Described T>
@@ -457,6 +497,21 @@ namespace
             .transform([&value](std::span<uint8_t const> bytes) {
                 auto const view = std::as_bytes(bytes);
                 value.assign(view.begin(), view.end());
+            });
+    }
+
+    /// A capped byte string's count is checked before its bytes are taken.
+    Status read(Reader& reader, Capped<std::vector<std::byte>> const& field)
+    {
+        return reader.varint64()
+            .and_then([&](uint64_t count) -> std::expected<std::span<uint8_t const>, DecodeError> {
+                if (count > field.maxCount)
+                    return std::unexpected(DecodeError::OverCap);
+                return reader.bytes(count);
+            })
+            .transform([&field](std::span<uint8_t const> bytes) {
+                auto const view = std::as_bytes(bytes);
+                field.values.assign(view.begin(), view.end());
             });
     }
 
@@ -620,10 +675,14 @@ std::expected<DecodedFrame, DecodeError> decodeFrame(std::span<uint8_t const> bu
     auto const consumed = header->frameStart + header->length;
     if (buffer.size() < consumed)
         return std::unexpected(DecodeError::NeedMoreData);
-    return header->row
-        ->decode(buffer.subspan(header->frameStart + header->kindBytes, header->length - header->kindBytes))
-        .transform(
-            [consumed](Pdu&& pdu) { return DecodedFrame { .pdu = std::move(pdu), .consumed = consumed }; });
+    auto const bodyBytes = header->length - header->kindBytes;
+    return header->row->decode(buffer.subspan(header->frameStart + header->kindBytes, bodyBytes))
+        .and_then([&](Pdu&& pdu) -> std::expected<DecodedFrame, DecodeError> {
+            // A field past its own cap, in a frame within its kind's.
+            if (!withinLimits(pdu, bodyBytes, limits))
+                return std::unexpected(DecodeError::OverCap);
+            return DecodedFrame { .pdu = std::move(pdu), .consumed = consumed };
+        });
 }
 
 // The bodies the PduTable decodes, one per Pdu alternative; the table's static_assert names each.

@@ -24,7 +24,7 @@ namespace vtextension::wasm::remote::proto
 {
 
 /// The protocol version both ends must speak; the helper states it in its Hello.
-inline constexpr uint32_t ProtocolVersion = 5;
+inline constexpr uint32_t ProtocolVersion = 6;
 
 /// The size of a guest's memory page: what guest memory grows by, and what its object is rounded up to.
 inline constexpr uint64_t WasmPageBytes = uint64_t { 64 } * 1024;
@@ -78,6 +78,29 @@ inline constexpr std::size_t MaxRuntimeStackBytes = std::size_t { 1024 } * 1024;
 
 static_assert(MaxRuntimeStackBytes >= ExtensionLimits {}.stackBytes,
               "a host runs the stack the parent gives");
+
+/// The largest compiled artifact a Load or a Loaded carries: a host drops a larger one it compiled, and the
+/// module loads all the same. Not the module's cap: an artifact outgrows its module by what the engine
+/// compiles it to, not by what the parent lets a module be. A stream may hold artifacts to less
+/// (PduLimits::maxArtifactBytes); a limit above this one is clamped to it.
+inline constexpr uint64_t MaxArtifactBytes = 4 * ExtensionLimits {}.maxModuleBytes;
+
+/// The longest fingerprint a RuntimeCreated states; a longer one is a protocol violation.
+inline constexpr std::size_t MaxFingerprintBytes = 64;
+
+/// Whether a Load asks for the module's compiled code back.
+enum class ArtifactRequest : uint8_t
+{
+    None,   ///< It does not: the Loaded carries no artifact.
+    Wanted, ///< It does: a module the host compiles comes back with its artifact.
+};
+
+/// Where the module a Loaded answers for came from.
+enum class ModuleSource : uint8_t
+{
+    Compiled, ///< The host compiled the module's bytes.
+    Artifact, ///< The host took back the artifact the Load carried, without compiling.
+};
 
 /// How the helper shares an instance's linear memory with the parent.
 enum class MemoryMode : uint8_t
@@ -186,12 +209,17 @@ struct PduLimits
 {
     uint64_t maxModuleBytes = uint64_t { 16 } * 1024 * 1024; ///< The largest module a Load may carry.
     uint64_t maxMemoryBytes = uint64_t { 32 } * 1024 * 1024; ///< The largest instance memory.
+    /// The largest artifact a Load or a Loaded may carry, on both ends: what a reader refuses past, a sender
+    /// does not send. Clamped to MaxArtifactBytes, which bounds the field itself (artifactBytesCap()).
+    uint64_t maxArtifactBytes = MaxArtifactBytes;
 };
 
 static_assert(PduLimits {}.maxModuleBytes == ExtensionLimits {}.maxModuleBytes,
               "a stream accepts the largest module the host loads");
 static_assert(PduLimits {}.maxMemoryBytes == ExtensionLimits {}.memoryBytes,
               "a stream accepts the largest memory an instance may have");
+static_assert(PduLimits {}.maxArtifactBytes == MaxArtifactBytes,
+              "a stream accepts the largest artifact a field holds");
 
 /// One host function a runtime provides, as CreateRuntime names it.
 struct WireHostFunction
@@ -240,6 +268,9 @@ struct RuntimeCreated
 {
     uint32_t runtimeId = 0;              ///< The runtime it answers for.
     std::optional<ExtensionError> error; ///< Why it was not created; nothing if it was.
+    /// What the runtime's artifacts are valid for (IModuleArtifacts::fingerprint()); empty where it keeps
+    /// none, which leaves the parent's cache unused. At most MaxFingerprintBytes.
+    std::string artifactFingerprint {};
 
     bool operator==(RuntimeCreated const&) const = default;
 };
@@ -250,6 +281,11 @@ struct Load
     uint32_t runtimeId = 0;       ///< The runtime it is loaded into.
     uint32_t moduleId = 0;        ///< The parent-chosen id the module is known by.
     std::vector<std::byte> bytes; ///< The module's bytes.
+    /// An artifact an earlier Loaded handed back for these bytes, tried before they are compiled; empty for
+    /// none. At most MaxArtifactBytes.
+    std::vector<std::byte> artifact {};
+    /// Whether a module the host compiles comes back with its code.
+    ArtifactRequest wantArtifact = ArtifactRequest::None;
 
     bool operator==(Load const&) const = default;
 };
@@ -261,6 +297,11 @@ struct Loaded
     std::optional<ExtensionError> error;    ///< Why it was not loaded; nothing if it was.
     std::vector<ImportDescription> imports; ///< What the module imports, in order; at most MaxImports.
     std::vector<ExportDescription> exports; ///< What the module exports, in order; at most MaxExports.
+    /// Whether it was compiled, or taken from the Load's artifact.
+    ModuleSource source = ModuleSource::Compiled;
+    /// The module's compiled code: empty unless the Load wanted it and the host compiled the module, and
+    /// empty when the code is larger than MaxArtifactBytes. At most MaxArtifactBytes.
+    std::vector<std::byte> artifact {};
 
     bool operator==(Loaded const&) const = default;
 };

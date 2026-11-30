@@ -725,8 +725,10 @@ vtextension::ExtensionRuntime& ContourGuiApp::extensionRuntime()
     {
         if (!_extensionBackend)
         {
-            // How the extensions' host processes are started: the one place the GUI configures it.
+            // How the extensions' host processes are started: the one place the GUI configures it. The code
+            // they compile is kept in the cache the daemon shares.
             auto backendConfig = vtextension::wasm::BackendConfig {};
+            backendConfig.compileCache = vtextension::wasm::makeCompileCache(processEnvironment());
             _extensionBackend = { vtextension::wasm::makeDefaultBackend(std::move(backendConfig)).release(),
                                   [](vtextension::wasm::IWasmBackend* made) {
                                       std::default_delete<vtextension::wasm::IWasmBackend> {}(made);

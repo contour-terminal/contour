@@ -4,6 +4,8 @@
 // kind shares, a runtime (one engine and its linker), and a loaded module.
 #pragma once
 
+#include <core/Sha256.hpp>
+
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -18,6 +20,7 @@
 #include <vtextension/ExtensionError.hpp>
 #include <vtextension/wasm/WasmBinary.hpp>
 #include <vtextension/wasm/WasmRuntime.hpp>
+#include <vtextension/wasm/host/IHostedEngine.hpp>
 #include <vtextension/wasm/wasi/Preview1Shim.hpp>
 #include <vtextension/wasm/wasmtime/WasmtimeEngine.hpp>
 #include <vtextension/wasm/wasmtime/WasmtimeHandles.hpp>
@@ -113,8 +116,12 @@ struct HostBinding
 };
 
 /// A runtime: one engine, configured from EngineFeatures and the runtime's limits, and one linker
-/// providing its host functions.
-class WasmtimeRuntime final: public IWasmRuntime, public std::enable_shared_from_this<WasmtimeRuntime>
+/// providing its host functions. Hands out the code its modules compiled to, and takes it back
+/// (host::IModuleArtifacts).
+class WasmtimeRuntime final:
+    public IWasmRuntime,
+    public host::IModuleArtifacts,
+    public std::enable_shared_from_this<WasmtimeRuntime>
 {
   public:
     /// Brings up an engine and its linker.
@@ -132,6 +139,7 @@ class WasmtimeRuntime final: public IWasmRuntime, public std::enable_shared_from
 
     /// Use create(). Public for std::make_shared only.
     WasmtimeRuntime(std::shared_ptr<KindState> kind,
+                    std::string fingerprint,
                     RuntimeLimits limits,
                     wasi::ShimEnvironment wasiEnvironment,
                     detail::EngineHandle engine,
@@ -147,6 +155,27 @@ class WasmtimeRuntime final: public IWasmRuntime, public std::enable_shared_from
     /// Loads @p bytes in this process; the identity is ignored, as every module runs here.
     [[nodiscard]] std::expected<std::shared_ptr<IWasmModule>, ExtensionError> load(
         ModuleIdentity identity, std::vector<std::byte> bytes) override;
+
+    /// @return The digest of what the code its engine compiles depends on (artifactFingerprint()).
+    [[nodiscard]] std::string fingerprint() const override { return _fingerprint; }
+
+    /// Defined in WasmtimeModule.cpp.
+    /// @return The artifact: the SHA-256 of the fingerprint, of the SHA-256 of the module's bytes and of the
+    ///         serialized code, then that code.
+    ///         `InvalidComponent` if @p module is not one of this runtime's; what Wasmtime's failure to
+    ///         serialize it maps to otherwise (detail::extensionErrorOf()).
+    [[nodiscard]] std::expected<std::vector<std::byte>, ExtensionError> serialize(
+        IWasmModule const& module) const override;
+
+    /// Defined in WasmtimeModule.cpp. Wasmtime trusts the code it deserializes, so @p artifact reaches it
+    /// only once its digest matches: an integrity check, which refuses a corrupt or truncated artifact, one
+    /// of another fingerprint (stale, or of other settings) and one of another module. The digest is not
+    /// keyed, so it proves nothing of where an artifact came from: anyone who can write one can compute it.
+    /// What keeps a tampered artifact harmless is that it runs only inside the helper's sandbox, for the
+    /// module whose bytes it names, and that the parent drops an entry whose load the helper died in (D116).
+    /// @see host::IModuleArtifacts::deserialize
+    [[nodiscard]] std::expected<std::shared_ptr<IWasmModule>, ExtensionError> deserialize(
+        std::span<std::byte const> artifact, std::span<std::byte const> bytes) override;
 
     /// @return The engine modules are compiled and stores are created on.
     [[nodiscard]] wasm_engine_t* engine() const noexcept { return _engine.get(); }
@@ -168,6 +197,7 @@ class WasmtimeRuntime final: public IWasmRuntime, public std::enable_shared_from
 
   private:
     std::shared_ptr<KindState> _kind;
+    std::string _fingerprint; ///< What an artifact of this runtime is valid for.
     RuntimeLimits _limits;
     wasi::ShimEnvironment _wasiEnvironment;
     detail::EngineHandle _engine;
@@ -186,14 +216,22 @@ class WasmtimeModule final: public IWasmModule, public std::enable_shared_from_t
     /// @param exports Its exports.
     /// @param largestInitialPages The largest initial size of the memories it defines, exported or not.
     /// @param largestInitialTableElements The largest initial size of the tables it defines, exported or not.
+    /// @param bytesDigest The SHA-256 of the bytes it was compiled from, which its artifact is bound to.
     WasmtimeModule(std::shared_ptr<WasmtimeRuntime> runtime,
                    detail::ModuleHandle module,
                    std::vector<ImportDescription> imports,
                    std::vector<ExportDescription> exports,
                    uint32_t largestInitialPages,
-                   uint32_t largestInitialTableElements) noexcept;
+                   uint32_t largestInitialTableElements,
+                   core::Sha256::Digest bytesDigest) noexcept;
 
     [[nodiscard]] std::span<ImportDescription const> imports() const noexcept override { return _imports; }
+    /// @return The runtime it was loaded on.
+    [[nodiscard]] WasmtimeRuntime const& runtime() const noexcept { return *_runtime; }
+    /// @return The compiled module.
+    [[nodiscard]] wasmtime_module const* compiled() const noexcept { return _module.get(); }
+    /// @return The SHA-256 of the bytes it was compiled from.
+    [[nodiscard]] core::Sha256::Digest const& bytesDigest() const noexcept { return _bytesDigest; }
     [[nodiscard]] std::span<ExportDescription const> exports() const noexcept override { return _exports; }
     /// Defined in WasmtimeInstance.cpp. @see IWasmModule::instantiate
     [[nodiscard]] std::expected<std::unique_ptr<IWasmInstance>, ExtensionError> instantiate(
@@ -206,6 +244,7 @@ class WasmtimeModule final: public IWasmModule, public std::enable_shared_from_t
     std::vector<ExportDescription> _exports;
     uint32_t _largestInitialPages;         ///< In pages; what instantiate() checks against the memory cap.
     uint32_t _largestInitialTableElements; ///< What instantiate() checks against the table cap.
+    core::Sha256::Digest _bytesDigest;     ///< What its artifact is bound to.
 };
 
 /// Decides whether a runtime provides an import, by module, name and signature: one of its host
@@ -218,6 +257,12 @@ class WasmtimeModule final: public IWasmModule, public std::enable_shared_from_t
 
 /// @return The function type of @p signature.
 [[nodiscard]] detail::FuncTypeHandle functionType(FunctionSignature const& signature);
+
+/// @param config How the runtime's engine is set up.
+/// @param limits What the runtime's instances are held to.
+/// @return The lower-hex SHA-256 of what the code an engine set up by @p config and @p limits compiles
+///         depends on: Wasmtime's version, every input of the engine's configuration, and the target.
+[[nodiscard]] std::string artifactFingerprint(WasmtimeConfig const& config, RuntimeLimits limits);
 
 /// Compiles and describes a module on @p runtime.
 /// @return The module; `InvalidComponent` if Wasmtime refuses the bytes, or the module imports or

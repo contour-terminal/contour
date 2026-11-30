@@ -32,6 +32,12 @@ std::unique_ptr<IWasmBackend> makeDefaultBackend(BackendConfig config)
     return remote::makeRemoteBackend(kind, std::move(config));
 }
 
+std::shared_ptr<remote::ICompileCache> makeCompileCache(core::Environment const& /*env*/)
+{
+    // A test binary keeps nothing on disk: its loads never depend on what an earlier run left.
+    return nullptr;
+}
+
 } // namespace vtextension::wasm
 
 namespace vtextension::wasm::testing

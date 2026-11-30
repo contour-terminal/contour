@@ -68,6 +68,11 @@ class PreparationHookEngine final: public host::IHostedEngine
         return _inner->heldDevices();
     }
 
+    [[nodiscard]] host::IModuleArtifacts* artifactsOf(IWasmRuntime& runtime) noexcept override
+    {
+        return _inner->artifactsOf(runtime);
+    }
+
     [[nodiscard]] std::expected<void, ExtensionError> prepareThread() override
     {
         return _onPrepare().and_then([this] { return _inner->prepareThread(); });

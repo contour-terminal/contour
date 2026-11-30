@@ -5,10 +5,13 @@
 /// What the extension host process runs modules on: a WebAssembly backend, and how it shares an instance's
 /// memory with Contour.
 
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <functional>
 #include <memory>
+#include <span>
+#include <string>
 #include <vector>
 
 #include <vtextension/ExtensionError.hpp>
@@ -19,6 +22,34 @@
 
 namespace vtextension::wasm::host
 {
+
+/// What an engine does with code it compiled: hands it out to be kept, and takes it back. One per runtime,
+/// as what an artifact is valid for depends on the runtime's limits.
+class IModuleArtifacts
+{
+  public:
+    virtual ~IModuleArtifacts() = default;
+
+    /// @return What a kept artifact is valid for: engine version, settings, target, in lower-case hex. Empty:
+    ///         none is kept.
+    [[nodiscard]] virtual std::string fingerprint() const = 0;
+
+    /// @param module A module this runtime loaded.
+    /// @return Its compiled code, to be kept; `InvalidComponent` if @p module is not one of this runtime's,
+    ///         `RuntimeUnavailable` if the engine could not serialize it.
+    [[nodiscard]] virtual std::expected<std::vector<std::byte>, ExtensionError> serialize(
+        IWasmModule const& module) const = 0;
+
+    /// Takes back code serialize() handed out, on this runtime, without compiling it.
+    /// @param artifact What serialize() returned.
+    /// @param bytes The module's own bytes, which describe its memory as the artifact does not.
+    /// @return The module, as loading @p bytes would have made it; `InvalidComponent` if @p artifact fails
+    ///         the engine's integrity check (corrupt, truncated, of another fingerprint or of other bytes) or
+    ///         @p bytes are not a module. The check is no proof of origin: a tampered artifact is contained
+    ///         by the host's sandbox and the parent's dropping of an entry the host died loading (D116).
+    [[nodiscard]] virtual std::expected<std::shared_ptr<IWasmModule>, ExtensionError> deserialize(
+        std::span<std::byte const> artifact, std::span<std::byte const> bytes) = 0;
+};
 
 /// A backend a host process drives. The helper's own interface: the parent never sees one.
 class IHostedEngine: public IWasmBackend
@@ -49,6 +80,10 @@ class IHostedEngine: public IWasmBackend
     /// thread.
     /// @return Nothing once the thread is prepared; why not otherwise, which ends the host.
     [[nodiscard]] virtual std::expected<void, ExtensionError> prepareThread() = 0;
+
+    /// @param runtime A runtime this engine created.
+    /// @return The runtime's artifacts, valid as long as @p runtime; null where the engine keeps none (WAMR).
+    [[nodiscard]] virtual IModuleArtifacts* artifactsOf(IWasmRuntime& runtime) noexcept = 0;
 };
 
 /// Creates the engine one host runs on; null if none can be.

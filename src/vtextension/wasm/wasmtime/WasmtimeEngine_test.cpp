@@ -2,6 +2,8 @@
 //
 // The Wasmtime backend: the backend contract every runtime must meet, and what is Wasmtime's alone,
 // the features it enables unless told otherwise, checked with its C API directly.
+#include <core/Utils.hpp>
+
 #include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
 
@@ -35,14 +37,17 @@
 #endif
 
 #include <vtextension/ExtensionError.hpp>
+#include <vtextension/testing/TestModules.hpp>
 #include <vtextension/wasm/BuildInstrumentation.hpp>
 #include <vtextension/wasm/EngineFeatures.hpp>
+#include <vtextension/wasm/host/IHostedEngine.hpp>
 #include <vtextension/wasm/host/MemoryProvision.hpp>
 #include <vtextension/wasm/remote/proto/Pdu.hpp>
 #include <vtextension/wasm/remote/transport/GuestMemoryMapping.hpp>
 #include <vtextension/wasm/remote/transport/OwnedHandle.hpp>
 #include <vtextension/wasm/remote/transport/SharedObject.hpp>
 #include <vtextension/wasm/testing/BackendContract.hpp>
+#include <vtextension/wasm/testing/DecoratedEngine.hpp>
 #include <vtextension/wasm/testing/FeatureModules.hpp>
 #include <vtextension/wasm/testing/ProcessModules.hpp>
 #include <vtextension/wasm/testing/RenderMeasurement.hpp>
@@ -1120,6 +1125,265 @@ TEST_CASE("WasmtimeEngine.privateMemoryIsUnchanged", "[wasmtime]")
     CHECK(asked.empty());
     CHECK(lastMemoryRequest() == requestBefore);
     CHECK(host::takeProvision().has_value());
+}
+
+namespace
+{
+
+/// @return The artifacts of @p runtime, which @p engine must keep.
+[[nodiscard]] vtextension::wasm::host::IModuleArtifacts& artifactsOf(
+    vtextension::wasm::host::IHostedEngine& engine, vtextension::wasm::IWasmRuntime& runtime)
+{
+    auto* const artifacts = engine.artifactsOf(runtime);
+    REQUIRE(artifacts != nullptr);
+    return *artifacts;
+}
+
+/// @return @p artifacts' fingerprint of a runtime created by @p engine with @p limits.
+[[nodiscard]] std::string fingerprintOf(vtextension::wasm::host::IHostedEngine& engine, RuntimeLimits limits)
+{
+    auto const runtime = vtextension::wasm::testing::contract::createRuntime(engine, limits);
+    return artifactsOf(engine, *runtime).fingerprint();
+}
+
+/// What `add` and `ping-then-add` of the contract's instance module return for 2 and 3, and which host
+/// calls they made.
+struct InstanceResults
+{
+    uint32_t added = 0;           ///< What `add(2, 3)` returned.
+    uint32_t pingedThenAdded = 0; ///< What `ping-then-add(2, 3)` returned.
+    std::vector<vtextension::wasm::testing::contract::HostCall> calls; ///< The host calls both made.
+
+    bool operator==(InstanceResults const&) const = default;
+};
+
+/// @return What an instance of @p module returns, and the host calls it makes.
+[[nodiscard]] InstanceResults resultsOf(vtextension::wasm::IWasmModule& module)
+{
+    namespace contract = vtextension::wasm::testing::contract;
+    auto context = contract::RecordingHostContext {};
+    auto const instance = contract::instantiate(module, context);
+    auto added = std::array<uint32_t, 2> { 2, 3 };
+    REQUIRE(instance->call(contract::functionOf(*instance, "add"), added).has_value());
+    auto pingedThenAdded = std::array<uint32_t, 2> { 2, 3 };
+    REQUIRE(instance->call(contract::functionOf(*instance, "ping-then-add"), pingedThenAdded).has_value());
+    return InstanceResults { .added = added[0],
+                             .pingedThenAdded = pingedThenAdded[0],
+                             .calls = context.calls() };
+}
+
+} // namespace
+
+TEST_CASE("WasmtimeEngine.aSerializedModuleRunsAsCompiled", "[wasmtime]")
+{
+    // A module taken back from its artifact is the module compiled: it describes the same imports and
+    // exports, and its instances return what the compiled module's do.
+    namespace contract = vtextension::wasm::testing::contract;
+    auto const engine =
+        makeWasmtimeEngine(WasmtimeTraits::kind(), WasmtimeConfig { .trapMode = TrapMode::Software });
+    auto const runtime = contract::createRuntime(*engine);
+    auto const guard = contract::enterThread(*engine);
+    auto const bytes = vtextension::testing::toModule(contract::InstanceModule);
+    auto const compiled = contract::load(*runtime, contract::InstanceModule);
+    auto& artifacts = artifactsOf(*engine, *runtime);
+
+    auto const artifact = artifacts.serialize(*compiled);
+    REQUIRE(artifact.has_value());
+    CHECK_FALSE(artifact->empty());
+    auto const restored = artifacts.deserialize(*artifact, bytes);
+    REQUIRE(restored.has_value());
+
+    CHECK(std::ranges::equal((*restored)->imports(), compiled->imports()));
+    CHECK(std::ranges::equal((*restored)->exports(), compiled->exports()));
+    auto const expected = resultsOf(*compiled);
+    CHECK(expected.added == 5);
+    CHECK(expected.pingedThenAdded == 5);
+    CHECK(resultsOf(**restored) == expected);
+}
+
+TEST_CASE("WasmtimeEngine.aForeignModuleIsNotSerialized", "[wasmtime]")
+{
+    // Only a module of the runtime itself is serialized: not one of another runtime.
+    namespace contract = vtextension::wasm::testing::contract;
+    auto const engine =
+        makeWasmtimeEngine(WasmtimeTraits::kind(), WasmtimeConfig { .trapMode = TrapMode::Software });
+    auto const runtime = contract::createRuntime(*engine);
+    auto const other = contract::createRuntime(*engine);
+    auto const guard = contract::enterThread(*engine);
+    auto const serialized =
+        artifactsOf(*engine, *runtime).serialize(*contract::load(*other, contract::InstanceModule));
+    REQUIRE_FALSE(serialized.has_value());
+    CHECK(serialized.error() == ExtensionError::InvalidComponent);
+}
+
+TEST_CASE("WasmtimeEngine.aSerializedModuleRunsInProvidedMemory", "[wasmtime]")
+{
+    // Under MemorySharing::Provided, as the helper runs in Shared mode, a module taken back lives in the
+    // object Contour granted, as a compiled one does.
+    namespace contract = vtextension::wasm::testing::contract;
+    auto const engine = makeProvidedEngine();
+    auto const runtime = contract::createRuntime(*engine);
+    auto const guard = contract::enterThread(*engine);
+    auto const bytes = vtextension::testing::toModule(vtextension::wasm::testing::GrowModule);
+    auto& artifacts = artifactsOf(*engine, *runtime);
+    auto const artifact =
+        artifacts.serialize(*contract::load(*runtime, vtextension::wasm::testing::GrowModule));
+    REQUIRE(artifact.has_value());
+    auto const restored = artifacts.deserialize(*artifact, bytes);
+    REQUIRE(restored.has_value());
+
+    auto object = GrantedObject { ContractObjectBytes };
+    auto asked = std::vector<uint64_t> {};
+    auto context = contract::RecordingHostContext {};
+    auto instance = instantiateWith(
+        **restored,
+        context,
+        object.provision(
+            ContractObjectBytes, GuestPage, 0, object.answering(proto::GrowStatus::Granted, asked)));
+    REQUIRE(instance.has_value());
+    auto argv = std::array<uint32_t, 2> { 16, 42 };
+    REQUIRE((*instance)->call(contract::functionOf(**instance, "store"), argv).has_value());
+    CHECK(object.wordAt(16) == 42);
+    CHECK(contract::wordAt(**instance, 16) == 42);
+}
+
+TEST_CASE("WasmtimeEngine.aDecoratedEngineKeepsItsEnginesArtifacts", "[wasmtime]")
+{
+    // A decorated engine's runtime hands out the code of a decorated module, and decorates the module it
+    // takes back: its instances are decorated as a loaded module's are.
+    namespace contract = vtextension::wasm::testing::contract;
+    auto decorations = 0;
+    auto decorated = vtextension::wasm::testing::DecoratedEngine {
+        makeWasmtimeEngine(WasmtimeTraits::kind(), WasmtimeConfig { .trapMode = TrapMode::Software }),
+        [&decorations](std::unique_ptr<vtextension::wasm::IWasmInstance> instance) {
+            ++decorations;
+            return std::make_unique<vtextension::wasm::testing::ForwardingInstance>(std::move(instance));
+        }
+    };
+    auto const runtime = contract::createRuntime(decorated);
+    auto const guard = contract::enterThread(decorated);
+    auto const bytes = vtextension::testing::toModule(contract::InstanceModule);
+    auto const compiled = contract::load(*runtime, contract::InstanceModule);
+    auto& artifacts = artifactsOf(decorated, *runtime);
+    auto const artifact = artifacts.serialize(*compiled);
+    REQUIRE(artifact.has_value());
+    auto const restored = artifacts.deserialize(*artifact, bytes);
+    REQUIRE(restored.has_value());
+
+    auto const expected = resultsOf(*compiled);
+    CHECK(decorations == 1);
+    CHECK(resultsOf(**restored) == expected);
+    CHECK(decorations == 2);
+}
+
+TEST_CASE("WasmtimeEngine.aForeignArtifactIsRefused", "[wasmtime]")
+{
+    // What fails the artifact's integrity check is refused before Wasmtime, which trusts what it
+    // deserializes, ever reads it: a corrupt or truncated artifact, one of other settings, one of another
+    // module. Tampering is the sandbox's to contain (D116), not this check's.
+    namespace contract = vtextension::wasm::testing::contract;
+    auto const engine =
+        makeWasmtimeEngine(WasmtimeTraits::kind(), WasmtimeConfig { .trapMode = TrapMode::Software });
+    auto const runtime = contract::createRuntime(*engine);
+    auto const guard = contract::enterThread(*engine);
+    auto const bytes = vtextension::testing::toModule(contract::InstanceModule);
+    auto& artifacts = artifactsOf(*engine, *runtime);
+    auto const artifact = artifacts.serialize(*contract::load(*runtime, contract::InstanceModule));
+    REQUIRE(artifact.has_value());
+    REQUIRE(artifact->size() > 1);
+
+    auto const refuses = [&](std::span<std::byte const> foreign) {
+        auto const restored = artifacts.deserialize(foreign, bytes);
+        return !restored.has_value() && restored.error() == ExtensionError::InvalidComponent;
+    };
+
+    SECTION("random bytes")
+    {
+        auto random = std::vector<std::byte>(artifact->size());
+        for (auto const [index, byte]: core::views::enumerate(random))
+            byte = static_cast<std::byte>(((static_cast<std::size_t>(index) * 167U) + 13U) & 0xFFU);
+        CHECK(refuses(random));
+        CHECK(refuses({}));
+    }
+
+    SECTION("a truncated artifact")
+    {
+        CHECK(refuses(std::span { *artifact }.first(artifact->size() - 1)));
+        CHECK(refuses(std::span { *artifact }.first(artifact->size() / 2)));
+    }
+
+    SECTION("an artifact of another module")
+    {
+        auto const other = vtextension::testing::toModule(contract::PairModule);
+        auto const foreign = artifacts.serialize(*contract::load(*runtime, contract::PairModule));
+        REQUIRE(foreign.has_value());
+        CHECK(refuses(*foreign));
+        // And this module's artifact is no other module's.
+        auto const restored = artifacts.deserialize(*artifact, other);
+        REQUIRE_FALSE(restored.has_value());
+        CHECK(restored.error() == ExtensionError::InvalidComponent);
+    }
+
+    // An artifact is bound to its module's bytes by its digest, so no valid artifact goes with bytes that are
+    // no module: other bytes are refused by the digest, before anything parses them.
+    SECTION("bytes other than the module's fail the digest")
+    {
+        auto const notAModule = std::vector<std::byte>(16, std::byte { 0xFF });
+        auto const restored = artifacts.deserialize(*artifact, notAModule);
+        REQUIRE_FALSE(restored.has_value());
+        CHECK(restored.error() == ExtensionError::InvalidComponent);
+    }
+
+    SECTION("an artifact of a runtime with another stack")
+    {
+        auto limits = contract::Limits;
+        limits.stackBytes *= 2;
+        auto const other = contract::createRuntime(*engine, limits);
+        auto const foreign =
+            artifactsOf(*engine, *other).serialize(*contract::load(*other, contract::InstanceModule));
+        REQUIRE(foreign.has_value());
+        CHECK(refuses(*foreign));
+    }
+}
+
+TEST_CASE("WasmtimeEngine.fingerprintFollowsSettings", "[wasmtime]")
+{
+    namespace contract = vtextension::wasm::testing::contract;
+    auto const software =
+        makeWasmtimeEngine(WasmtimeTraits::kind(), WasmtimeConfig { .trapMode = TrapMode::Software });
+    auto const fingerprint = fingerprintOf(*software, contract::Limits);
+
+    CHECK(fingerprint.size() == 64);
+    CHECK(std::ranges::all_of(fingerprint, [](char digit) {
+        return (digit >= '0' && digit <= '9') || (digit >= 'a' && digit <= 'f');
+    }));
+
+    // Equal settings give an equal fingerprint, of another runtime and another engine alike.
+    CHECK(fingerprintOf(*software, contract::Limits) == fingerprint);
+    CHECK(fingerprintOf(
+              *makeWasmtimeEngine(WasmtimeTraits::kind(), WasmtimeConfig { .trapMode = TrapMode::Software }),
+              contract::Limits)
+          == fingerprint);
+
+    auto otherStack = contract::Limits;
+    otherStack.stackBytes *= 2;
+    CHECK(fingerprintOf(*software, otherStack) != fingerprint);
+
+    auto otherMemory = contract::Limits;
+    otherMemory.memoryBytes *= 2;
+    CHECK(fingerprintOf(*software, otherMemory) != fingerprint);
+
+    // Computed without an engine: one under TrapMode::Signals would install Wasmtime's signal handlers over
+    // the sanitizer's for the rest of the process.
+    using vtextension::wasm::wasmtime::artifactFingerprint;
+    CHECK(artifactFingerprint(WasmtimeConfig { .trapMode = TrapMode::Software }, contract::Limits)
+          == fingerprint);
+    CHECK(artifactFingerprint(WasmtimeConfig { .trapMode = TrapMode::Signals }, contract::Limits)
+          != fingerprint);
+    CHECK(artifactFingerprint(
+              WasmtimeConfig { .trapMode = TrapMode::Software, .memory = MemorySharing::Provided },
+              contract::Limits)
+          != fingerprint);
 }
 
 TEST_CASE("Wasmtime.measureRender", "[.measure]")

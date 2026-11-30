@@ -3,8 +3,8 @@
 
 /// @file
 /// How the composition root configures the backend that runs extensions: how their host processes are
-/// started -- by the connector, which alone knows the host executable -- and how long they may take. Names no
-/// engine.
+/// started -- by the connector, which alone knows the host executable --, how long they may take, and where
+/// the code they compiled is kept. Names no engine.
 
 #include <chrono>
 #include <cstdint>
@@ -16,6 +16,7 @@ namespace vtextension::wasm
 
 namespace remote
 {
+    class ICompileCache;
     class IHostConnector;
 } // namespace remote
 
@@ -71,6 +72,10 @@ struct BackendConfig
     std::shared_ptr<remote::IHostConnector> connector;
     /// Which hosts are driven: a host that failed to confine itself is refused whatever this says.
     LockdownRequirement lockdown = LockdownRequirement::RequireLockedDown;
+    /// Where the code hosts compiled is kept, so that a module loads from it rather than be compiled again:
+    /// makeCompileCache() in a program. Null for none, which loads every module as though it were new; a
+    /// backend running extensions in this process ignores it.
+    std::shared_ptr<remote::ICompileCache> compileCache;
 };
 
 } // namespace vtextension::wasm

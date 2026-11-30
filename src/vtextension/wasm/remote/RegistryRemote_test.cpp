@@ -66,8 +66,11 @@ struct RemoteRig
     }
 
     std::shared_ptr<InProcessHostConnector> connector;
-    std::unique_ptr<wasm::IWasmBackend> backend = wasm::makeDefaultBackend(wasm::BackendConfig {
-        .timeouts = {}, .connector = connector, .lockdown = wasm::LockdownRequirement::AcceptUnsandboxed });
+    std::unique_ptr<wasm::IWasmBackend> backend = wasm::makeDefaultBackend(
+        wasm::BackendConfig { .timeouts = {},
+                              .connector = connector,
+                              .lockdown = wasm::LockdownRequirement::AcceptUnsandboxed,
+                              .compileCache = nullptr });
     std::shared_ptr<Engine> engine = [this] {
         auto created = Engine::create(*backend, Limits);
         REQUIRE(created.has_value());

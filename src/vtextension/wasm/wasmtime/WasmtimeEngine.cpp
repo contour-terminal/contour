@@ -2,6 +2,7 @@
 #include <vtextension/wasm/wasmtime/WasmtimeEngine.hpp>
 
 #include <core/Assert.hpp>
+#include <core/Sha256.hpp>
 #include <core/Utils.hpp>
 
 #include <algorithm>
@@ -10,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -157,6 +159,46 @@ namespace
                    : 0;
     }
 
+    /// @return The address space reserved for each instance's memory of an engine configured by @p config
+    ///         and @p limits: the whole object Contour grants for provided memory, else none, which leaves
+    ///         it to Wasmtime.
+    [[nodiscard]] uint64_t memoryReservationBytesOf(WasmtimeConfig const& config,
+                                                    RuntimeLimits limits) noexcept
+    {
+        return config.memory == MemorySharing::Provided ? remote::proto::memoryObjectBytes(limits.memoryBytes)
+                                                        : 0;
+    }
+
+    /// The target compiled code runs on: what an artifact compiled here is valid for besides the engine.
+    constexpr auto TargetArchitecture = std::string_view {
+#if defined(__x86_64__) || defined(_M_X64)
+        "x86_64"
+#elif defined(__aarch64__) || defined(_M_ARM64)
+        "aarch64"
+#elif defined(__riscv) && __riscv_xlen == 64
+        "riscv64"
+#elifdef __s390x__
+        "s390x"
+#else
+        "unknown"
+#endif
+    };
+
+    /// The operating system compiled code runs on.
+    constexpr auto TargetSystem = std::string_view {
+#ifdef _WIN32
+        "windows"
+#elifdef __APPLE__
+        "macos"
+#elifdef __linux__
+        "linux"
+#elifdef __FreeBSD__
+        "freebsd"
+#else
+        "unknown"
+#endif
+    };
+
     /// @return A configuration for one runtime's engine, from EngineFeatures, @p config and @p limits.
     [[nodiscard]] wasm_config_t* engineConfig(WasmtimeConfig const& config, RuntimeLimits limits)
     {
@@ -189,8 +231,7 @@ namespace
         {
             // Every memory lives in the object Contour granted for it, reserved whole, never moved, and
             // followed by exactly the guard the host maps: nothing Wasmtime would size on its own.
-            wasmtime_config_memory_reservation_set(engineConfig,
-                                                   remote::proto::memoryObjectBytes(limits.memoryBytes));
+            wasmtime_config_memory_reservation_set(engineConfig, memoryReservationBytesOf(config, limits));
             wasmtime_config_memory_guard_size_set(engineConfig, memoryGuardBytesOf(config));
             wasmtime_config_memory_reservation_for_growth_set(engineConfig, 0);
             wasmtime_config_memory_may_move_set(engineConfig, false);
@@ -516,6 +557,13 @@ namespace
         /// Its guests' standard streams are the shim's, which opens nothing.
         [[nodiscard]] std::vector<remote::transport::NativeHandle> heldDevices() const override { return {}; }
 
+        /// Every runtime keeps its modules' compiled code: it is a WasmtimeRuntime, which is its own
+        /// artifacts.
+        [[nodiscard]] host::IModuleArtifacts* artifactsOf(IWasmRuntime& runtime) noexcept override
+        {
+            return dynamic_cast<WasmtimeRuntime*>(&runtime);
+        }
+
         /// Runs PrimingModule on the calling thread, which installs Wasmtime's signal handlers (once in the
         /// process, under TrapMode::Signals) and the thread's alternate signal stack, both of which Wasmtime
         /// does lazily, the first time a guest runs. Compiled once per engine, on the first thread primed.
@@ -621,7 +669,9 @@ std::expected<std::shared_ptr<WasmtimeRuntime>, ExtensionError> WasmtimeRuntime:
     auto linker = makeLinker(engine.get(), hostBindings);
     if (!linker)
         return std::unexpected(ExtensionError::RuntimeUnavailable);
+    auto fingerprint = artifactFingerprint(config, limits);
     return std::make_shared<WasmtimeRuntime>(std::move(kind),
+                                             std::move(fingerprint),
                                              limits,
                                              std::move(config.wasiEnvironment),
                                              std::move(engine),
@@ -630,12 +680,14 @@ std::expected<std::shared_ptr<WasmtimeRuntime>, ExtensionError> WasmtimeRuntime:
 }
 
 WasmtimeRuntime::WasmtimeRuntime(std::shared_ptr<KindState> kind,
+                                 std::string fingerprint,
                                  RuntimeLimits limits,
                                  wasi::ShimEnvironment wasiEnvironment,
                                  detail::EngineHandle engine,
                                  std::vector<HostBinding> hostBindings,
                                  detail::LinkerHandle linker) noexcept:
     _kind { std::move(kind) },
+    _fingerprint { std::move(fingerprint) },
     _limits { limits },
     _wasiEnvironment { std::move(wasiEnvironment) },
     _engine { std::move(engine) },
@@ -657,6 +709,30 @@ std::expected<std::shared_ptr<IWasmModule>, ExtensionError> WasmtimeRuntime::loa
     ModuleIdentity /*identity*/, std::vector<std::byte> bytes)
 {
     return loadModule(shared_from_this(), _engine.get(), bytes);
+}
+
+std::string artifactFingerprint(WasmtimeConfig const& config, RuntimeLimits limits)
+{
+    // Every input of engineConfig() that varies between engines, each named. What it sets alike for every
+    // engine (the optimization level, epoch interruption, the unwind info) is left out: Wasmtime records its
+    // compiler flags and tunables in each artifact, and refuses one that differs from the engine's.
+    auto hasher = core::Sha256 {};
+    hasher.update(std::format("wasmtime {}\n", WASMTIME_VERSION));
+    for (auto const& row: featureSetters)
+        hasher.update(std::format("feature {} {}\n",
+                                  std::to_underlying(row.feature),
+                                  std::to_underlying(featureRow(row.feature).state)));
+    hasher.update(std::format("trap {}\nmemory {}\nguard {}\nreservation {}\n",
+                              std::to_underlying(config.trapMode),
+                              std::to_underlying(config.memory),
+                              memoryGuardBytesOf(config),
+                              memoryReservationBytesOf(config, limits)));
+    hasher.update(std::format("memoryBytes {}\nstackBytes {}\ntableElements {}\n",
+                              limits.memoryBytes,
+                              limits.stackBytes,
+                              limits.tableElements));
+    hasher.update(std::format("target {}-{}\n", TargetArchitecture, TargetSystem));
+    return core::toLowerHexString(hasher.finish());
 }
 
 std::shared_ptr<KindState> makeKindState()

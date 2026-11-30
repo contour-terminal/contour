@@ -4,6 +4,7 @@
 // what each request is answered with, on which channel, and how the connection ends.
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -18,6 +19,7 @@
 #include <ranges>
 #include <set>
 #include <span>
+#include <string>
 #include <string_view>
 #include <system_error>
 #include <thread>
@@ -35,6 +37,7 @@
 #include <vtextension/wasm/host/InProcessHost.hpp>
 #include <vtextension/wasm/remote/HostConnector.hpp>
 #include <vtextension/wasm/remote/proto/Pdu.hpp>
+#include <vtextension/wasm/remote/proto/PduTable.hpp>
 #include <vtextension/wasm/remote/transport/Channel.hpp>
 #include <vtextension/wasm/remote/transport/ControlPage.hpp>
 #include <vtextension/wasm/remote/transport/GuestMemoryMapping.hpp>
@@ -124,6 +127,13 @@ enum class LaneZero : uint8_t
     return PduStream { std::move(channel), proto::ChannelKind::Lane, proto::Direction::ToParent, limits };
 }
 
+/// @return Whether @p pdu says runtime @p id was created: whatever fingerprint it states.
+[[nodiscard]] bool isCreated(proto::Pdu const& pdu, uint32_t id)
+{
+    auto const* const created = std::get_if<proto::RuntimeCreated>(&pdu);
+    return created != nullptr && created->runtimeId == id && !created->error.has_value();
+}
+
 /// The parent's side of one HostServer running on a thread of its own, over a Wasmtime engine: the parent
 /// ends of every channel, from which the test scripts what the parent sends and checks what it receives.
 class ScriptedParent
@@ -205,27 +215,40 @@ class ScriptedParent
                                            .stackBytes = contract::Limits.stackBytes,
                                            .tableElements = contract::Limits.tableElements,
                                            .functions = std::move(functions) });
-        CHECK(receiveControl()
-              == proto::Pdu { proto::RuntimeCreated { .runtimeId = id, .error = std::nullopt } });
+        CHECK(isCreated(receiveControl(), id));
     }
 
-    /// @return What loading @p bytes as module @p moduleId on runtime @p runtimeId is answered with.
-    [[nodiscard]] proto::Loaded load(uint32_t runtimeId, uint32_t moduleId, std::vector<std::byte> bytes)
+    /// @return What @p request is answered with.
+    [[nodiscard]] proto::Loaded load(proto::Load const& request)
     {
-        sendControl(proto::Load { .runtimeId = runtimeId, .moduleId = moduleId, .bytes = std::move(bytes) });
+        sendControl(request);
         auto answer = receiveControl();
         REQUIRE(std::holds_alternative<proto::Loaded>(answer));
         return std::get<proto::Loaded>(std::move(answer));
     }
 
-    /// Loads @p bytes as module @p moduleId on runtime @p runtimeId, which must succeed.
-    /// @return The ordinal of each of its exports, by name.
-    [[nodiscard]] proto::Loaded loadOk(uint32_t runtimeId, uint32_t moduleId, std::vector<std::byte> bytes)
+    /// @return What loading @p bytes as module @p moduleId on runtime @p runtimeId is answered with.
+    [[nodiscard]] proto::Loaded load(uint32_t runtimeId, uint32_t moduleId, std::vector<std::byte> bytes)
     {
-        auto loaded = load(runtimeId, moduleId, std::move(bytes));
-        REQUIRE(loaded.moduleId == moduleId);
+        return load(proto::Load { .runtimeId = runtimeId, .moduleId = moduleId, .bytes = std::move(bytes) });
+    }
+
+    /// Sends @p request, whose load must succeed.
+    /// @return What the module was described as.
+    [[nodiscard]] proto::Loaded loadOk(proto::Load const& request)
+    {
+        auto loaded = load(request);
+        REQUIRE(loaded.moduleId == request.moduleId);
         REQUIRE(!loaded.error.has_value());
         return loaded;
+    }
+
+    /// Loads @p bytes as module @p moduleId on runtime @p runtimeId, which must succeed.
+    /// @return What the module was described as.
+    [[nodiscard]] proto::Loaded loadOk(uint32_t runtimeId, uint32_t moduleId, std::vector<std::byte> bytes)
+    {
+        return loadOk(
+            proto::Load { .runtimeId = runtimeId, .moduleId = moduleId, .bytes = std::move(bytes) });
     }
 
     /// @return What instantiating module @p moduleId as instance @p instanceId, with interrupt slot
@@ -242,8 +265,7 @@ class ScriptedParent
     }
 
     /// @return What instantiating module @p moduleId as instance @p instanceId is answered with; its
-    /// interrupt
-    ///         slot is its id.
+    ///         interrupt slot is its id.
     [[nodiscard]] proto::Instantiated instantiate(uint32_t moduleId, uint32_t instanceId)
     {
         return instantiate(moduleId, instanceId, instanceId);
@@ -398,14 +420,6 @@ constexpr auto StartPingModule = std::to_array<uint8_t>({
     0x01, 0x01, 0x08, 0x01, 0x01, 0x0a, 0x08, 0x01, 0x06, 0x00, 0x41, 0x05, 0x10, 0x00, 0x0b,
 });
 
-/// Exports one function, taking and returning nothing.
-///
-///     (module (func (export "f")))
-constexpr auto OneExportModule = std::to_array<uint8_t>({
-    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60, 0x00, 0x00, 0x03, 0x02,
-    0x01, 0x00, 0x07, 0x05, 0x01, 0x01, 0x66, 0x00, 0x00, 0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b,
-});
-
 /// Recurses `n` calls deep, then calls `pair(0, 0)`: a host call with `n` guest frames beneath it.
 ///
 ///     (module
@@ -504,6 +518,131 @@ TEST_CASE("HostServer.loadDescribes", "[vtextension][host]")
     CHECK(std::ranges::equal(loaded.imports, (*module)->imports()));
     CHECK(std::ranges::equal(loaded.exports, (*module)->exports()));
     CHECK(loaded.imports.size() == 2);
+}
+
+TEST_CASE("HostServer.runtimeCreatedSaysTheFingerprint", "[vtextension][host]")
+{
+    // Wasmtime keeps artifacts: its runtime says what they are valid for, in 64 lower-case hex digits.
+    auto parent = ScriptedParent {};
+    parent.skipHello();
+    parent.sendControl(proto::CreateRuntime { .runtimeId = 1,
+                                              .memoryBytes = contract::Limits.memoryBytes,
+                                              .stackBytes = contract::Limits.stackBytes,
+                                              .functions = {} });
+    auto const reply = parent.receiveControl();
+    REQUIRE(isCreated(reply, 1));
+    auto const& fingerprint = std::get<proto::RuntimeCreated>(reply).artifactFingerprint;
+    CHECK(fingerprint.size() == proto::MaxFingerprintBytes);
+    CHECK(std::ranges::all_of(fingerprint, [](char digit) {
+        return (digit >= '0' && digit <= '9') || (digit >= 'a' && digit <= 'f');
+    }));
+}
+
+TEST_CASE("HostServer.loadReturnsAnArtifactOnlyWhenWanted", "[vtextension][host]")
+{
+    auto parent = ScriptedParent {};
+    parent.skipHello();
+    parent.createRuntime(1);
+
+    auto const unwanted = parent.loadOk(proto::Load { .runtimeId = 1,
+                                                      .moduleId = 1,
+                                                      .bytes = toModule(contract::InstanceModule),
+                                                      .artifact = {},
+                                                      .wantArtifact = proto::ArtifactRequest::None });
+    CHECK(unwanted.source == proto::ModuleSource::Compiled);
+    CHECK(unwanted.artifact.empty());
+
+    auto const wanted = parent.loadOk(proto::Load { .runtimeId = 1,
+                                                    .moduleId = 2,
+                                                    .bytes = toModule(contract::InstanceModule),
+                                                    .artifact = {},
+                                                    .wantArtifact = proto::ArtifactRequest::Wanted });
+    CHECK(wanted.source == proto::ModuleSource::Compiled);
+    CHECK_FALSE(wanted.artifact.empty());
+    CHECK(wanted.artifact.size() <= proto::MaxArtifactBytes);
+    CHECK(wanted.imports == unwanted.imports);
+    CHECK(wanted.exports == unwanted.exports);
+}
+
+TEST_CASE("HostServer.anArtifactPastItsCapIsDropped", "[vtextension][host]")
+{
+    // Code larger than a Loaded may carry is not handed back; the module loads all the same.
+    auto limits = proto::PduLimits {};
+    limits.maxArtifactBytes = 16;
+    auto parent = ScriptedParent { HostServerConfig { .limits = limits } };
+    parent.skipHello();
+    parent.createRuntime(1);
+
+    auto const loaded = parent.loadOk(proto::Load { .runtimeId = 1,
+                                                    .moduleId = 1,
+                                                    .bytes = toModule(contract::InstanceModule),
+                                                    .artifact = {},
+                                                    .wantArtifact = proto::ArtifactRequest::Wanted });
+    CHECK(loaded.source == proto::ModuleSource::Compiled);
+    CHECK(loaded.artifact.empty());
+    parent.instantiateOk(1, 1);
+}
+
+TEST_CASE("HostServer.loadRunsAKeptArtifact", "[vtextension][host]")
+{
+    // The artifact one host handed back runs on another host of the same engine, as the parent's cache
+    // hands it to the host it starts next.
+    auto const artifact = [] {
+        auto first = ScriptedParent {};
+        first.skipHello();
+        first.createRuntime(1);
+        return first
+            .loadOk(proto::Load { .runtimeId = 1,
+                                  .moduleId = 1,
+                                  .bytes = toModule(contract::InstanceModule),
+                                  .artifact = {},
+                                  .wantArtifact = proto::ArtifactRequest::Wanted })
+            .artifact;
+    }();
+    REQUIRE_FALSE(artifact.empty());
+
+    auto parent = ScriptedParent {};
+    parent.skipHello();
+    parent.createRuntime(1);
+    // Code taken back is not handed back again, wanted or not: the parent holds it already.
+    auto const loaded = parent.loadOk(proto::Load { .runtimeId = 1,
+                                                    .moduleId = 1,
+                                                    .bytes = toModule(contract::InstanceModule),
+                                                    .artifact = artifact,
+                                                    .wantArtifact = proto::ArtifactRequest::Wanted });
+    CHECK(loaded.source == proto::ModuleSource::Artifact);
+    CHECK(loaded.artifact.empty());
+
+    parent.instantiateOk(1, 1);
+    parent.send(0,
+                proto::Call { .instanceId = 1, .exportOrdinal = ordinalOf(loaded, "add"), .argv = { 2, 3 } });
+    CHECK(parent.receive(0) == proto::Pdu { proto::CallResult { .failure = std::nullopt, .argv = { 5 } } });
+}
+
+TEST_CASE("HostServer.aStaleArtifactCompilesTheBytes", "[vtextension][host]")
+{
+    auto parent = ScriptedParent {};
+    parent.skipHello();
+    parent.createRuntime(1);
+    auto const garbage = std::vector<std::byte>(256, std::byte { 0xA5 });
+
+    auto const loaded = parent.loadOk(proto::Load { .runtimeId = 1,
+                                                    .moduleId = 1,
+                                                    .bytes = toModule(contract::InstanceModule),
+                                                    .artifact = garbage,
+                                                    .wantArtifact = proto::ArtifactRequest::None });
+    CHECK(loaded.source == proto::ModuleSource::Compiled);
+    CHECK(loaded.artifact.empty());
+    parent.instantiateOk(1, 1);
+
+    // Wanted, the code compiled in its place comes back, to replace what was stale.
+    auto const replaced = parent.loadOk(proto::Load { .runtimeId = 1,
+                                                      .moduleId = 2,
+                                                      .bytes = toModule(contract::InstanceModule),
+                                                      .artifact = garbage,
+                                                      .wantArtifact = proto::ArtifactRequest::Wanted });
+    CHECK(replaced.source == proto::ModuleSource::Compiled);
+    CHECK_FALSE(replaced.artifact.empty());
 }
 
 TEST_CASE("HostServer.callRoundTrip", "[vtextension][host]")
@@ -741,8 +880,7 @@ TEST_CASE("HostServer.nestedCallsFitTheExecutorStack", "[vtextension][host]")
                                               .memoryBytes = contract::Limits.memoryBytes,
                                               .stackBytes = MaxRuntimeStackBytes,
                                               .functions = std::move(functions) });
-    REQUIRE(parent.receiveControl()
-            == proto::Pdu { proto::RuntimeCreated { .runtimeId = 1, .error = std::nullopt } });
+    REQUIRE(isCreated(parent.receiveControl(), 1));
     auto const loaded = parent.loadOk(1, 1, toModule(DeepModule));
     auto const down = ordinalOf(loaded, "down");
     for (auto const instance: std::views::iota(uint32_t { 1 }, static_cast<uint32_t>(MaxCallDepth) + 1))
@@ -832,8 +970,7 @@ TEST_CASE("HostServer.refusesAStackTheLanesCannotHold", "[vtextension][host]")
                                               .memoryBytes = contract::Limits.memoryBytes,
                                               .stackBytes = MaxRuntimeStackBytes,
                                               .functions = {} });
-    CHECK(parent.receiveControl()
-          == proto::Pdu { proto::RuntimeCreated { .runtimeId = 2, .error = std::nullopt } });
+    CHECK(isCreated(parent.receiveControl(), 2));
 }
 
 TEST_CASE("HostServer.runtimeHoldsTheParentsTableCap", "[vtextension][host]")
@@ -1261,8 +1398,8 @@ TEST_CASE("HostServer.hostCallDuringInstantiateFails", "[vtextension][host]")
 TEST_CASE("HostServer.describingPastTheCapFailsTheLoad", "[vtextension][host]")
 {
     // A small module whose description is far larger: each of its imports carries a thousand parameters.
-    // Under limits that cap a Loaded at 16 KiB, twenty of them do not fit; the load fails, and the stream
-    // serves on.
+    // Under limits that cap a Loaded's descriptions at 16 KiB, twenty of them do not fit, whatever room its
+    // artifact leaves; the load fails, and the stream serves on.
     auto const config =
         HostServerConfig { .limits = proto::PduLimits { .maxModuleBytes = 4096,
                                                         .maxMemoryBytes = uint64_t { 1024 } * 1024 } };
@@ -1272,32 +1409,22 @@ TEST_CASE("HostServer.describingPastTheCapFailsTheLoad", "[vtextension][host]")
 
     auto const module = wideImportsModule(20);
     REQUIRE(module.size() < config.limits.maxModuleBytes);
+    REQUIRE(uint64_t { 20 } * WideSignatureParameters > proto::descriptionBytesCap(config.limits));
     CHECK(parent.load(1, 1, module)
           == proto::Loaded {
               .moduleId = 1, .error = ExtensionError::InvalidComponent, .imports = {}, .exports = {} });
+    // Its code wanted, the reply without the code is tried too, and refused alike.
+    CHECK(parent.load(proto::Load { .runtimeId = 1,
+                                    .moduleId = 3,
+                                    .bytes = module,
+                                    .artifact = {},
+                                    .wantArtifact = proto::ArtifactRequest::Wanted })
+          == proto::Loaded {
+              .moduleId = 3, .error = ExtensionError::InvalidComponent, .imports = {}, .exports = {} });
 
     // A module never described is never instantiated: the id is not the server's.
     std::ignore = parent.loadOk(1, 2, toModule(contract::InstanceModule));
     parent.instantiateOk(2, 1);
-}
-
-TEST_CASE("HostServer.callablesPastTheCapFailTheInstantiation", "[vtextension][host]")
-{
-    // Under a module cap of three bytes an Instantiated holds at most three, and naming one callable export
-    // takes four; the module itself (31 bytes) still fits the Load's slack, and its description the Loaded's.
-    auto const config =
-        HostServerConfig { .limits = proto::PduLimits { .maxModuleBytes = 3, .maxMemoryBytes = 1024 } };
-    auto parent = ScriptedParent { config };
-    parent.skipHello();
-    parent.createRuntime(1);
-    std::ignore = parent.loadOk(1, 1, toModule(OneExportModule));
-    CHECK(parent.instantiate(1, 1)
-          == proto::Instantiated {
-              .instanceId = 1, .error = ExtensionError::InvalidComponent, .callableExports = {} });
-
-    // The instance went with the refusal: a call of it is not the server's to serve.
-    parent.send(0, proto::Call { .instanceId = 1, .exportOrdinal = 0, .argv = {} });
-    CHECK(parent.exitWithinDeadline() == ServerExit::ProtocolViolation);
 }
 
 namespace

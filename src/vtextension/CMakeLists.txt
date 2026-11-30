@@ -128,13 +128,16 @@ if(VTEXTENSION_TESTING)
         Surface_test.cpp
         Wit_test.cpp
         wasm/WasmBinary_test.cpp
+        wasm/remote/CompileCache_test.cpp
         wasm/remote/CopyPathMemory_test.cpp
         wasm/remote/proto/Codec_test.cpp
         wasm/remote/transport/Channel_test.cpp
         wasm/remote/transport/PduStream_test.cpp
         wasm/wasi/Preview1Shim_test.cpp
+        testing/BundledExtensions.hpp
         testing/FakeGuestMemory.hpp
         testing/FakeWasmBackend.hpp
+        testing/ForwardingFileSystem.hpp
         testing/Harness.hpp
         testing/LaneReport.hpp
         testing/ManualScheduler.hpp

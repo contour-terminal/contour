@@ -17,6 +17,7 @@
 #include <vtextension/wasm/BackendConfig.hpp>
 #include <vtextension/wasm/WasmRuntime.hpp>
 #include <vtextension/wasm/host/Sandbox.hpp>
+#include <vtextension/wasm/remote/CompileCache.hpp>
 #include <vtextension/wasm/remote/RemoteBackend.hpp>
 #include <vtextension/wasm/remote/process/ExtensionHostSupervisor.hpp>
 #include <vtextension/wasm/remote/process/ProcessHostConnector.hpp>
@@ -47,6 +48,8 @@ struct HelperBackendConfig
     HostTimeouts timeouts {};                        ///< Its budgets.
     /// What it is started in: as Contour starts it (helperIsolation()) unless a test says otherwise.
     ProcessIsolation isolation = helperIsolation();
+    /// Where its backend keeps the code its hosts compiled: none unless a test says otherwise.
+    std::shared_ptr<ICompileCache> compileCache {};
 };
 
 /// A supervisor over the system's launcher, recorded, waiting a teardown grace for each helper let go (by

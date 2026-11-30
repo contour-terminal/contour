@@ -147,8 +147,9 @@ TEST_CASE("PduStream.overByteCapIsNotSent", "[vtextension]")
         std::move(channels->helper), proto::ChannelKind::Control, proto::Direction::ToHelper, limits
     };
 
+    // One byte past the cap, in a frame with room to spare for the artifact it does not carry.
     auto const tooLarge =
-        proto::Pdu { proto::Load { .runtimeId = 1, .moduleId = 2, .bytes = std::vector<std::byte>(256) } };
+        proto::Pdu { proto::Load { .runtimeId = 1, .moduleId = 2, .bytes = std::vector<std::byte>(65) } };
     CHECK(parent.send(tooLarge) == std::unexpected(StreamError::OverCap));
 
     auto const release = proto::Pdu { proto::Release { .target = proto::ReleaseTarget::Module, .id = 2 } };

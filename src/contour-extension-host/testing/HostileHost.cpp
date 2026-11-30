@@ -53,6 +53,7 @@
 namespace proto = vtextension::wasm::remote::proto;
 namespace transport = vtextension::wasm::remote::transport;
 using contour::extension_host::testing::AfterContourEnds;
+using contour::extension_host::testing::FrameContent;
 using contour::extension_host::testing::GarbageAnswer;
 using contour::extension_host::testing::GrantedMemory;
 using contour::extension_host::testing::HostileAction;
@@ -322,9 +323,13 @@ class Relay
         }
     };
 
-    /// @return Whether the frame of @p kind that @p way carries is where the incident happens: the first
-    ///         that matches its trigger.
-    [[nodiscard]] bool isIncident(Way const& way, proto::PduKind kind)
+    /// A trigger on what the frame carries has the whole frame received first.
+    /// @return Whether the frame of @p kind and @p size bytes at the front of @p pending, which @p way
+    ///         carries, is where the incident happens: the first that matches its trigger.
+    [[nodiscard]] bool isIncident(Way const& way,
+                                  proto::PduKind kind,
+                                  std::vector<uint8_t>& pending,
+                                  std::size_t size)
     {
         if (!_incident)
             return false;
@@ -333,7 +338,33 @@ class Relay
             return false;
         if (trigger.after && (_passed.load() & bitOf(*trigger.after)) == 0)
             return false;
+        if (!carries(way, pending, size, trigger.content))
+            return false;
         return _progress.exchange(Progress::Happened) == Progress::Pending;
+    }
+
+    /// @return Whether the frame of @p size bytes at the front of @p pending carries @p content; false if it
+    ///         does not arrive whole.
+    [[nodiscard]] bool carries(Way const& way,
+                               std::vector<uint8_t>& pending,
+                               std::size_t size,
+                               FrameContent content)
+    {
+        switch (content)
+        {
+            case FrameContent::Any: return true;
+            case FrameContent::KeptArtifact: {
+                if (!complete(way, pending, size))
+                    return false;
+                auto const decoded = proto::decodeFrame(std::span<uint8_t const> { pending }.first(size),
+                                                        way.direction,
+                                                        way.channel.kind,
+                                                        Limits);
+                auto const* const load = decoded ? std::get_if<proto::Load>(&decoded->pdu) : nullptr;
+                return load != nullptr && !load->artifact.empty();
+            }
+        }
+        return false;
     }
 
     [[nodiscard]] static uint32_t bitOf(proto::PduKind kind) noexcept
@@ -588,7 +619,7 @@ class Relay
                 if (size)
                 {
                     auto const kind = kindAtFront(pending);
-                    if (isIncident(way, kind))
+                    if (isIncident(way, kind, pending, *size))
                         verdict = act(way, pending, *size);
                     else if (isGranting(way) && kind == proto::PduKind::Instantiate)
                         verdict = relayInstantiate(way, pending, *size);

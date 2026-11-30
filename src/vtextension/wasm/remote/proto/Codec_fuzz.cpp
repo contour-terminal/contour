@@ -16,7 +16,8 @@ extern "C" int LLVMFuzzerTestOneInput(uint8_t const* data, std::size_t size)
 {
     auto const input = std::span { data, size };
     // Small limits, so that the fuzzer reaches the caps that follow them.
-    auto const limits = PduLimits { .maxModuleBytes = 4096, .maxMemoryBytes = 4096 };
+    auto const limits =
+        PduLimits { .maxModuleBytes = 4096, .maxMemoryBytes = 4096, .maxArtifactBytes = 4096 };
     for (auto const direction: std::array { Direction::ToHelper, Direction::ToParent })
     {
         for (auto const channel: std::array { ChannelKind::Control, ChannelKind::Lane })

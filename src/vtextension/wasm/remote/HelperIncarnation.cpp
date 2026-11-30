@@ -133,11 +133,14 @@ std::expected<std::shared_ptr<HelperIncarnation>, ExtensionError> HelperIncarnat
         incarnation->_memoryMode = said.memoryMode;
         auto request = runtime;
         request.runtimeId = RuntimeId;
-        auto const reply = incarnation->exchange(request, {}, nullptr);
-        return reply
-               && *reply
-                      == proto::Pdu { proto::RuntimeCreated { .runtimeId = RuntimeId,
-                                                              .error = std::nullopt } };
+        auto reply = incarnation->exchange(request, {}, nullptr);
+        auto* const created = reply ? std::get_if<proto::RuntimeCreated>(&*reply) : nullptr;
+        // A fingerprint longer than any engine states is a lie, as a reply of the wrong runtime is.
+        if (created == nullptr || created->runtimeId != RuntimeId || created->error.has_value()
+            || created->artifactFingerprint.size() > proto::MaxFingerprintBytes)
+            return false;
+        incarnation->_artifactFingerprint = std::move(created->artifactFingerprint);
+        return true;
     };
     if (!handshake())
     {
@@ -346,10 +349,36 @@ void HelperIncarnation::forgetOldestRelease()
 
 void HelperIncarnation::markDead() noexcept
 {
+    {
+        // Before the state says so: whoever sees the incarnation dead sees what the death undid undone. A
+        // concurrent caller waits here until it is.
+        auto const lock = std::scoped_lock { _deathMutex };
+        if (_deathHooks == DeathHooks::Pending && isAlive())
+        {
+            _deathHooks = DeathHooks::Ran;
+            for (auto const& onDeath: std::exchange(_onDeath, {}))
+                onDeath();
+        }
+    }
     if (_state.exchange(IncarnationState::Dead) == IncarnationState::Dead)
         return;
     _handle->terminate();
     shutdownChannels();
+}
+
+void HelperIncarnation::whenDead(std::function<void()> onDeath)
+{
+    {
+        auto const lock = std::scoped_lock { _deathMutex };
+        if (_deathHooks == DeathHooks::Pending)
+        {
+            // Let go, the host did not die: nothing is undone.
+            if (isAlive())
+                _onDeath.push_back(std::move(onDeath));
+            return;
+        }
+    }
+    onDeath();
 }
 
 void HelperIncarnation::letGo() noexcept

@@ -52,6 +52,7 @@
 #include <vtextension/wasm/remote/process/testing/HelperComposition.hpp>
 #include <vtextension/wasm/remote/proto/Codec.hpp>
 #include <vtextension/wasm/remote/proto/Pdu.hpp>
+#include <vtextension/wasm/remote/testing/RecordingCompileCache.hpp>
 #include <vtextension/wasm/testing/BackendContract.hpp>
 #ifndef _WIN32
     #include <vtextension/wasm/remote/transport/testing/HandleCopies.hpp>
@@ -274,7 +275,8 @@ class StampingConnector final: public IHostConnector
         vtextension::wasm::BackendConfig { .timeouts = config.timeouts,
                                            .connector = std::make_shared<StampingConnector>(
                                                composition.connector(config), std::move(stamps)),
-                                           .lockdown = config.lockdown });
+                                           .lockdown = config.lockdown,
+                                           .compileCache = nullptr });
 }
 
 /// Waits until @p composition's supervisor observed @p deaths helper ends, within Patience.
@@ -954,4 +956,54 @@ TEST_CASE("Hostility.copyingHostServes", "[vtextension][process][hostility]")
         CHECK(composition.recording().launches() == 1);
     }
     checkEveryHelperEnded(composition, 0);
+}
+
+TEST_CASE("RemoteBackend.deathWhileLoadingAnArtifactDropsIt",
+          "[vtextension][process][hostility][compile-cache]")
+{
+    // A host that dies over a Load carrying kept code has that code dropped, so that one bad entry cannot
+    // keep the extension failing: the next load compiles, in a host started anew, and keeps the code again.
+    using vtextension::wasm::remote::testing::CacheCall;
+    auto const deadline = CaseDeadline { "RemoteBackend.deathWhileLoadingAnArtifactDropsIt" };
+    auto const composition = HelperComposition { HelperTeardownGrace, &withoutHostileMode };
+    auto const cache = std::make_shared<vtextension::wasm::remote::testing::RecordingCompileCache>();
+    {
+        auto const config = hostileHelper("die-on-artifact");
+        auto const backend = vtextension::wasm::remote::makeRemoteBackend(
+            composition.kind(),
+            vtextension::wasm::BackendConfig { .timeouts = config.timeouts,
+                                               .connector = composition.connector(config),
+                                               .lockdown = config.lockdown,
+                                               .compileCache = cache });
+        auto const runtime = contract::createRuntime(*backend);
+        auto const load = [&] {
+            return runtime->load(ModuleIdentity { "clock" },
+                                 vtextension::testing::toModule(contract::InstanceModule));
+        };
+
+        // Nothing kept yet: the host compiles, and the parent keeps the code.
+        auto const first = load();
+        REQUIRE(first.has_value());
+        auto const stored = cache->keysOf(CacheCall::Store);
+        REQUIRE(stored.size() == 1);
+        auto const& key = stored.front();
+
+        // The same host, sent the kept code, dies: the entry goes with it.
+        auto const second = load();
+        REQUIRE_FALSE(second.has_value());
+        CHECK(second.error() == ExtensionError::HostUnavailable);
+        CHECK(cache->keysOf(CacheCall::Drop) == std::vector { key });
+        CHECK_FALSE(cache->entry(key).has_value());
+        CHECK(awaitDeaths(composition, 1));
+
+        // The next load finds nothing, and a host started anew compiles.
+        auto const third = load();
+        REQUIRE(third.has_value());
+        CHECK(cache->hits() == 1);
+        CHECK(cache->keysOf(CacheCall::Store) == std::vector { key, key });
+        CHECK(cache->entry(key).has_value());
+        CHECK(addsOnAFreshInstance(*backend, **third));
+        CHECK(composition.recording().launches() == 2);
+    }
+    checkEveryHelperEnded(composition, 1);
 }

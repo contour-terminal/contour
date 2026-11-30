@@ -15,6 +15,8 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -109,6 +111,13 @@ class ObjectBytesLease
     uint64_t _bytes;                 ///< How many bytes it holds.
 };
 
+/// Whether what an incarnation runs when its host dies (HelperIncarnation::whenDead()) ran.
+enum class DeathHooks : uint8_t
+{
+    Pending, ///< Not yet: the host serves, or was let go.
+    Ran,     ///< The host died, and they ran.
+};
+
 /// One incarnation of a host: started, handshaken, and holding the one runtime its parent created in it.
 ///
 /// The control channel is shared by every thread, one request at a time under a mutex; each lane is used only
@@ -178,6 +187,10 @@ class HelperIncarnation
     /// @return How its host reaches its instances' memory, as its Hello said.
     [[nodiscard]] proto::MemoryMode memoryMode() const noexcept { return _memoryMode; }
 
+    /// @return What its runtime's compiled artifacts are valid for, as its RuntimeCreated said; empty where
+    ///         its engine keeps none.
+    [[nodiscard]] std::string_view artifactFingerprint() const noexcept { return _artifactFingerprint; }
+
     /// @return What handles are granted to its host through.
     [[nodiscard]] transport::HandleTarget const& handleTarget() const noexcept
     {
@@ -211,9 +224,16 @@ class HelperIncarnation
     /// @return Whether it still serves.
     [[nodiscard]] bool isAlive() const noexcept { return _state.load() == IncarnationState::Alive; }
 
-    /// Declares it dead, unless it is: terminates the host, then shuts every channel down. Thread-safe;
-    /// only the first of markDead() and letGo() does anything.
+    /// Declares it dead, unless it is: runs what whenDead() was given, then terminates the host and shuts
+    /// every channel down. Thread-safe; only the first of markDead() and letGo() does anything, and a
+    /// concurrent markDead() returns only once what whenDead() was given ran.
     void markDead() noexcept;
+
+    /// Has @p onDeath run when the host dies (markDead()): before anyone sees it dead -- isAlive() false, a
+    /// request failing `Closed` -- so that what the death undoes is undone before it is counted as a fault.
+    /// At once if it died already; never if it was let go instead (letGo()).
+    /// @param onDeath What to run, once; must not call back into the incarnation.
+    void whenDead(std::function<void()> onDeath);
 
     /// Interrupts one of its instances, for good, without waiting on the host: arms the backstop on the lane
     /// a frame of it runs on, then raises its slot and wakes the host (IHostHandle::interrupt()). Wait-free.
@@ -294,12 +314,18 @@ class HelperIncarnation
     uint64_t _objectBytesCap;                                ///< HostConnection::objectBytesCap; 0: none.
     std::atomic<uint64_t> _liveObjectBytes { 0 };            ///< What the leases hold together.
     proto::MemoryMode _memoryMode = proto::MemoryMode::Copy; ///< As its Hello said; set before it is shared.
+    std::string _artifactFingerprint;   ///< As its RuntimeCreated said; set before it is shared.
     std::mutex _controlMutex;           ///< Held for each request, and for sending queued releases.
     std::mutex _outboxMutex;            ///< Guards _outbox; never held across I/O.
     std::deque<proto::Release> _outbox; ///< Releases not sent yet, oldest first.
     transport::PduStream _control;
     std::vector<transport::PduStream> _lanes;
     std::atomic<IncarnationState> _state { IncarnationState::Alive };
+    std::mutex _deathMutex; ///< Guards what follows; held while they run.
+    /// What runs when the host dies (whenDead()); emptied once it ran.
+    std::vector<std::function<void()>> _onDeath;
+    /// Whether the host died (markDead()), not only went, and _onDeath ran.
+    DeathHooks _deathHooks = DeathHooks::Pending;
     std::atomic<uint32_t> _nextModuleId { 1 };
     std::atomic<uint32_t> _nextInstanceId { 1 };
     InterruptSlots _interruptSlots;

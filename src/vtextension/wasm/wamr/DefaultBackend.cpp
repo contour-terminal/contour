@@ -18,4 +18,10 @@ std::unique_ptr<IWasmBackend> makeDefaultBackend(BackendConfig config)
     return wamr::makeWamrBackend();
 }
 
+std::shared_ptr<remote::ICompileCache> makeCompileCache(core::Environment const& /*env*/)
+{
+    // WAMR keeps no compiled code: there is nothing to cache.
+    return nullptr;
+}
+
 } // namespace vtextension::wasm

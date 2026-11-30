@@ -229,6 +229,9 @@ endif()
 # vtextension_remote: the backend that runs extensions in a separate host, over the channels above. It links no
 # engine and starts no process itself: a connector (HostConnector.hpp) the composition root injects does.
 add_library(vtextension_remote STATIC
+    CacheDirectory.hpp
+    CompileCache.cpp
+    CompileCache.hpp
     CopyPathMemory.cpp
     CopyPathMemory.hpp
     HelperIncarnation.cpp
@@ -390,7 +393,10 @@ if(VTEXTENSION_TESTING AND CONTOUR_WASM_RUNTIME STREQUAL "wasmtime" AND _process
     target_compile_definitions(vtextension_helper_test PRIVATE
         VTEXTENSION_HELPER_PATH="$<TARGET_FILE:contour-extension-host>"
         VTEXTENSION_HOSTILE_HELPER_PATH="$<TARGET_FILE:contour-extension-host-hostile>"
-        VTEXTENSION_PROBE_PATH="$<TARGET_FILE:extension_host_probe>")
+        VTEXTENSION_PROBE_PATH="$<TARGET_FILE:extension_host_probe>"
+        # Its helper states an artifact fingerprint, so that the parent keeps the code it compiles; WAMR's
+        # states none (../wamr/RemoteWamrEngine_test.cpp).
+        VTEXTENSION_HELPER_KEEPS_COMPILED_CODE)
     if(CONTOUR_WASM_GUESTS)
         # The guests vtextension_test reads, from where it reads them (../../CMakeLists.txt).
         foreach(_guest IN ITEMS echo hostile sleeper spawner)

@@ -1068,8 +1068,10 @@ namespace
     /// @return The backend a daemon's status-line extensions run on.
     [[nodiscard]] std::unique_ptr<vtextension::wasm::IWasmBackend> makeDaemonExtensionBackend()
     {
-        // How the extensions' host processes are started: the one place the daemon configures it.
+        // How the extensions' host processes are started: the one place the daemon configures it. The code
+        // they compile is kept in the cache the GUI shares.
         auto backendConfig = vtextension::wasm::BackendConfig {};
+        backendConfig.compileCache = vtextension::wasm::makeCompileCache(core::defaultEnvironment());
         return vtextension::wasm::makeDefaultBackend(std::move(backendConfig));
     }
 

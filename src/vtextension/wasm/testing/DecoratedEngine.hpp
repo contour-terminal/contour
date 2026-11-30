@@ -11,6 +11,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -82,8 +83,51 @@ namespace detail
             return _inner->instantiate(context).transform(_decorate);
         }
 
+        /// @return The module it decorates.
+        [[nodiscard]] IWasmModule const& inner() const noexcept { return *_inner; }
+
       private:
         std::shared_ptr<IWasmModule> _inner;
+        InstanceDecorator _decorate;
+    };
+
+    /// @return @p module, decorated by @p decorate.
+    [[nodiscard]] inline std::shared_ptr<IWasmModule> decorated(std::shared_ptr<IWasmModule> module,
+                                                                InstanceDecorator const& decorate)
+    {
+        return std::make_shared<DecoratedModule>(std::move(module), decorate);
+    }
+
+    /// The artifacts of a decorated runtime: the wrapped runtime's, with the modules it takes back decorated.
+    class DecoratedArtifacts final: public host::IModuleArtifacts
+    {
+      public:
+        /// @param inner The wrapped runtime's artifacts, which outlive this.
+        /// @param decorate What wraps each instance of a module taken back.
+        DecoratedArtifacts(host::IModuleArtifacts& inner, InstanceDecorator decorate):
+            _inner { inner }, _decorate { std::move(decorate) }
+        {
+        }
+
+        [[nodiscard]] std::string fingerprint() const override { return _inner.fingerprint(); }
+
+        [[nodiscard]] std::expected<std::vector<std::byte>, ExtensionError> serialize(
+            IWasmModule const& module) const override
+        {
+            auto const* const own = dynamic_cast<DecoratedModule const*>(&module);
+            return _inner.serialize(own != nullptr ? own->inner() : module);
+        }
+
+        [[nodiscard]] std::expected<std::shared_ptr<IWasmModule>, ExtensionError> deserialize(
+            std::span<std::byte const> artifact, std::span<std::byte const> bytes) override
+        {
+            return _inner.deserialize(artifact, bytes).transform([this](std::shared_ptr<IWasmModule> module) {
+                return decorated(std::move(module), _decorate);
+            });
+        }
+
+      private:
+        host::IModuleArtifacts& _inner;
         InstanceDecorator _decorate;
     };
 
@@ -91,22 +135,45 @@ namespace detail
     class DecoratedRuntime final: public IWasmRuntime
     {
       public:
-        DecoratedRuntime(std::shared_ptr<IWasmRuntime> inner, InstanceDecorator decorate):
-            _inner { std::move(inner) }, _decorate { std::move(decorate) }
+        /// @param inner The runtime forwarded to.
+        /// @param innerArtifacts Its artifacts, which it owns; null if its engine keeps none.
+        /// @param decorate What wraps each instance it creates.
+        DecoratedRuntime(std::shared_ptr<IWasmRuntime> inner,
+                         host::IModuleArtifacts* innerArtifacts,
+                         InstanceDecorator decorate):
+            _inner { std::move(inner) },
+            _artifacts { artifactsOver(innerArtifacts, decorate) },
+            _decorate { std::move(decorate) }
         {
+        }
+
+        /// @return Its artifacts; null if the runtime it wraps keeps none.
+        [[nodiscard]] host::IModuleArtifacts* artifacts() noexcept
+        {
+            return _artifacts ? &*_artifacts : nullptr;
         }
 
         [[nodiscard]] std::expected<std::shared_ptr<IWasmModule>, ExtensionError> load(
             ModuleIdentity identity, std::vector<std::byte> bytes) override
         {
             return _inner->load(std::move(identity), std::move(bytes))
-                .transform([this](std::shared_ptr<IWasmModule> module) -> std::shared_ptr<IWasmModule> {
-                    return std::make_shared<DecoratedModule>(std::move(module), _decorate);
+                .transform([this](std::shared_ptr<IWasmModule> module) {
+                    return decorated(std::move(module), _decorate);
                 });
         }
 
       private:
-        std::shared_ptr<IWasmRuntime> _inner;
+        /// @return Decorated artifacts over @p inner; none if it is null.
+        [[nodiscard]] static std::optional<DecoratedArtifacts> artifactsOver(
+            host::IModuleArtifacts* inner, InstanceDecorator const& decorate)
+        {
+            if (inner == nullptr)
+                return std::nullopt;
+            return std::optional<DecoratedArtifacts> { std::in_place, *inner, decorate };
+        }
+
+        std::shared_ptr<IWasmRuntime> _inner; // Declared first, so released after its artifacts' view of it.
+        std::optional<DecoratedArtifacts> _artifacts;
         InstanceDecorator _decorate;
     };
 } // namespace detail
@@ -127,7 +194,8 @@ class DecoratedEngine final: public host::IHostedEngine
     {
         return _inner->createRuntime(limits, hostFunctions)
             .transform([this](std::shared_ptr<IWasmRuntime> runtime) -> std::shared_ptr<IWasmRuntime> {
-                return std::make_shared<detail::DecoratedRuntime>(std::move(runtime), _decorate);
+                auto* const artifacts = _inner->artifactsOf(*runtime);
+                return std::make_shared<detail::DecoratedRuntime>(std::move(runtime), artifacts, _decorate);
             });
     }
 
@@ -162,6 +230,13 @@ class DecoratedEngine final: public host::IHostedEngine
     [[nodiscard]] std::expected<void, ExtensionError> prepareThread() override
     {
         return _inner->prepareThread();
+    }
+
+    /// @return The decorated runtime's artifacts; null for a runtime this engine did not create.
+    [[nodiscard]] host::IModuleArtifacts* artifactsOf(IWasmRuntime& runtime) noexcept override
+    {
+        auto* const decorated = dynamic_cast<detail::DecoratedRuntime*>(&runtime);
+        return decorated != nullptr ? decorated->artifacts() : nullptr;
     }
 
   private:

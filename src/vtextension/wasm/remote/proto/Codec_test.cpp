@@ -21,6 +21,7 @@
 #include <utility>
 #include <vector>
 
+#include <vtextension/ExtensionLimits.hpp>
 #include <vtextension/wasm/remote/proto/Codec.hpp>
 #include <vtextension/wasm/remote/proto/LockdownSteps.hpp>
 #include <vtextension/wasm/remote/proto/PduTable.hpp>
@@ -69,7 +70,15 @@ namespace
                            WireHostFunction { .module = "wasi", .name = "x", .parameterCount = 0 } },
         },
         RuntimeCreated { .runtimeId = 7, .error = ExtensionError::RuntimeUnavailable },
+        RuntimeCreated { .runtimeId = 7,
+                         .error = std::nullopt,
+                         .artifactFingerprint = std::string(MaxFingerprintBytes, 'f') },
         Load { .runtimeId = 7, .moduleId = 9, .bytes = raw({ 0x00, 0x61, 0x73, 0x6d, 0xff }) },
+        Load { .runtimeId = 7,
+               .moduleId = 10,
+               .bytes = raw({ 0x00, 0x61, 0x73, 0x6d }),
+               .artifact = raw({ 0xC0, 0xDE, 0x00 }),
+               .wantArtifact = ArtifactRequest::Wanted },
         Loaded {
             .moduleId = 9,
             .error = std::nullopt,
@@ -94,6 +103,18 @@ namespace
                                              .signature = {},
                                              .initialPages = 17 } },
         },
+        Loaded { .moduleId = 10,
+                 .error = std::nullopt,
+                 .imports = {},
+                 .exports = {},
+                 .source = ModuleSource::Compiled,
+                 .artifact = raw({ 0xC0, 0xDE, 0x01, 0x02 }) },
+        Loaded { .moduleId = 11,
+                 .error = std::nullopt,
+                 .imports = {},
+                 .exports = {},
+                 .source = ModuleSource::Artifact,
+                 .artifact = {} },
         Instantiate { .moduleId = 9, .instanceId = 11, .interruptSlot = 1023, .memory = {} },
         Instantiate { .moduleId = 9,
                       .instanceId = 12,
@@ -177,10 +198,12 @@ namespace
     return frame;
 }
 
-/// @return Why @p frame decodes to nothing as a @p row PDU; nothing if it decodes.
-[[nodiscard]] std::optional<DecodeError> errorOf(std::span<uint8_t const> frame, PduRow const& row)
+/// @return Why @p frame decodes to nothing as a @p row PDU under @p limits; nothing if it decodes.
+[[nodiscard]] std::optional<DecodeError> errorOf(std::span<uint8_t const> frame,
+                                                 PduRow const& row,
+                                                 PduLimits const& limits = {})
 {
-    auto const decoded = decodeFrame(frame, row.direction, homeChannelOf(row), PduLimits {});
+    auto const decoded = decodeFrame(frame, row.direction, homeChannelOf(row), limits);
     if (decoded)
         return std::nullopt;
     return decoded.error();
@@ -275,14 +298,129 @@ TEST_CASE("PduCodec.overCapIsRejectedFromTheHeader", "[vtextension]")
     CHECK(errorOf(lengthOnly, PduTable.front()) == DecodeError::OverCap);
 
     // The stream's limits move the caps that follow them.
-    auto const small = PduLimits { .maxModuleBytes = 100, .maxMemoryBytes = 200 };
-    auto const load = encoded(Load { .runtimeId = 1, .moduleId = 2, .bytes = std::vector<std::byte>(101) });
+    auto const small = PduLimits { .maxModuleBytes = 100, .maxMemoryBytes = 200, .maxArtifactBytes = 0 };
+    auto const load = encoded(Load { .runtimeId = 1, .moduleId = 2, .bytes = std::vector<std::byte>(100) });
     auto const& loadRow = PduTable.at(std::to_underlying(PduKind::Load) - 1);
     CHECK(decodeFrame(load, loadRow.direction, homeChannelOf(loadRow), small).has_value());
     auto const tooLarge =
         encoded(Load { .runtimeId = 1, .moduleId = 2, .bytes = std::vector<std::byte>(200) });
     CHECK(decodeFrame(tooLarge, loadRow.direction, homeChannelOf(loadRow), small).error()
           == DecodeError::OverCap);
+
+    // The PDUs carrying artifacts leave room for one, beside what they carried before.
+    auto const capOf = [](PduKind kind, PduLimits const& limits) {
+        return PduTable.at(std::to_underlying(kind) - 1).sizeCap(limits);
+    };
+    for (auto const& limits: { small, PduLimits {} })
+    {
+        INFO("artifacts of up to " << limits.maxArtifactBytes << " bytes");
+        CHECK(capOf(PduKind::RuntimeCreated, limits) == 96);
+        CHECK(capOf(PduKind::Load, limits) == limits.maxModuleBytes + limits.maxArtifactBytes + 64);
+        CHECK(capOf(PduKind::Loaded, limits) == (4 * limits.maxModuleBytes) + 64 + limits.maxArtifactBytes);
+    }
+    STATIC_CHECK(MaxArtifactBytes == 4 * vtextension::ExtensionLimits {}.maxModuleBytes);
+    STATIC_CHECK(PduLimits {}.maxArtifactBytes == MaxArtifactBytes);
+
+    // A limit above what the field holds raises nothing, and one near the top does not wrap the caps.
+    auto unbounded = PduLimits {};
+    unbounded.maxArtifactBytes = UINT64_MAX;
+    STATIC_CHECK(artifactBytesCap(
+                     PduLimits { .maxModuleBytes = 1, .maxMemoryBytes = 1, .maxArtifactBytes = UINT64_MAX })
+                 == MaxArtifactBytes);
+    CHECK(capOf(PduKind::Load, unbounded) == capOf(PduKind::Load, PduLimits {}));
+    CHECK(capOf(PduKind::Loaded, unbounded) == capOf(PduKind::Loaded, PduLimits {}));
+}
+
+TEST_CASE("PduCodec.fieldsHoldToTheirOwnCaps", "[vtextension]")
+{
+    // Fields sharing a frame each hold to a cap of their own: the room one leaves is not another's, on
+    // either end.
+    auto const limits = PduLimits { .maxModuleBytes = 100, .maxMemoryBytes = 200, .maxArtifactBytes = 1000 };
+    auto const loadOf = [](std::size_t moduleBytes, std::size_t artifactBytes) {
+        return Pdu { Load { .runtimeId = 1,
+                            .moduleId = 2,
+                            .bytes = std::vector<std::byte>(moduleBytes),
+                            .artifact = std::vector<std::byte>(artifactBytes),
+                            .wantArtifact = ArtifactRequest::None } };
+    };
+    // One import of a module name the description alone repeats.
+    auto const loadedOf = [](std::size_t nameBytes, std::size_t artifactBytes) {
+        return Pdu { Loaded { .moduleId = 1,
+                              .error = std::nullopt,
+                              .imports = { ImportDescription { .module = std::string(nameBytes, 'm'),
+                                                               .name = "f",
+                                                               .kind = ExternKind::Function,
+                                                               .signature = {},
+                                                               .linkage = Linkage::Satisfied } },
+                              .exports = {},
+                              .source = ModuleSource::Compiled,
+                              .artifact = std::vector<std::byte>(artifactBytes) } };
+    };
+    struct Case
+    {
+        std::string_view description;
+        Pdu pdu;
+        std::optional<DecodeError> refusal; ///< Why a reader refuses it; nothing if it takes it.
+    };
+    auto const cases = std::vector<Case> {
+        { .description = "a module at its cap", .pdu = loadOf(100, 0), .refusal = std::nullopt },
+        { .description = "a module past its cap", .pdu = loadOf(101, 0), .refusal = DecodeError::OverCap },
+        { .description = "an artifact at the stream's cap", .pdu = loadOf(0, 1000), .refusal = std::nullopt },
+        { .description = "an artifact past the stream's cap",
+          .pdu = loadOf(0, 1001),
+          .refusal = DecodeError::OverCap },
+        { .description = "descriptions at their cap",
+          .pdu = loadedOf((4 * 100) + 64 - 32, 1000),
+          .refusal = std::nullopt },
+        { .description = "descriptions past their cap, in the artifact's room",
+          .pdu = loadedOf((4 * 100) + 64 + 1, 0),
+          .refusal = DecodeError::OverCap },
+        { .description = "a Loaded artifact past the stream's cap",
+          .pdu = loadedOf(1, 1001),
+          .refusal = DecodeError::OverCap },
+    };
+    for (auto const& [description, pdu, refusal]: cases)
+    {
+        INFO(description);
+        auto const frame = encoded(pdu);
+        auto const& row = rowOf(pdu);
+        // Every frame here is within its kind's cap: only a field's own cap refuses it.
+        REQUIRE(bodyBytesOf(frame) <= row.sizeCap(limits));
+        CHECK(withinLimits(pdu, bodyBytesOf(frame), limits) == !refusal.has_value());
+        CHECK(errorOf(frame, row, limits) == refusal);
+    }
+}
+
+TEST_CASE("PduCodec.artifactPastItsCapIsMalformed", "[vtextension]")
+{
+    // An artifact has a cap of its own, below its frame's: one past it is refused from its count, before a
+    // byte of it is taken, and is never encoded.
+    auto const& loadedRow = PduTable.at(std::to_underlying(PduKind::Loaded) - 1);
+    auto const loadedWith = [](uint64_t artifactBytes) {
+        // Module 1, no error, no imports or exports, compiled, then the artifact's count.
+        auto writer = Writer {};
+        for (auto const value: { 1, 0, 0, 0, 0 })
+            writer.varint(static_cast<uint64_t>(value));
+        writer.varint(artifactBytes);
+        return frameOf(std::to_underlying(PduKind::Loaded), writer.take());
+    };
+    CHECK(errorOf(loadedWith(MaxArtifactBytes + 1), loadedRow) == DecodeError::OverCap);
+    CHECK(errorOf(loadedWith(MaxArtifactBytes), loadedRow) == DecodeError::Truncated);
+
+    auto const overCap = std::vector<std::byte>(MaxArtifactBytes + 1);
+    CHECK(encodeFrame(Loaded { .moduleId = 1,
+                               .error = std::nullopt,
+                               .imports = {},
+                               .exports = {},
+                               .source = ModuleSource::Compiled,
+                               .artifact = overCap })
+          == std::unexpected(EncodeError::OverCap));
+    CHECK(encodeFrame(Load { .runtimeId = 1,
+                             .moduleId = 1,
+                             .bytes = {},
+                             .artifact = overCap,
+                             .wantArtifact = ArtifactRequest::None })
+          == std::unexpected(EncodeError::OverCap));
 }
 
 TEST_CASE("PduCodec.lyingBodyIsMalformed", "[vtextension]")
@@ -329,11 +467,11 @@ TEST_CASE("PduCodec.lyingBodyIsMalformed", "[vtextension]")
         auto const lastError = std::to_underlying(ExtensionError::HostUnavailable);
         auto const& createdRow = PduTable.at(std::to_underlying(PduKind::RuntimeCreated) - 1);
         CHECK(errorOf(frameOf(std::to_underlying(PduKind::RuntimeCreated),
-                              std::vector<uint8_t> { 7, static_cast<uint8_t>(lastError + 1) }),
+                              std::vector<uint8_t> { 7, static_cast<uint8_t>(lastError + 1), 0 }),
                       createdRow)
               == std::nullopt);
         CHECK(errorOf(frameOf(std::to_underlying(PduKind::RuntimeCreated),
-                              std::vector<uint8_t> { 7, static_cast<uint8_t>(lastError + 2) }),
+                              std::vector<uint8_t> { 7, static_cast<uint8_t>(lastError + 2), 0 }),
                       createdRow)
               == DecodeError::BadEnum);
     }
@@ -533,9 +671,9 @@ TEST_CASE("PduCodec.directionAndChannelAreChecked", "[vtextension]")
     CHECK(PduTable.at(std::to_underlying(PduKind::Grown) - 1).direction == Direction::ToHelper);
 }
 
-TEST_CASE("PduCodec.protocolVersionIsFive", "[vtextension]")
+TEST_CASE("PduCodec.protocolVersionIsSix", "[vtextension]")
 {
-    STATIC_CHECK(ProtocolVersion == 5);
+    STATIC_CHECK(ProtocolVersion == 6);
 }
 
 TEST_CASE("PduCodec.helloAtItsLargestFitsItsCap", "[vtextension]")
@@ -577,10 +715,13 @@ TEST_CASE("PduCodec.helloOfAnotherVersionDecodesItsVersion", "[vtextension]")
 
     // A later one with more fields than this version knows likewise; one without a version is still
     // malformed.
-    auto const later = std::vector<uint8_t> { 8, static_cast<uint8_t>(PduKind::Hello), 6, 1, 2, 3, 4, 5, 6 };
+    constexpr auto LaterVersion = ProtocolVersion + 1;
+    auto const later = std::vector<uint8_t> {
+        8, static_cast<uint8_t>(PduKind::Hello), static_cast<uint8_t>(LaterVersion), 1, 2, 3, 4, 5, 6
+    };
     auto const laterDecoded = decodeFrame(later, Direction::ToParent, ChannelKind::Control, PduLimits {});
     REQUIRE(laterDecoded.has_value());
-    CHECK(laterDecoded->pdu == Pdu { Hello { .version = 6 } });
+    CHECK(laterDecoded->pdu == Pdu { Hello { .version = LaterVersion } });
     auto const empty = std::vector<uint8_t> { 1, static_cast<uint8_t>(PduKind::Hello) };
     CHECK(decodeFrame(empty, Direction::ToParent, ChannelKind::Control, PduLimits {}).error()
           == DecodeError::Truncated);

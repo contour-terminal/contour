@@ -138,6 +138,12 @@ namespace
             return _devices;
         }
 
+        /// The interpreter compiles nothing worth keeping.
+        [[nodiscard]] host::IModuleArtifacts* artifactsOf(IWasmRuntime& /*runtime*/) noexcept override
+        {
+            return nullptr;
+        }
+
         /// Enters WAMR's thread environment on the calling thread, unless it holds one of the running
         /// runtime already. The interpreter installs no signal handler, so this is all a thread needs.
         [[nodiscard]] std::expected<void, ExtensionError> prepareThread() override

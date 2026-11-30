@@ -12,7 +12,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <expected>
-#include <filesystem>
 #include <functional>
 #include <future>
 #include <iterator>
@@ -141,17 +140,6 @@ constexpr auto TheDataBytes = uint64_t { 64 } * 1024 * 1024;
 #endif
 }
 
-/// @return How many threads this process runs; 0 where that is not known (not Linux).
-[[nodiscard]] std::size_t threadCount()
-{
-#ifdef __linux__
-    auto const tasks = std::filesystem::directory_iterator { "/proc/self/task" };
-    return static_cast<std::size_t>(std::ranges::distance(tasks, std::filesystem::directory_iterator {}));
-#else
-    return 0;
-#endif
-}
-
 /// What the tests' confinement saw. Each step records when it ran, as the count of steps before it.
 struct Confined
 {
@@ -163,8 +151,9 @@ struct Confined
     std::atomic<int> hardenedAt { -1 };
     std::atomic<int> engineMadeAt { -1 };
     std::atomic<int> confinedAt { -1 };
-    std::atomic<std::size_t> threadsWhenHardened { 0 };
-    std::atomic<std::size_t> threadsWhenConfined { 0 };
+    /// How many threads the host had started when it hardened, and when it was capped.
+    std::atomic<int> threadsWhenHardened { -1 };
+    std::atomic<int> threadsWhenConfined { -1 };
     /// What beforeThreads returns.
     std::expected<void, ConfinementFailure> hardening {};
     /// What the sandbox's steps return, and what it states once both were taken.
@@ -253,7 +242,7 @@ class RecordingSandbox final: public ISandbox
         },
         .beforeThreads =
             [confined] {
-                confined->threadsWhenHardened.store(threadCount());
+                confined->threadsWhenHardened.store(confined->threadsStarted.load());
                 confined->hardenedAt.store(confined->steps.fetch_add(1));
                 confined->hardenings.fetch_add(1);
                 confined->record("harden");
@@ -283,7 +272,7 @@ class RecordingSandbox final: public ISandbox
         .confine =
             [confined](uint64_t dataBytes) {
                 confined->record("caps");
-                confined->threadsWhenConfined.store(threadCount());
+                confined->threadsWhenConfined.store(confined->threadsStarted.load());
                 confined->confinedAt.store(confined->steps.fetch_add(1));
                 confined->cappedTo.store(dataBytes);
                 confined->confines.fetch_add(1);
@@ -677,11 +666,10 @@ TEST_CASE("HostProcess.hardensBeforeAnyThreadStarts", "[vtextension][host]")
     CHECK(confined->hardenedAt.load() == 0);
     CHECK(confined->engineMadeAt.load() == 1);
     CHECK(confined->confinedAt.load() == 2);
-#ifdef __linux__
-    // Between the two, the host started a thread per lane and its interrupt listener.
-    auto const started = confined->threadsWhenConfined.load() - confined->threadsWhenHardened.load();
-    CHECK(started >= MaxLaneChannels + 1);
-#endif
+    // Between the two, the host started a thread per lane and its interrupt listener. They are counted where
+    // the host starts them: a count of the process's threads would also see a thread of an earlier case end.
+    CHECK(confined->threadsWhenHardened.load() == 0);
+    CHECK(confined->threadsWhenConfined.load() >= static_cast<int>(MaxLaneChannels) + 1);
     CHECK(toldBy(*confined).empty());
 }
 

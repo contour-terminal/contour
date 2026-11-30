@@ -152,7 +152,8 @@ std::unique_ptr<IWasmBackend> HelperComposition::backend(HelperBackendConfig con
     return makeRemoteBackend(_kind,
                              BackendConfig { .timeouts = config.timeouts,
                                              .connector = connector(config),
-                                             .lockdown = config.lockdown });
+                                             .lockdown = config.lockdown,
+                                             .compileCache = config.compileCache });
 }
 
 std::size_t HelperComposition::killsFor(KillReason reason) const

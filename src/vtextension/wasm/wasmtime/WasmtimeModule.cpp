@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <core/Assert.hpp>
+#include <core/Sha256.hpp>
 #include <core/Utils.hpp>
 
 #include <algorithm>
@@ -91,6 +92,7 @@ namespace
 
     using ImportTypes = OwnedVec<wasm_importtype_vec_t, &wasm_importtype_vec_delete>;
     using ExportTypes = OwnedVec<wasm_exporttype_vec_t, &wasm_exporttype_vec_delete>;
+    using SerializedCode = OwnedVec<wasm_byte_vec_t, &wasm_byte_vec_delete>;
 
     /// One row of the value-type table: a Wasmtime value kind and the neutral type it is.
     struct ValueKindRow
@@ -248,6 +250,50 @@ detail::FuncTypeHandle functionType(FunctionSignature const& signature)
     return detail::FuncTypeHandle { wasm_functype_new(&parameters, &results) };
 }
 
+namespace
+{
+    /// Describes @p module, compiled from @p bytes or taken back from its artifact, on @p runtime.
+    /// @param tables The tables @p bytes declare (binary::tableDeclarations()).
+    /// @param bytesDigest The SHA-256 of @p bytes.
+    /// @return The module; `InvalidComponent` if it imports or exports something the interface cannot
+    ///         describe, or @p bytes declare no readable memory sizes.
+    [[nodiscard]] std::expected<std::shared_ptr<IWasmModule>, ExtensionError> describeModule(
+        std::shared_ptr<WasmtimeRuntime> runtime,
+        detail::ModuleHandle module,
+        std::span<std::byte const> bytes,
+        std::span<binary::TableDeclaration const> tables,
+        core::Sha256::Digest const& bytesDigest)
+    {
+        auto imports = describeImports(module.get(), *runtime);
+        auto exports = describeExports(module.get());
+        // Wasmtime's C API describes no memory a module does not export; its bytes do.
+        auto const largestInitialPages = binary::largestInitialMemoryPages(bytes);
+        if (!imports || !exports || !largestInitialPages)
+            return std::unexpected(ExtensionError::InvalidComponent);
+        return std::make_shared<WasmtimeModule>(std::move(runtime),
+                                                std::move(module),
+                                                std::move(*imports),
+                                                std::move(*exports),
+                                                *largestInitialPages,
+                                                binary::largestInitialElements(tables),
+                                                bytesDigest);
+    }
+
+    /// @return The SHA-256 an artifact of @p payload starts with, made by a runtime of @p fingerprint from
+    ///         the module whose bytes hash to @p bytesDigest: an integrity check, not a proof of origin.
+    [[nodiscard]] core::Sha256::Digest artifactDigest(std::string_view fingerprint,
+                                                      core::Sha256::Digest const& bytesDigest,
+                                                      std::span<std::byte const> payload) noexcept
+    {
+        // The fingerprint and the module's digest are of fixed size, so no part can be read as its neighbour.
+        auto hasher = core::Sha256 {};
+        hasher.update(fingerprint);
+        hasher.update(bytesDigest);
+        hasher.update(payload);
+        return hasher.finish();
+    }
+} // namespace
+
 std::expected<std::shared_ptr<IWasmModule>, ExtensionError> loadModule(
     std::shared_ptr<WasmtimeRuntime> runtime, wasm_engine_t* engine, std::span<std::byte const> bytes)
 {
@@ -261,18 +307,48 @@ std::expected<std::shared_ptr<IWasmModule>, ExtensionError> loadModule(
     auto module = detail::ModuleHandle { compiled };
     if (error || !module)
         return std::unexpected(ExtensionError::InvalidComponent);
-    auto imports = describeImports(module.get(), *runtime);
-    auto exports = describeExports(module.get());
-    // Wasmtime's C API describes no memory a module does not export; its bytes do.
-    auto const largestInitialPages = binary::largestInitialMemoryPages(bytes);
-    if (!imports || !exports || !largestInitialPages)
+    return describeModule(std::move(runtime), std::move(module), bytes, *tables, core::Sha256::hash(bytes));
+}
+
+std::expected<std::vector<std::byte>, ExtensionError> WasmtimeRuntime::serialize(
+    IWasmModule const& module) const
+{
+    auto const* const own = dynamic_cast<WasmtimeModule const*>(&module);
+    if (own == nullptr || &own->runtime() != this)
         return std::unexpected(ExtensionError::InvalidComponent);
-    return std::make_shared<WasmtimeModule>(std::move(runtime),
-                                            std::move(module),
-                                            std::move(*imports),
-                                            std::move(*exports),
-                                            *largestInitialPages,
-                                            binary::largestInitialElements(*tables));
+    auto serialized = SerializedCode {};
+    if (auto const error =
+            detail::ErrorHandle { wasmtime_module_serialize(own->compiled(), serialized.out()) })
+        return std::unexpected(detail::extensionErrorOf(error.get()));
+    auto const payload = std::as_bytes(serialized.elements());
+    auto const digest = artifactDigest(_fingerprint, own->bytesDigest(), payload);
+    auto artifact = std::vector<std::byte> {};
+    artifact.reserve(digest.size() + payload.size());
+    artifact.insert(artifact.end(), digest.begin(), digest.end());
+    artifact.insert(artifact.end(), payload.begin(), payload.end());
+    return artifact;
+}
+
+std::expected<std::shared_ptr<IWasmModule>, ExtensionError> WasmtimeRuntime::deserialize(
+    std::span<std::byte const> artifact, std::span<std::byte const> bytes)
+{
+    if (artifact.size() <= core::Sha256::DigestSize)
+        return std::unexpected(ExtensionError::InvalidComponent);
+    auto const payload = artifact.subspan(core::Sha256::DigestSize);
+    auto const bytesDigest = core::Sha256::hash(bytes);
+    if (!std::ranges::equal(artifactDigest(_fingerprint, bytesDigest, payload),
+                            artifact.first(core::Sha256::DigestSize)))
+        return std::unexpected(ExtensionError::InvalidComponent);
+    auto const tables = binary::tableDeclarations(bytes, MaxTables);
+    if (!tables)
+        return std::unexpected(ExtensionError::InvalidComponent);
+    auto* restored = static_cast<wasmtime_module_t*>(nullptr);
+    auto const error = detail::ErrorHandle { wasmtime_module_deserialize(
+        _engine.get(), reinterpret_cast<uint8_t const*>(payload.data()), payload.size(), &restored) };
+    auto module = detail::ModuleHandle { restored };
+    if (error || !module)
+        return std::unexpected(ExtensionError::InvalidComponent);
+    return describeModule(shared_from_this(), std::move(module), bytes, *tables, bytesDigest);
 }
 
 WasmtimeModule::WasmtimeModule(std::shared_ptr<WasmtimeRuntime> runtime,
@@ -280,13 +356,15 @@ WasmtimeModule::WasmtimeModule(std::shared_ptr<WasmtimeRuntime> runtime,
                                std::vector<ImportDescription> imports,
                                std::vector<ExportDescription> exports,
                                uint32_t largestInitialPages,
-                               uint32_t largestInitialTableElements) noexcept:
+                               uint32_t largestInitialTableElements,
+                               core::Sha256::Digest bytesDigest) noexcept:
     _runtime { std::move(runtime) },
     _module { std::move(module) },
     _imports { std::move(imports) },
     _exports { std::move(exports) },
     _largestInitialPages { largestInitialPages },
-    _largestInitialTableElements { largestInitialTableElements }
+    _largestInitialTableElements { largestInitialTableElements },
+    _bytesDigest { bytesDigest }
 {
 }
 

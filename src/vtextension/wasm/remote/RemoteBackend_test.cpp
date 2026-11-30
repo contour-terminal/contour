@@ -39,12 +39,14 @@
 #include <vtextension/wasm/WasmRuntime.hpp>
 #include <vtextension/wasm/host/HostServer.hpp>
 #include <vtextension/wasm/host/InProcessHost.hpp>
+#include <vtextension/wasm/remote/CompileCache.hpp>
 #include <vtextension/wasm/remote/HelperIncarnation.hpp>
 #include <vtextension/wasm/remote/HostConnector.hpp>
 #include <vtextension/wasm/remote/HostRefusals.hpp>
 #include <vtextension/wasm/remote/RemoteBackend.hpp>
 #include <vtextension/wasm/remote/proto/Codec.hpp>
 #include <vtextension/wasm/remote/proto/Pdu.hpp>
+#include <vtextension/wasm/remote/testing/RecordingCompileCache.hpp>
 #include <vtextension/wasm/remote/transport/Channel.hpp>
 #include <vtextension/wasm/remote/transport/ControlPage.hpp>
 #include <vtextension/wasm/remote/transport/PduStream.hpp>
@@ -134,9 +136,11 @@ namespace
     std::shared_ptr<IHostConnector> connector,
     LockdownRequirement lockdown = LockdownRequirement::AcceptUnsandboxed)
 {
-    return makeRemoteBackend(
-        sharedKind(),
-        BackendConfig { .timeouts = {}, .connector = std::move(connector), .lockdown = lockdown });
+    return makeRemoteBackend(sharedKind(),
+                             BackendConfig { .timeouts = {},
+                                             .connector = std::move(connector),
+                                             .lockdown = lockdown,
+                                             .compileCache = nullptr });
 }
 
 /// Hosts that share memory with the parent, as the extension host executable does.
@@ -996,6 +1000,44 @@ TEST_CASE("RemoteBackend.unavailableStepIsLoggedOnceAndServed", "[vtextension][r
     CHECK(connector->refusals().empty());
 }
 
+TEST_CASE("HelperIncarnation.keepsTheHostsFingerprint", "[vtextension][remote]")
+{
+    // The incarnation holds the fingerprint its host's RuntimeCreated states; one longer than any engine
+    // states is a protocol violation, and the host is not served.
+    auto const hostSaying = [](std::string fingerprint) {
+        return std::make_shared<ScriptedConnector>(
+            [fingerprint = std::move(fingerprint)](HelperEnds& ends, std::size_t /*connection*/) {
+                if (!ends.send(HonestHello))
+                    return;
+                if (auto const create = ends.receive<proto::CreateRuntime>())
+                    std::ignore = ends.send(proto::RuntimeCreated { .runtimeId = create->runtimeId,
+                                                                    .error = std::nullopt,
+                                                                    .artifactFingerprint = fingerprint });
+                ends.drain();
+            });
+    };
+    auto const runtime = proto::CreateRuntime {
+        .runtimeId = HelperIncarnation::RuntimeId, .memoryBytes = 65536, .stackBytes = 65536, .functions = {}
+    };
+    auto const policy = HelperPolicy { .timeouts = {}, .lockdown = LockdownRequirement::AcceptUnsandboxed };
+    auto refusals = HostRefusalLog { [](vtextension::wasm::remote::LineSeverity /*severity*/,
+                                        std::string_view /*line*/) {} };
+
+    for (auto const& fingerprint: { std::string {}, std::string(proto::MaxFingerprintBytes, 'c') })
+    {
+        INFO("a fingerprint of " << fingerprint.size() << " bytes");
+        auto const connector = hostSaying(fingerprint);
+        auto const connected = HelperIncarnation::connect(*connector, runtime, policy, refusals);
+        REQUIRE(connected.has_value());
+        CHECK((*connected)->artifactFingerprint() == fingerprint);
+    }
+
+    auto const connector = hostSaying(std::string(proto::MaxFingerprintBytes + 1, 'c'));
+    auto const connected = HelperIncarnation::connect(*connector, runtime, policy, refusals);
+    REQUIRE_FALSE(connected.has_value());
+    CHECK(connected.error() == ExtensionError::HostUnavailable);
+}
+
 TEST_CASE("RemoteBackend.hostShortOfMemoryAsItPrimesIsRetried", "[vtextension][remote]")
 {
     // A real host in this process whose engine runs out of memory preparing its threads (injected at the
@@ -1029,10 +1071,11 @@ TEST_CASE("RemoteBackend.hostShortOfMemoryAsItPrimesIsRetried", "[vtextension][r
             });
     };
     auto const connector = std::make_shared<RecordingConnector>(starved);
-    auto const backend = makeRemoteBackend(
-        makeRemoteKindState(),
-        BackendConfig {
-            .timeouts = {}, .connector = connector, .lockdown = LockdownRequirement::AcceptUnsandboxed });
+    auto const backend = makeRemoteBackend(makeRemoteKindState(),
+                                           BackendConfig { .timeouts = {},
+                                                           .connector = connector,
+                                                           .lockdown = LockdownRequirement::AcceptUnsandboxed,
+                                                           .compileCache = nullptr });
     auto const runtime = contract::createRuntime(*backend);
     for ([[maybe_unused]] auto const attempt: { 1, 2 })
     {
@@ -1057,7 +1100,8 @@ TEST_CASE("RemoteBackend.eachStepIsWatched", "[vtextension][remote]")
                                           .handshake = std::chrono::milliseconds { 13 },
                                           .interruptGrace = std::chrono::milliseconds { 14 } },
                             .connector = connector,
-                            .lockdown = LockdownRequirement::AcceptUnsandboxed });
+                            .lockdown = LockdownRequirement::AcceptUnsandboxed,
+                            .compileCache = nullptr });
         auto const runtime = contract::createRuntime(*backend);
         auto const guard = contract::enterThread(*backend);
         auto const module = contract::load(*runtime, PeekModule);
@@ -1117,14 +1161,27 @@ TEST_CASE("RemoteBackend.describedMoreThanDeclaredKillsTheHelper", "[vtextension
     CHECK(rig.connector->terminations() == 1);
 }
 
+TEST_CASE("RemoteBackend.moduleOverItsCapIsNotSent", "[vtextension][remote]")
+{
+    // One byte past the largest module, with no artifact beside it: the Load's frame has room for it, the
+    // module's own cap does not. The extension's fault, so the host lives.
+    auto rig = ScriptedRig { .connector = scriptedConnector(HelperScript {}) };
+    auto const tooLarge = std::vector<std::byte>(proto::PduLimits {}.maxModuleBytes + 1);
+    auto const loaded = rig.runtime->load(ModuleIdentity {}, tooLarge);
+    REQUIRE_FALSE(loaded.has_value());
+    CHECK(loaded.error() == ExtensionError::InvalidComponent);
+    CHECK(rig.connector->terminations() == 0);
+}
+
 TEST_CASE("RemoteBackend.overCapReplyIsTheHostsFault", "[vtextension][remote]")
 {
-    // A Loaded larger than any description of a module may be: the host broke the protocol, the module did
-    // not.
+    // A Loaded larger than any description of a module, and its artifact, may be: the host broke the
+    // protocol, the module did not.
     auto rig =
         ScriptedRig { .connector = scriptedConnector(HelperScript { .loaded = [](uint32_t /*moduleId*/) {
                           return headerOf(proto::PduKind::Loaded,
-                                          (4 * proto::PduLimits {}.maxModuleBytes) + 1);
+                                          (4 * proto::PduLimits {}.maxModuleBytes)
+                                              + proto::PduLimits {}.maxArtifactBytes + 64 + 1);
                       } }) };
     auto const loaded = rig.runtime->load(ModuleIdentity {}, toModule(PeekModule));
     REQUIRE_FALSE(loaded.has_value());
@@ -2572,4 +2629,423 @@ TEST_CASE("Remote.measureRoundTrip", "[.measure]")
     // Reported, not asserted.
     auto const backend = RemoteTraits::make();
     vtextension::wasm::testing::measureRoundTrip(*backend, "Remote");
+}
+
+namespace
+{
+
+using vtextension::wasm::remote::ArtifactKey;
+using vtextension::wasm::remote::testing::CacheCall;
+using vtextension::wasm::remote::testing::RecordedCacheCall;
+using vtextension::wasm::remote::testing::RecordingCompileCache;
+
+/// @return A remote backend of the shared kind over @p connector, keeping compiled code in @p cache.
+[[nodiscard]] std::unique_ptr<IWasmBackend> makeCachingBackend(std::shared_ptr<IHostConnector> connector,
+                                                               std::shared_ptr<RecordingCompileCache> cache)
+{
+    return makeRemoteBackend(sharedKind(),
+                             BackendConfig { .timeouts = {},
+                                             .connector = std::move(connector),
+                                             .lockdown = LockdownRequirement::AcceptUnsandboxed,
+                                             .compileCache = std::move(cache) });
+}
+
+/// @return What a contract runtime is created with in each host, as the remote backend sends it.
+[[nodiscard]] proto::CreateRuntime contractCreateRuntime()
+{
+    auto create = proto::CreateRuntime { .runtimeId = HelperIncarnation::RuntimeId,
+                                         .memoryBytes = contract::Limits.memoryBytes,
+                                         .stackBytes = contract::Limits.stackBytes,
+                                         .tableElements = contract::Limits.tableElements,
+                                         .functions = {} };
+    for (auto const& function: contract::HostFunctions)
+        create.functions.push_back(proto::WireHostFunction { .module = std::string { function.module },
+                                                             .name = std::string { function.name },
+                                                             .parameterCount = function.parameterCount });
+    return create;
+}
+
+/// @return The key the parent keeps the contract's InstanceModule under, compiled by a host of this binary
+///         for a contract runtime: of the fingerprint such a host states.
+[[nodiscard]] ArtifactKey instanceModuleKey()
+{
+    auto const create = contractCreateRuntime();
+    auto refusals = HostRefusalLog { [](vtextension::wasm::remote::LineSeverity /*severity*/,
+                                        std::string_view /*line*/) {} };
+    auto const connector = makeConnector();
+    auto const incarnation = HelperIncarnation::connect(
+        *connector,
+        create,
+        HelperPolicy { .timeouts = {}, .lockdown = LockdownRequirement::AcceptUnsandboxed },
+        refusals);
+    REQUIRE(incarnation.has_value());
+    REQUIRE_FALSE((*incarnation)->artifactFingerprint().empty());
+    return vtextension::wasm::remote::artifactKey(
+        toModule(contract::InstanceModule), (*incarnation)->artifactFingerprint(), create, {});
+}
+
+/// @return Whether a fresh instance of @p module adds.
+[[nodiscard]] bool adds(IWasmBackend& backend, IWasmModule& module)
+{
+    auto const guard = contract::enterThread(backend);
+    auto context = contract::RecordingHostContext {};
+    auto const instance = contract::instantiate(module, context);
+    return addFailure(*instance) == std::nullopt;
+}
+
+} // namespace
+
+TEST_CASE("RemoteBackend.storesUnderItsOwnKey", "[vtextension][remote][compile-cache]")
+{
+    // The key is the parent's, of what it sent: the module's bytes, the fingerprint the host's runtime
+    // stated, and the runtime it created. A Loaded names no key, and nothing in one enters it.
+    auto const cache = std::make_shared<RecordingCompileCache>();
+    auto const backend = makeCachingBackend(makeConnector(), cache);
+    auto const runtime = contract::createRuntime(*backend);
+    auto const module = contract::load(*runtime, contract::InstanceModule);
+
+    auto const key = instanceModuleKey();
+    CHECK(cache->calls()
+          == std::vector { RecordedCacheCall { .call = CacheCall::Find, .key = key },
+                           RecordedCacheCall { .call = CacheCall::Store, .key = key } });
+    auto const kept = cache->entry(key);
+    REQUIRE(kept.has_value());
+    CHECK_FALSE(kept->empty());
+}
+
+TEST_CASE("RemoteBackend.secondLoadSendsTheKeptArtifact", "[vtextension][remote][compile-cache]")
+{
+    // Two backends over one cache, as the GUI and the daemon share one: the first compiles and keeps the
+    // code, the second's host takes it back. Had that host compiled instead, the parent would have dropped
+    // the entry it sent and stored anew: a hit followed by neither is the host saying `Artifact`.
+    auto const cache = std::make_shared<RecordingCompileCache>();
+    auto const key = instanceModuleKey();
+    {
+        auto const backend = makeCachingBackend(makeConnector(), cache);
+        auto const runtime = contract::createRuntime(*backend);
+        auto const module = contract::load(*runtime, contract::InstanceModule);
+        CHECK(cache->keysOf(CacheCall::Store) == std::vector { key });
+        CHECK(cache->hits() == 0);
+    }
+    auto const backend = makeCachingBackend(makeConnector(), cache);
+    auto const runtime = contract::createRuntime(*backend);
+    auto const module = contract::load(*runtime, contract::InstanceModule);
+    CHECK(cache->hits() == 1);
+    CHECK(cache->keysOf(CacheCall::Store) == std::vector { key });
+    CHECK(cache->keysOf(CacheCall::Drop).empty());
+    CHECK(adds(*backend, *module));
+}
+
+TEST_CASE("RemoteBackend.aStaleEntryIsReplaced", "[vtextension][remote][compile-cache]")
+{
+    // What another build, or a hostile tool of the same user, left under the key: the host refuses it and
+    // compiles; the parent drops the entry, then keeps what was compiled.
+    auto const key = instanceModuleKey();
+    auto const garbage = std::vector<std::byte>(512, std::byte { 0xA5 });
+    auto const cache = std::make_shared<RecordingCompileCache>();
+    cache->seed(key, garbage);
+
+    auto const backend = makeCachingBackend(makeConnector(), cache);
+    auto const runtime = contract::createRuntime(*backend);
+    auto const module = contract::load(*runtime, contract::InstanceModule);
+    CHECK(cache->calls()
+          == std::vector { RecordedCacheCall { .call = CacheCall::Find, .key = key },
+                           RecordedCacheCall { .call = CacheCall::Drop, .key = key },
+                           RecordedCacheCall { .call = CacheCall::Store, .key = key } });
+    auto const kept = cache->entry(key);
+    REQUIRE(kept.has_value());
+    CHECK_FALSE(kept->empty());
+    CHECK(*kept != garbage);
+    CHECK(adds(*backend, *module));
+}
+
+TEST_CASE("RemoteBackend.respawnLoadsTheKeptArtifact", "[vtextension][remote][compile-cache]")
+{
+    // The host a module was loaded in died: the lazy respawn loads it again from the code kept by the
+    // first load, rather than compile it once more.
+    auto const cache = std::make_shared<RecordingCompileCache>();
+    auto const connector = makeConnector();
+    auto const backend = makeCachingBackend(connector, cache);
+    auto const runtime = contract::createRuntime(*backend);
+    auto const module = contract::load(*runtime, contract::InstanceModule);
+    auto const key = instanceModuleKey();
+    REQUIRE(cache->keysOf(CacheCall::Store) == std::vector { key });
+    auto const guard = contract::enterThread(*backend);
+    auto context = contract::RecordingHostContext {};
+    auto const dead = contract::instantiate(*module, context);
+    REQUIRE(connector->terminateAll() == 1);
+    REQUIRE(addFailure(*dead) == CallFailure::HostCrashed);
+
+    auto const respawned = contract::instantiate(*module, context);
+    CHECK(addFailure(*respawned) == std::nullopt);
+    CHECK(connector->connects() == 2);
+    CHECK(cache->keysOf(CacheCall::Find) == std::vector { key, key });
+    CHECK(cache->hits() == 1);
+    CHECK(cache->keysOf(CacheCall::Store) == std::vector { key });
+    CHECK(cache->keysOf(CacheCall::Drop).empty());
+}
+
+TEST_CASE("RemoteBackend.noCacheLoadsAsBefore", "[vtextension][remote][compile-cache]")
+{
+    // Without a cache, a Load carries no code and wants none back.
+    auto transcript = Transcript {};
+    auto const connector =
+        std::make_shared<ScriptedConnector>([&transcript](HelperEnds& ends, std::size_t /*connection*/) {
+            if (!ends.send(HonestHello))
+                return;
+            auto const create = ends.receive<proto::CreateRuntime>();
+            if (!create
+                || !ends.send(proto::RuntimeCreated {
+                    .runtimeId = create->runtimeId, .error = std::nullopt, .artifactFingerprint = "f" }))
+                return;
+            while (auto pdu = ends.receivePdu())
+            {
+                transcript.record(*pdu);
+                if (auto const* const load = std::get_if<proto::Load>(&*pdu))
+                    if (!ends.sendFrame(frameOf(peekDescription(load->moduleId))))
+                        return;
+            }
+            ends.drain();
+        });
+    auto const backend = makeBackend(connector);
+    auto const runtime = contract::createRuntime(*backend);
+    auto const module = loadAs(*runtime, "", PeekModule);
+    auto const pdus = transcript.awaitAtLeast(1);
+    REQUIRE_FALSE(pdus.empty());
+    auto const* const load = std::get_if<proto::Load>(pdus.data());
+    REQUIRE(load != nullptr);
+    CHECK(load->artifact.empty());
+    CHECK(load->wantArtifact == proto::ArtifactRequest::None);
+}
+
+namespace
+{
+
+/// The fingerprint a scripted caching host's runtime states.
+constexpr auto ScriptedFingerprint = std::string_view { "scripted-fingerprint" };
+
+/// The code a scripted caching host hands back for each module it compiles.
+[[nodiscard]] std::vector<std::byte> scriptedArtifact()
+{
+    return std::vector<std::byte>(64, std::byte { 0x5C });
+}
+
+/// @return The key the parent keeps PeekModule under, compiled by a scripted caching host for a contract
+///         runtime.
+[[nodiscard]] ArtifactKey peekModuleKey()
+{
+    return vtextension::wasm::remote::artifactKey(
+        toModule(PeekModule), ScriptedFingerprint, contractCreateRuntime(), {});
+}
+
+/// What a scripted caching host does when asked to instantiate.
+enum class InstantiateAnswer : uint8_t
+{
+    Answers, ///< It instantiates.
+    Dies,    ///< It ends there, as a host crashing would.
+};
+
+/// How one connection of a scripted caching host answers.
+struct CachingHostTurn
+{
+    /// Answers a Load: by default, PeekModule's description, taken back from the code it carried, if any, or
+    /// compiled and handed back.
+    std::function<std::vector<uint8_t>(proto::Load const&)> loaded = [](proto::Load const& load) {
+        auto description = peekDescription(load.moduleId);
+        if (!load.artifact.empty())
+            description.source = proto::ModuleSource::Artifact;
+        else if (load.wantArtifact == proto::ArtifactRequest::Wanted)
+            description.artifact = scriptedArtifact();
+        return frameOf(description);
+    };
+    /// What it does when asked to instantiate.
+    InstantiateAnswer instantiate = InstantiateAnswer::Answers;
+};
+
+/// Plays a host whose runtime states ScriptedFingerprint, recording every Load in @p transcript and answering
+/// as @p turn says, until the parent closes its ends or the turn ends it.
+void serveCaching(HelperEnds& ends, CachingHostTurn const& turn, Transcript& transcript)
+{
+    if (!ends.send(HonestHello))
+        return;
+    auto const create = ends.receive<proto::CreateRuntime>();
+    if (!create
+        || !ends.send(proto::RuntimeCreated { .runtimeId = create->runtimeId,
+                                              .error = std::nullopt,
+                                              .artifactFingerprint = std::string { ScriptedFingerprint } }))
+        return;
+    while (auto pdu = ends.receivePdu())
+    {
+        if (auto const* const load = std::get_if<proto::Load>(&*pdu))
+        {
+            transcript.record(*pdu);
+            if (!ends.sendFrame(turn.loaded(*load)))
+                return;
+        }
+        else if (auto const* const instantiate = std::get_if<proto::Instantiate>(&*pdu))
+        {
+            if (turn.instantiate == InstantiateAnswer::Dies)
+                return;
+            if (!ends.sendFrame(HelperScript {}.instantiated(instantiate->instanceId)))
+                return;
+        }
+    }
+    ends.drain();
+}
+
+/// A scripted caching host per connection: the turn of its index, the last for every later one.
+[[nodiscard]] std::shared_ptr<ScriptedConnector> cachingConnector(std::vector<CachingHostTurn> turns,
+                                                                  Transcript& transcript)
+{
+    return std::make_shared<ScriptedConnector>(
+        [turns = std::move(turns), &transcript](HelperEnds& ends, std::size_t connection) {
+            serveCaching(ends, turns.at(std::min(connection, turns.size() - 1)), transcript);
+        });
+}
+
+/// @return Whether @p module instantiates.
+[[nodiscard]] bool instantiates(IWasmModule& module)
+{
+    auto context = contract::RecordingHostContext {};
+    return module.instantiate(context).has_value();
+}
+
+} // namespace
+
+TEST_CASE("RemoteBackend.aRespawnDescribingAnotherModuleDropsItsArtifact",
+          "[vtextension][remote][compile-cache]")
+{
+    // The first host compiles, and its code is kept; the next, sent that code, describes another module --
+    // as a tampered entry would make it. The entry goes with the host, so the one after compiles afresh.
+    auto transcript = Transcript {};
+    auto const lyingAboutTheKeptCode = CachingHostTurn { .loaded = [](proto::Load const& load) {
+        auto description = peekDescription(load.moduleId);
+        if (!load.artifact.empty())
+        {
+            description.source = proto::ModuleSource::Artifact;
+            description.exports.pop_back();
+        }
+        else
+            description.artifact = scriptedArtifact();
+        return frameOf(description);
+    } };
+    auto const connector =
+        cachingConnector({ CachingHostTurn {}, lyingAboutTheKeptCode, CachingHostTurn {} }, transcript);
+    auto const cache = std::make_shared<RecordingCompileCache>();
+    auto const backend = makeCachingBackend(connector, cache);
+    auto const runtime = contract::createRuntime(*backend);
+    auto const guard = contract::enterThread(*backend);
+    auto const module = contract::load(*runtime, PeekModule);
+    auto const key = peekModuleKey();
+    REQUIRE(cache->keysOf(CacheCall::Store) == std::vector { key });
+
+    // A host that compiled dies: nothing is dropped.
+    connector->attachment().onDeath();
+    CHECK(cache->keysOf(CacheCall::Drop).empty());
+
+    auto context = contract::RecordingHostContext {};
+    auto const refused = module->instantiate(context);
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error() == ExtensionError::InvalidComponent);
+    CHECK(cache->keysOf(CacheCall::Drop) == std::vector { key });
+    CHECK_FALSE(cache->entry(key).has_value());
+
+    CHECK(instantiates(*module));
+    CHECK(connector->connections() == 3);
+    auto const loads = transcript.awaitAtLeast(3);
+    REQUIRE(loads.size() == 3);
+    CHECK(std::get<proto::Load>(loads[2]).artifact.empty());
+    CHECK(cache->keysOf(CacheCall::Store) == std::vector { key, key });
+}
+
+TEST_CASE("RemoteBackend.aHostDyingAfterTakingKeptCodeDropsIt", "[vtextension][remote][compile-cache]")
+{
+    // A host that took the kept code back dies later -- here at the instantiation -- and the code goes before
+    // the failure is reported; the host started anew compiles.
+    auto transcript = Transcript {};
+    auto const connector = cachingConnector(
+        { CachingHostTurn { .instantiate = InstantiateAnswer::Dies }, CachingHostTurn {} }, transcript);
+    auto const cache = std::make_shared<RecordingCompileCache>();
+    auto const key = peekModuleKey();
+    cache->seed(key, scriptedArtifact());
+    auto const backend = makeCachingBackend(connector, cache);
+    auto const runtime = contract::createRuntime(*backend);
+    auto const guard = contract::enterThread(*backend);
+    auto const module = contract::load(*runtime, PeekModule);
+    CHECK(cache->hits() == 1);
+    CHECK(cache->keysOf(CacheCall::Drop).empty());
+
+    auto context = contract::RecordingHostContext {};
+    auto const failed = module->instantiate(context);
+    REQUIRE_FALSE(failed.has_value());
+    CHECK(failed.error() == ExtensionError::HostUnavailable);
+    CHECK(cache->keysOf(CacheCall::Drop) == std::vector { key });
+    CHECK_FALSE(cache->entry(key).has_value());
+
+    CHECK(instantiates(*module));
+    CHECK(cache->keysOf(CacheCall::Store) == std::vector { key });
+    // The host started anew compiled: its death drops nothing.
+    connector->attachment().onDeath();
+    CHECK(cache->keysOf(CacheCall::Drop) == std::vector { key });
+}
+
+TEST_CASE("RemoteBackend.aHostBreakingTheProtocolOverKeptCodeDropsIt", "[vtextension][remote][compile-cache]")
+{
+    // Sent the kept code, the host answers what no honest host would: the code goes with it.
+    struct Row
+    {
+        std::string_view name;
+        std::function<std::vector<uint8_t>(proto::Load const&)> loaded;
+    };
+    auto const rows = std::vector<Row> {
+        { .name = "a reply other than Loaded",
+          .loaded = [](proto::Load const& /*load*/) { return HelperScript {}.instantiated(1); } },
+        { .name = "more exports than the module declares",
+          .loaded =
+              [](proto::Load const& load) {
+                  auto description = peekDescription(load.moduleId);
+                  description.source = proto::ModuleSource::Artifact;
+                  description.exports.push_back(description.exports.back());
+                  return frameOf(description);
+              } },
+    };
+    for (auto const& row: rows)
+    {
+        INFO(row.name);
+        auto transcript = Transcript {};
+        auto const connector = cachingConnector({ CachingHostTurn { .loaded = row.loaded } }, transcript);
+        auto const cache = std::make_shared<RecordingCompileCache>();
+        auto const key = peekModuleKey();
+        cache->seed(key, scriptedArtifact());
+        auto const backend = makeCachingBackend(connector, cache);
+        auto const runtime = contract::createRuntime(*backend);
+        auto const loaded = runtime->load(ModuleIdentity {}, toModule(PeekModule));
+        REQUIRE_FALSE(loaded.has_value());
+        CHECK(loaded.error() == ExtensionError::HostUnavailable);
+        CHECK(cache->keysOf(CacheCall::Drop) == std::vector { key });
+        CHECK_FALSE(cache->entry(key).has_value());
+    }
+}
+
+TEST_CASE("RemoteBackend.keptCodeTooLargeToSendIsDropped", "[vtextension][remote][compile-cache]")
+{
+    // An entry larger than a Load carries: the extension is not blamed. The entry goes, and the module is
+    // sent without it, to be compiled.
+    auto transcript = Transcript {};
+    auto const connector = cachingConnector({ CachingHostTurn {} }, transcript);
+    auto const cache = std::make_shared<RecordingCompileCache>();
+    auto const key = peekModuleKey();
+    cache->seed(key, std::vector<std::byte>(proto::MaxArtifactBytes + 1));
+    auto const backend = makeCachingBackend(connector, cache);
+    auto const runtime = contract::createRuntime(*backend);
+    auto const module = contract::load(*runtime, PeekModule);
+    CHECK(cache->calls()
+          == std::vector { RecordedCacheCall { .call = CacheCall::Find, .key = key },
+                           RecordedCacheCall { .call = CacheCall::Drop, .key = key },
+                           RecordedCacheCall { .call = CacheCall::Store, .key = key } });
+    CHECK(cache->entry(key) == std::optional { scriptedArtifact() });
+    auto const loads = transcript.awaitAtLeast(1);
+    REQUIRE(loads.size() == 1);
+    CHECK(std::get<proto::Load>(loads[0]).artifact.empty());
+    CHECK(connector->connections() == 1);
 }

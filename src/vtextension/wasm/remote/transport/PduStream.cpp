@@ -86,11 +86,10 @@ PduStream::PduStream(Channel channel,
 std::expected<std::vector<uint8_t>, StreamError> PduStream::frameOf(proto::Pdu const& pdu) const
 {
     // A PDU the peer would refuse is not sent: the stream stays usable, and the caller learns why. The
-    // encoder checks every list against its cap; the body's bytes are checked here, against the cap the
-    // peer's reader applies under the same limits.
+    // encoder checks every list against its cap; the body's bytes, and the fields sharing it, are checked
+    // here, against the caps the peer's reader applies under the same limits.
     auto frame = proto::encodeFrame(pdu);
-    if (!frame
-        || bodySizeOf(*frame) > proto::PduTable[std::to_underlying(proto::kindOf(pdu)) - 1].sizeCap(_limits))
+    if (!frame || !proto::withinLimits(pdu, bodySizeOf(*frame), _limits))
         return std::unexpected(StreamError::OverCap);
     return *std::move(frame);
 }

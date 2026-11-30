@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// What a real extension host process costs: a render and a bare call through it, its start, and the memory
-// it holds. Hidden `[.measure]` cases, reported and never asserted; run them in a release build.
+// What a real extension host process costs: a render and a bare call through it, its start, the memory it
+// holds, and a load with the compile cache empty and with the code kept. Hidden `[.measure]` cases, reported
+// and never asserted; run them in a release build.
 #include <core/Clock.hpp>
+#include <core/testing/ScopedTempDir.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -11,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <format>
 #include <fstream>
 #include <memory>
@@ -20,6 +23,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -27,6 +31,7 @@
 #include <vtextension/Engine.hpp>
 #include <vtextension/ExtensionLimits.hpp>
 #include <vtextension/Instance.hpp>
+#include <vtextension/testing/BundledExtensions.hpp>
 #include <vtextension/testing/Harness.hpp>
 #include <vtextension/testing/TestModules.hpp>
 #include <vtextension/wasm/BackendConfig.hpp>
@@ -36,6 +41,7 @@
 #include <vtextension/wasm/remote/process/ProcessLauncher.hpp>
 #include <vtextension/wasm/remote/process/testing/HelperComposition.hpp>
 #include <vtextension/wasm/remote/proto/Pdu.hpp>
+#include <vtextension/wasm/remote/testing/ObservedCompileCache.hpp>
 #include <vtextension/wasm/testing/RenderMeasurement.hpp>
 
 namespace process = vtextension::wasm::remote::process;
@@ -216,6 +222,101 @@ void measureInstantiate([[maybe_unused]] HelperBackendConfig const& config,
 #endif
 }
 
+#ifdef VTEXTENSION_TEST_MODULE_DIR
+/// How many loads measureLoad() times of each bundled extension, with its code kept and without.
+constexpr auto MeasuredLoads = std::size_t { 10 };
+
+/// @return The median, 90th percentile and fastest of @p durations, in milliseconds, as a report reads them.
+[[nodiscard]] std::string millisecondsOf(std::vector<std::chrono::nanoseconds> durations)
+{
+    using Millis = std::chrono::duration<double, std::milli>;
+    auto const times = vtextension::wasm::testing::summarize(std::move(durations));
+    return std::format("median {:.2f} ms, p90 {:.2f} ms, fastest {:.2f} ms",
+                       Millis { times.median }.count(),
+                       Millis { times.p90 }.count(),
+                       Millis { times.fastest }.count());
+}
+
+/// Times MeasuredLoads loads of the bundled extension @p extension on one real helper whose backend keeps
+/// compiled code in a fresh directory: each with the cache empty (the host compiles, and the parent stores
+/// what it compiled), then each with the code kept (the host takes it back); and the parent's store of the
+/// code apart, which it does on the load's thread, holding the cache's lock across the disk. Prints what was
+/// measured.
+void measureLoad(vtextension::testing::BundledExtension const& extension)
+{
+    auto& clock = core::defaultSteadyClock();
+    auto const directory = core::testing::ScopedTempDir { "contour_measure_load" };
+    auto const cache =
+        vtextension::wasm::remote::testing::observedNativeCompileCache(directory.path(), clock);
+    auto config = realHelper();
+    config.compileCache = cache;
+    auto const backend = process::testing::binaryComposition().backend(config);
+    auto limits = vtextension::ExtensionLimits {};
+    limits.loadDeadline = std::chrono::seconds { 60 };
+    auto engine = vtextension::Engine::create(*backend, limits);
+    REQUIRE(engine.has_value());
+    auto const guard = backend->enterThread();
+    REQUIRE(guard.has_value());
+    auto const module = vtextension::testing::readTestModule(extension.artifact);
+    auto const timedLoad = [&] {
+        auto bytes = module;
+        auto const start = clock.now();
+        auto const compiled = vtextension::CompiledExtension::load(**engine, {}, std::move(bytes), nullptr);
+        auto const took = std::chrono::nanoseconds { clock.now() - start };
+        REQUIRE(compiled.has_value());
+        return took;
+    };
+
+    // One untimed load first: the helper's start, and what its first load pays for that later ones reuse.
+    std::ignore = timedLoad();
+    auto const warmedUp = cache->observations();
+    #ifdef VTEXTENSION_HELPER_KEEPS_COMPILED_CODE
+    // This binary's helper keeps what it compiles: a load that kept nothing is a fault, not a report.
+    REQUIRE_FALSE(warmedUp.stores.empty());
+    #endif
+    auto cold = std::vector<std::chrono::nanoseconds> {};
+    for ([[maybe_unused]] auto const index: std::views::iota(std::size_t { 0 }, MeasuredLoads))
+    {
+        if (!warmedUp.stores.empty())
+            cache->drop(warmedUp.stores.back());
+        cold.push_back(timedLoad());
+    }
+    if (warmedUp.stores.empty())
+    {
+        std::println(stdout,
+                     "Process load {} ({} loads): {}; this extension host keeps no compiled code",
+                     extension.name,
+                     MeasuredLoads,
+                     millisecondsOf(std::move(cold)));
+        return;
+    }
+    auto const entry = directory / std::format("{}.artifact", warmedUp.stores.back().hex);
+    auto const artifactBytes = std::filesystem::file_size(entry);
+    auto warm = std::vector<std::chrono::nanoseconds> {};
+    for ([[maybe_unused]] auto const index: std::views::iota(std::size_t { 0 }, MeasuredLoads))
+        warm.push_back(timedLoad());
+
+    // Every cold load stored what it compiled, and every warm one took the kept code back (no store).
+    auto const observed = cache->observations();
+    REQUIRE(observed.stores.size() == warmedUp.stores.size() + MeasuredLoads);
+    REQUIRE(observed.hits == warmedUp.hits + MeasuredLoads);
+    auto const coldStores = observed.storeTimes | std::views::drop(warmedUp.storeTimes.size());
+    auto stores = std::vector<std::chrono::nanoseconds>(coldStores.begin(), coldStores.end());
+
+    using Millis = std::chrono::duration<double, std::milli>;
+    std::println(stdout,
+                 "Process load {} ({} loads, {:.1f} KiB kept; load timeout {:.0f} ms): cold {}; warm {}; "
+                 "store {}",
+                 extension.name,
+                 MeasuredLoads,
+                 static_cast<double>(artifactBytes) / 1024.0,
+                 Millis { vtextension::wasm::HostTimeouts {}.load }.count(),
+                 millisecondsOf(std::move(cold)),
+                 millisecondsOf(std::move(warm)),
+                 millisecondsOf(std::move(stores)));
+}
+#endif
+
 } // namespace
 
 TEST_CASE("Process.measureRender", "[.measure]")
@@ -328,6 +429,18 @@ TEST_CASE("Process.measureFootprint", "[.measure]")
     CHECK(lastHelper() == helper);
     reportFootprint(std::format("{} plasma instances rendered", Instances), helper);
     reportFootprint(std::format("{} plasma instances rendered", Instances), "Contour", "self");
+#else
+    SKIP("the bundled extensions are not built");
+#endif
+}
+
+TEST_CASE("Process.measureLoad", "[.measure]")
+{
+#ifdef VTEXTENSION_TEST_MODULE_DIR
+    // What a load costs with the compile cache empty, and with the code kept, beside how long a host may take
+    // to load before it is stopped. Reported, not asserted.
+    for (auto const& extension: vtextension::testing::bundledExtensions())
+        measureLoad(extension);
 #else
     SKIP("the bundled extensions are not built");
 #endif

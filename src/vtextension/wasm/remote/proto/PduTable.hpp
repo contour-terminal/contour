@@ -37,6 +37,24 @@ enum class ChannelSet : uint8_t
     Either = Control | Lane,                                  ///< Either: a lane, or the control channel.
 };
 
+/// @return The largest artifact a Load or a Loaded carries under @p limits: the stream's limit, clamped to
+///         MaxArtifactBytes, the most the field itself holds.
+[[nodiscard]] constexpr uint64_t artifactBytesCap(PduLimits const& limits) noexcept
+{
+    return std::min(limits.maxArtifactBytes, MaxArtifactBytes);
+}
+
+/// @return The most bytes a Loaded's body may span beside its artifact under @p limits: its descriptions,
+///         which repeat the module's names and signatures and so may outgrow the module somewhat.
+[[nodiscard]] constexpr uint64_t descriptionBytesCap(PduLimits const& limits) noexcept
+{
+    return (4 * limits.maxModuleBytes) + 64;
+}
+
+/// Whether a PDU's fields hold to their caps under a stream's limits, beside its body's: the caps a field
+/// shares its frame with another under, which the frame's cap alone does not keep apart.
+using FieldCaps = bool (*)(Pdu const& pdu, uint64_t bodyBytes, PduLimits const& limits);
+
 /// What the protocol says about one PDU kind.
 struct PduRow
 {
@@ -45,13 +63,17 @@ struct PduRow
     Direction direction;                                                      ///< The way it travels.
     uint64_t (*sizeCap)(PduLimits const&);                                    ///< Its largest body, in bytes.
     std::expected<Pdu, DecodeError> (*decode)(std::span<uint8_t const> body); ///< Decodes its body.
+    FieldCaps fieldCaps = nullptr; ///< Its fields' own caps; none (null) where the body's cap is all.
 };
 
 /// One row per PduKind, in kind order: row `i` describes kind `i + 1`, and decodes Pdu alternative `i`.
 ///
 /// A cap bounds a body in bytes, so that a reader refuses a frame from its header alone (Codec.hpp). Fixed
 /// caps leave room above the largest honest body: five bytes per u32 varint, ten per u64. The caps of the
-/// PDUs carrying a module, its descriptions or memory follow the stream's PduLimits.
+/// PDUs carrying a module, its descriptions or memory follow the stream's PduLimits, as do those carrying an
+/// artifact, which leave room for one beside what else they carry. Where fields share a frame, each holds
+/// to a cap of its own too (fieldCaps), checked once the PDU is decoded, and before it is sent
+/// (withinLimits): the room left by one is not another's.
 inline constexpr auto PduTable = std::array {
     PduRow { .kind = PduKind::Hello,
              .channels = ChannelSet::Control,
@@ -66,19 +88,36 @@ inline constexpr auto PduTable = std::array {
     PduRow { .kind = PduKind::RuntimeCreated,
              .channels = ChannelSet::Control,
              .direction = Direction::ToParent,
-             .sizeCap = [](PduLimits const&) -> uint64_t { return 16; },
+             .sizeCap = [](PduLimits const&) -> uint64_t { return 96; },
              .decode = &decodeBody<RuntimeCreated> },
     PduRow { .kind = PduKind::Load,
              .channels = ChannelSet::Control,
              .direction = Direction::ToHelper,
-             .sizeCap = [](PduLimits const& limits) -> uint64_t { return limits.maxModuleBytes + 64; },
-             .decode = &decodeBody<Load> },
-    // Descriptions repeat the module's names and signatures, so they may outgrow the module somewhat.
+             .sizeCap = [](PduLimits const& limits) -> uint64_t {
+                 return limits.maxModuleBytes + artifactBytesCap(limits) + 64;
+             },
+             .decode = &decodeBody<Load>,
+             // The module, and the artifact beside it, each to its own cap.
+             .fieldCaps =
+                 [](Pdu const& pdu, uint64_t /*bodyBytes*/, PduLimits const& limits) {
+                     auto const& load = std::get<Load>(pdu);
+                     return load.bytes.size() <= limits.maxModuleBytes
+                            && load.artifact.size() <= artifactBytesCap(limits);
+                 } },
+    // The module's descriptions, and its compiled code beside them, each to its own cap.
     PduRow { .kind = PduKind::Loaded,
              .channels = ChannelSet::Control,
              .direction = Direction::ToParent,
-             .sizeCap = [](PduLimits const& limits) -> uint64_t { return 4 * limits.maxModuleBytes; },
-             .decode = &decodeBody<Loaded> },
+             .sizeCap = [](PduLimits const& limits) -> uint64_t {
+                 return descriptionBytesCap(limits) + artifactBytesCap(limits);
+             },
+             .decode = &decodeBody<Loaded>,
+             .fieldCaps =
+                 [](Pdu const& pdu, uint64_t bodyBytes, PduLimits const& limits) {
+                     auto const& loaded = std::get<Loaded>(pdu);
+                     return loaded.artifact.size() <= artifactBytesCap(limits)
+                            && bodyBytes - loaded.artifact.size() <= descriptionBytesCap(limits);
+                 } },
     PduRow { .kind = PduKind::Instantiate,
              .channels = ChannelSet::Control,
              .direction = Direction::ToHelper,
@@ -147,6 +186,19 @@ inline constexpr auto PduTable = std::array {
 [[nodiscard]] constexpr bool travelsOn(PduRow const& row, ChannelKind channel) noexcept
 {
     return (std::to_underlying(row.channels) & (1U << std::to_underlying(channel))) != 0;
+}
+
+/// Whether @p pdu may travel under @p limits, its body spanning @p bodyBytes: its body within its kind's cap,
+/// and its fields within theirs. What a sender checks before it sends, and a reader once it decoded.
+/// @param pdu The PDU.
+/// @param bodyBytes How many bytes its body spans, encoded.
+/// @param limits The stream's limits.
+/// @return Whether a reader under @p limits takes it.
+[[nodiscard]] constexpr bool withinLimits(Pdu const& pdu, uint64_t bodyBytes, PduLimits const& limits)
+{
+    auto const& row = PduTable[pdu.index()];
+    return bodyBytes <= row.sizeCap(limits)
+           && (row.fieldCaps == nullptr || row.fieldCaps(pdu, bodyBytes, limits));
 }
 
 static_assert(PduTable.size() == std::variant_size_v<Pdu>, "one PduTable row per Pdu alternative");
