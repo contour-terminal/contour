@@ -96,6 +96,7 @@ namespace
             WASMModuleCommon* module,
             RuntimeLimits const& limits,
             std::span<ExportDescription const> exports,
+            uint32_t largestInitialTableElements,
             IHostContext& context);
 
         /// Use create(); public only so that std::make_unique can reach it.
@@ -252,13 +253,15 @@ namespace
         WASMModuleCommon* module,
         RuntimeLimits const& limits,
         std::span<ExportDescription const> exports,
+        uint32_t largestInitialTableElements,
         IHostContext& context)
     {
         auto const capPages = capPagesOf(limits);
         auto const exceedsCap = [&](ExportDescription const& entry) {
             return entry.kind == ExternKind::Memory && entry.initialPages > capPages;
         };
-        if (std::ranges::any_of(exports, exceedsCap))
+        // A table is checked before WAMR allocates it, exported or not.
+        if (std::ranges::any_of(exports, exceedsCap) || largestInitialTableElements > limits.tableElements)
             return std::unexpected(ExtensionError::OutOfMemory);
 
         auto* rawArgs = static_cast<InstantiationArgs2*>(nullptr);
@@ -293,7 +296,8 @@ namespace
 
         auto functions = std::vector<FunctionEntry> {};
         for (auto const& entry: exports | std::views::filter([](ExportDescription const& candidate) {
-                                    return candidate.kind == ExternKind::Function;
+                                    return candidate.kind == ExternKind::Function
+                                           && candidate.signature.isAllI32();
                                 }))
         {
             // The exports are described by the names the module gave them; WAMR knows a hidden one by its
@@ -324,9 +328,11 @@ std::expected<std::unique_ptr<IWasmInstance>, ExtensionError> instantiateModule(
     WASMModuleCommon* module,
     RuntimeLimits const& limits,
     std::span<ExportDescription const> exports,
+    uint32_t largestInitialTableElements,
     IHostContext& context)
 {
-    return WamrInstance::create(std::move(owner), module, limits, exports, context);
+    return WamrInstance::create(
+        std::move(owner), module, limits, exports, largestInitialTableElements, context);
 }
 
 namespace

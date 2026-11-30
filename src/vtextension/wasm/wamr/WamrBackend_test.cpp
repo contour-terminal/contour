@@ -22,6 +22,7 @@
 #include <vtextension/testing/Harness.hpp>
 #include <vtextension/testing/TestModules.hpp>
 #include <vtextension/wasm/testing/BackendContract.hpp>
+#include <vtextension/wasm/testing/RenderMeasurement.hpp>
 #include <vtextension/wasm/wamr/WamrBackend.hpp>
 #include <vtextension/wasm/wamr/WamrHandles.hpp>
 #include <vtextension/wasm/wamr/WamrRuntime.hpp>
@@ -132,7 +133,8 @@ TEST_CASE("Wamr.memoryGrowthLabelsEachInstance")
     // also what shows that a guest whose memory refused to grow fails the Instance as OutOfMemory.
     namespace contract = vtextension::wasm::testing::contract;
     auto const capped = RuntimeLimits { .memoryBytes = std::size_t { 2 } * contract::PageBytes,
-                                        .stackBytes = contract::Limits.stackBytes };
+                                        .stackBytes = contract::Limits.stackBytes,
+                                        .tableElements = contract::Limits.tableElements };
     auto const backend = makeWamrBackend();
     auto const runtime = contract::createRuntime(*backend, capped);
     auto const guard = contract::enterThread(*backend);
@@ -220,10 +222,8 @@ TEST_CASE("Wamr.hostFunctionArities")
 
     SECTION("too many")
     {
-        auto const hostFunctions =
-            std::array { HostFunction { .module = "arity",
-                                        .name = "wide",
-                                        .parameterCount = vtextension::wasm::wamr::MaxHostParameters + 1 } };
+        auto const hostFunctions = std::array { HostFunction {
+            .module = "arity", .name = "wide", .parameterCount = vtextension::wasm::MaxHostParameters + 1 } };
         auto const runtime = backend->createRuntime(contract::Limits, hostFunctions);
         REQUIRE_FALSE(runtime.has_value());
         CHECK(runtime.error() == ExtensionError::RuntimeUnavailable);
@@ -335,4 +335,11 @@ TEST_CASE("Wamr.callsAndTrapsRaceUnloads", "[threading]")
 
     for (auto const count: served)
         CHECK(count == Rounds);
+}
+
+TEST_CASE("Wamr.measureRender", "[.measure]")
+{
+    // Reported, not asserted; vtextension_wasmtime_test's twin measures Wasmtime the same way.
+    auto const backend = makeWamrBackend();
+    vtextension::wasm::testing::measureBundledRender(*backend, "WAMR");
 }

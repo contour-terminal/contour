@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <expected>
 #include <future>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -37,8 +38,11 @@
 #include <vtextension/ExtensionError.hpp>
 #include <vtextension/testing/StandardStreamsCapture.hpp>
 #include <vtextension/testing/TestModules.hpp>
+#include <vtextension/wasm/EngineFeatures.hpp>
 #include <vtextension/wasm/WasiAllowList.hpp>
 #include <vtextension/wasm/WasmRuntime.hpp>
+#include <vtextension/wasm/testing/FeatureModules.hpp>
+#include <vtextension/wasm/wasi/Preview1Shim.hpp>
 
 namespace vtextension::wasm::testing::contract
 {
@@ -53,9 +57,11 @@ inline constexpr auto HostFunctions = std::array {
     HostFunction { .module = HostModule, .name = "pair", .parameterCount = 2 },
 };
 
-/// The limits every contract runtime is created with.
-inline constexpr auto Limits =
-    RuntimeLimits { .memoryBytes = std::size_t { 4 } * 1024 * 1024, .stackBytes = std::size_t { 64 } * 1024 };
+/// The limits every contract runtime is created with. The table cap is below MaxTableElements, so that a
+/// backend is seen to honour the cap it is given rather than one of its own.
+inline constexpr auto Limits = RuntimeLimits { .memoryBytes = std::size_t { 4 } * 1024 * 1024,
+                                               .stackBytes = std::size_t { 64 } * 1024,
+                                               .tableElements = 64 };
 
 // Every backend must provide each WASI function the extension host allows: wasm::AllowedWasiFunctions,
 // under wasm::WasiModule (WasiAllowList.hpp), the very list the world check applies.
@@ -93,6 +99,20 @@ inline constexpr auto WrongSignatureModule = std::to_array<uint8_t>({
     0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x06, 0x01, 0x60, 0x02, 0x7f, 0x7f, 0x00,
     0x02, 0x1d, 0x01, 0x14, 0x63, 0x6f, 0x6e, 0x74, 0x72, 0x61, 0x63, 0x74, 0x3a, 0x74, 0x65, 0x73,
     0x74, 0x2f, 0x68, 0x6f, 0x73, 0x74, 0x40, 0x30, 0x04, 0x70, 0x69, 0x6e, 0x67, 0x00, 0x00,
+});
+
+/// Imports an allowed WASI function with another signature than preview 1 gives it: `fd_seek` with an i32
+/// offset where preview 1 has an i64. It exports a memory, as WAMR requires of any module importing WASI.
+///
+///     (module
+///       (import "wasi_snapshot_preview1" "fd_seek" (func (param i32 i32 i32 i32) (result i32)))
+///       (memory (export "memory") 1))
+inline constexpr auto WrongSignatureWasiModule = std::to_array<uint8_t>({
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x09, 0x01, 0x60, 0x04, 0x7f, 0x7f,
+    0x7f, 0x7f, 0x01, 0x7f, 0x02, 0x22, 0x01, 0x16, 0x77, 0x61, 0x73, 0x69, 0x5f, 0x73, 0x6e,
+    0x61, 0x70, 0x73, 0x68, 0x6f, 0x74, 0x5f, 0x70, 0x72, 0x65, 0x76, 0x69, 0x65, 0x77, 0x31,
+    0x07, 0x66, 0x64, 0x5f, 0x73, 0x65, 0x65, 0x6b, 0x00, 0x00, 0x05, 0x03, 0x01, 0x00, 0x01,
+    0x07, 0x0a, 0x01, 0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00,
 });
 
 /// Imports every allowed WASI preview 1 function, with its preview 1 signature.
@@ -156,6 +176,128 @@ inline constexpr auto AllowedWasiModule = std::to_array<uint8_t>({
     0x00,
 });
 
+// clang-format off
+/// Imports every allowed WASI preview 1 function, and exports one function per import, named after it,
+/// that calls it with arguments in bounds and returns its errno (`proc_exit` returns nothing). The
+/// pointers point at address 64; `fd_write` writes one empty buffer to standard output, `fd_close` closes
+/// a descriptor that is not open (closing a standard stream could reach the host's), and the prestat
+/// functions ask about descriptor 3, the first a preopened directory would have.
+///
+///     (module
+///       (import "wasi_snapshot_preview1" "args_get" (func $args_get (param i32 i32) (result i32)))
+///       (import "wasi_snapshot_preview1" "args_sizes_get" (func $args_sizes_get (param i32 i32) (result i32)))
+///       (import "wasi_snapshot_preview1" "environ_get" (func $environ_get (param i32 i32) (result i32)))
+///       (import "wasi_snapshot_preview1" "environ_sizes_get" (func $environ_sizes_get (param i32 i32) (result i32)))
+///       (import "wasi_snapshot_preview1" "clock_time_get" (func $clock_time_get (param i32 i64 i32) (result i32)))
+///       (import "wasi_snapshot_preview1" "clock_res_get" (func $clock_res_get (param i32 i32) (result i32)))
+///       (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
+///       (import "wasi_snapshot_preview1" "fd_close" (func $fd_close (param i32) (result i32)))
+///       (import "wasi_snapshot_preview1" "fd_fdstat_get" (func $fd_fdstat_get (param i32 i32) (result i32)))
+///       (import "wasi_snapshot_preview1" "fd_prestat_get" (func $fd_prestat_get (param i32 i32) (result i32)))
+///       (import "wasi_snapshot_preview1" "fd_prestat_dir_name" (func $fd_prestat_dir_name (param i32 i32 i32) (result i32)))
+///       (import "wasi_snapshot_preview1" "fd_seek" (func $fd_seek (param i32 i64 i32 i32) (result i32)))
+///       (import "wasi_snapshot_preview1" "random_get" (func $random_get (param i32 i32) (result i32)))
+///       (import "wasi_snapshot_preview1" "proc_exit" (func $proc_exit (param i32)))
+///       (import "wasi_snapshot_preview1" "sched_yield" (func $sched_yield (result i32)))
+///       (memory (export "memory") 1)
+///       (func (export "args_get") (result i32) (call $args_get (i32.const 64) (i32.const 128)))
+///       (func (export "args_sizes_get") (result i32) (call $args_sizes_get (i32.const 64) (i32.const 68)))
+///       (func (export "environ_get") (result i32) (call $environ_get (i32.const 64) (i32.const 128)))
+///       (func (export "environ_sizes_get") (result i32) (call $environ_sizes_get (i32.const 64) (i32.const 68)))
+///       (func (export "clock_time_get") (result i32) (call $clock_time_get (i32.const 0) (i64.const 1) (i32.const 64)))
+///       (func (export "clock_res_get") (result i32) (call $clock_res_get (i32.const 0) (i32.const 64)))
+///       (func (export "fd_write") (result i32)
+///         (i32.store (i32.const 64) (i32.const 96))
+///         (i32.store (i32.const 68) (i32.const 0))
+///         (call $fd_write (i32.const 1) (i32.const 64) (i32.const 1) (i32.const 80)))
+///       (func (export "fd_close") (result i32) (call $fd_close (i32.const 9)))
+///       (func (export "fd_fdstat_get") (result i32) (call $fd_fdstat_get (i32.const 1) (i32.const 64)))
+///       (func (export "fd_prestat_get") (result i32) (call $fd_prestat_get (i32.const 3) (i32.const 64)))
+///       (func (export "fd_prestat_dir_name") (result i32) (call $fd_prestat_dir_name (i32.const 3) (i32.const 64) (i32.const 8)))
+///       (func (export "fd_seek") (result i32) (call $fd_seek (i32.const 1) (i64.const 0) (i32.const 0) (i32.const 64)))
+///       (func (export "random_get") (result i32) (call $random_get (i32.const 64) (i32.const 16)))
+///       (func (export "proc_exit") (call $proc_exit (i32.const 0)))
+///       (func (export "sched_yield") (result i32) (call $sched_yield)))
+inline constexpr auto EveryWasiFunctionModule = std::to_array<uint8_t>({
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x35, 0x09, 0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f,
+    0x60, 0x03, 0x7f, 0x7e, 0x7f, 0x01, 0x7f, 0x60, 0x04, 0x7f, 0x7f, 0x7f, 0x7f, 0x01, 0x7f, 0x60, 0x01,
+    0x7f, 0x01, 0x7f, 0x60, 0x03, 0x7f, 0x7f, 0x7f, 0x01, 0x7f, 0x60, 0x04, 0x7f, 0x7e, 0x7f, 0x7f, 0x01,
+    0x7f, 0x60, 0x01, 0x7f, 0x00, 0x60, 0x00, 0x01, 0x7f, 0x60, 0x00, 0x00, 0x02, 0xb7, 0x04, 0x0f, 0x16,
+    0x77, 0x61, 0x73, 0x69, 0x5f, 0x73, 0x6e, 0x61, 0x70, 0x73, 0x68, 0x6f, 0x74, 0x5f, 0x70, 0x72, 0x65,
+    0x76, 0x69, 0x65, 0x77, 0x31, 0x08, 0x61, 0x72, 0x67, 0x73, 0x5f, 0x67, 0x65, 0x74, 0x00, 0x00, 0x16,
+    0x77, 0x61, 0x73, 0x69, 0x5f, 0x73, 0x6e, 0x61, 0x70, 0x73, 0x68, 0x6f, 0x74, 0x5f, 0x70, 0x72, 0x65,
+    0x76, 0x69, 0x65, 0x77, 0x31, 0x0e, 0x61, 0x72, 0x67, 0x73, 0x5f, 0x73, 0x69, 0x7a, 0x65, 0x73, 0x5f,
+    0x67, 0x65, 0x74, 0x00, 0x00, 0x16, 0x77, 0x61, 0x73, 0x69, 0x5f, 0x73, 0x6e, 0x61, 0x70, 0x73, 0x68,
+    0x6f, 0x74, 0x5f, 0x70, 0x72, 0x65, 0x76, 0x69, 0x65, 0x77, 0x31, 0x0b, 0x65, 0x6e, 0x76, 0x69, 0x72,
+    0x6f, 0x6e, 0x5f, 0x67, 0x65, 0x74, 0x00, 0x00, 0x16, 0x77, 0x61, 0x73, 0x69, 0x5f, 0x73, 0x6e, 0x61,
+    0x70, 0x73, 0x68, 0x6f, 0x74, 0x5f, 0x70, 0x72, 0x65, 0x76, 0x69, 0x65, 0x77, 0x31, 0x11, 0x65, 0x6e,
+    0x76, 0x69, 0x72, 0x6f, 0x6e, 0x5f, 0x73, 0x69, 0x7a, 0x65, 0x73, 0x5f, 0x67, 0x65, 0x74, 0x00, 0x00,
+    0x16, 0x77, 0x61, 0x73, 0x69, 0x5f, 0x73, 0x6e, 0x61, 0x70, 0x73, 0x68, 0x6f, 0x74, 0x5f, 0x70, 0x72,
+    0x65, 0x76, 0x69, 0x65, 0x77, 0x31, 0x0e, 0x63, 0x6c, 0x6f, 0x63, 0x6b, 0x5f, 0x74, 0x69, 0x6d, 0x65,
+    0x5f, 0x67, 0x65, 0x74, 0x00, 0x01, 0x16, 0x77, 0x61, 0x73, 0x69, 0x5f, 0x73, 0x6e, 0x61, 0x70, 0x73,
+    0x68, 0x6f, 0x74, 0x5f, 0x70, 0x72, 0x65, 0x76, 0x69, 0x65, 0x77, 0x31, 0x0d, 0x63, 0x6c, 0x6f, 0x63,
+    0x6b, 0x5f, 0x72, 0x65, 0x73, 0x5f, 0x67, 0x65, 0x74, 0x00, 0x00, 0x16, 0x77, 0x61, 0x73, 0x69, 0x5f,
+    0x73, 0x6e, 0x61, 0x70, 0x73, 0x68, 0x6f, 0x74, 0x5f, 0x70, 0x72, 0x65, 0x76, 0x69, 0x65, 0x77, 0x31,
+    0x08, 0x66, 0x64, 0x5f, 0x77, 0x72, 0x69, 0x74, 0x65, 0x00, 0x02, 0x16, 0x77, 0x61, 0x73, 0x69, 0x5f,
+    0x73, 0x6e, 0x61, 0x70, 0x73, 0x68, 0x6f, 0x74, 0x5f, 0x70, 0x72, 0x65, 0x76, 0x69, 0x65, 0x77, 0x31,
+    0x08, 0x66, 0x64, 0x5f, 0x63, 0x6c, 0x6f, 0x73, 0x65, 0x00, 0x03, 0x16, 0x77, 0x61, 0x73, 0x69, 0x5f,
+    0x73, 0x6e, 0x61, 0x70, 0x73, 0x68, 0x6f, 0x74, 0x5f, 0x70, 0x72, 0x65, 0x76, 0x69, 0x65, 0x77, 0x31,
+    0x0d, 0x66, 0x64, 0x5f, 0x66, 0x64, 0x73, 0x74, 0x61, 0x74, 0x5f, 0x67, 0x65, 0x74, 0x00, 0x00, 0x16,
+    0x77, 0x61, 0x73, 0x69, 0x5f, 0x73, 0x6e, 0x61, 0x70, 0x73, 0x68, 0x6f, 0x74, 0x5f, 0x70, 0x72, 0x65,
+    0x76, 0x69, 0x65, 0x77, 0x31, 0x0e, 0x66, 0x64, 0x5f, 0x70, 0x72, 0x65, 0x73, 0x74, 0x61, 0x74, 0x5f,
+    0x67, 0x65, 0x74, 0x00, 0x00, 0x16, 0x77, 0x61, 0x73, 0x69, 0x5f, 0x73, 0x6e, 0x61, 0x70, 0x73, 0x68,
+    0x6f, 0x74, 0x5f, 0x70, 0x72, 0x65, 0x76, 0x69, 0x65, 0x77, 0x31, 0x13, 0x66, 0x64, 0x5f, 0x70, 0x72,
+    0x65, 0x73, 0x74, 0x61, 0x74, 0x5f, 0x64, 0x69, 0x72, 0x5f, 0x6e, 0x61, 0x6d, 0x65, 0x00, 0x04, 0x16,
+    0x77, 0x61, 0x73, 0x69, 0x5f, 0x73, 0x6e, 0x61, 0x70, 0x73, 0x68, 0x6f, 0x74, 0x5f, 0x70, 0x72, 0x65,
+    0x76, 0x69, 0x65, 0x77, 0x31, 0x07, 0x66, 0x64, 0x5f, 0x73, 0x65, 0x65, 0x6b, 0x00, 0x05, 0x16, 0x77,
+    0x61, 0x73, 0x69, 0x5f, 0x73, 0x6e, 0x61, 0x70, 0x73, 0x68, 0x6f, 0x74, 0x5f, 0x70, 0x72, 0x65, 0x76,
+    0x69, 0x65, 0x77, 0x31, 0x0a, 0x72, 0x61, 0x6e, 0x64, 0x6f, 0x6d, 0x5f, 0x67, 0x65, 0x74, 0x00, 0x00,
+    0x16, 0x77, 0x61, 0x73, 0x69, 0x5f, 0x73, 0x6e, 0x61, 0x70, 0x73, 0x68, 0x6f, 0x74, 0x5f, 0x70, 0x72,
+    0x65, 0x76, 0x69, 0x65, 0x77, 0x31, 0x09, 0x70, 0x72, 0x6f, 0x63, 0x5f, 0x65, 0x78, 0x69, 0x74, 0x00,
+    0x06, 0x16, 0x77, 0x61, 0x73, 0x69, 0x5f, 0x73, 0x6e, 0x61, 0x70, 0x73, 0x68, 0x6f, 0x74, 0x5f, 0x70,
+    0x72, 0x65, 0x76, 0x69, 0x65, 0x77, 0x31, 0x0b, 0x73, 0x63, 0x68, 0x65, 0x64, 0x5f, 0x79, 0x69, 0x65,
+    0x6c, 0x64, 0x00, 0x07, 0x03, 0x10, 0x0f, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07, 0x07,
+    0x07, 0x07, 0x07, 0x08, 0x07, 0x05, 0x03, 0x01, 0x00, 0x01, 0x07, 0xe7, 0x01, 0x10, 0x06, 0x6d, 0x65,
+    0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00, 0x08, 0x61, 0x72, 0x67, 0x73, 0x5f, 0x67, 0x65, 0x74, 0x00, 0x0f,
+    0x0e, 0x61, 0x72, 0x67, 0x73, 0x5f, 0x73, 0x69, 0x7a, 0x65, 0x73, 0x5f, 0x67, 0x65, 0x74, 0x00, 0x10,
+    0x0b, 0x65, 0x6e, 0x76, 0x69, 0x72, 0x6f, 0x6e, 0x5f, 0x67, 0x65, 0x74, 0x00, 0x11, 0x11, 0x65, 0x6e,
+    0x76, 0x69, 0x72, 0x6f, 0x6e, 0x5f, 0x73, 0x69, 0x7a, 0x65, 0x73, 0x5f, 0x67, 0x65, 0x74, 0x00, 0x12,
+    0x0e, 0x63, 0x6c, 0x6f, 0x63, 0x6b, 0x5f, 0x74, 0x69, 0x6d, 0x65, 0x5f, 0x67, 0x65, 0x74, 0x00, 0x13,
+    0x0d, 0x63, 0x6c, 0x6f, 0x63, 0x6b, 0x5f, 0x72, 0x65, 0x73, 0x5f, 0x67, 0x65, 0x74, 0x00, 0x14, 0x08,
+    0x66, 0x64, 0x5f, 0x77, 0x72, 0x69, 0x74, 0x65, 0x00, 0x15, 0x08, 0x66, 0x64, 0x5f, 0x63, 0x6c, 0x6f,
+    0x73, 0x65, 0x00, 0x16, 0x0d, 0x66, 0x64, 0x5f, 0x66, 0x64, 0x73, 0x74, 0x61, 0x74, 0x5f, 0x67, 0x65,
+    0x74, 0x00, 0x17, 0x0e, 0x66, 0x64, 0x5f, 0x70, 0x72, 0x65, 0x73, 0x74, 0x61, 0x74, 0x5f, 0x67, 0x65,
+    0x74, 0x00, 0x18, 0x13, 0x66, 0x64, 0x5f, 0x70, 0x72, 0x65, 0x73, 0x74, 0x61, 0x74, 0x5f, 0x64, 0x69,
+    0x72, 0x5f, 0x6e, 0x61, 0x6d, 0x65, 0x00, 0x19, 0x07, 0x66, 0x64, 0x5f, 0x73, 0x65, 0x65, 0x6b, 0x00,
+    0x1a, 0x0a, 0x72, 0x61, 0x6e, 0x64, 0x6f, 0x6d, 0x5f, 0x67, 0x65, 0x74, 0x00, 0x1b, 0x09, 0x70, 0x72,
+    0x6f, 0x63, 0x5f, 0x65, 0x78, 0x69, 0x74, 0x00, 0x1c, 0x0b, 0x73, 0x63, 0x68, 0x65, 0x64, 0x5f, 0x79,
+    0x69, 0x65, 0x6c, 0x64, 0x00, 0x1d, 0x0a, 0xae, 0x01, 0x0f, 0x0a, 0x00, 0x41, 0xc0, 0x00, 0x41, 0x80,
+    0x01, 0x10, 0x00, 0x0b, 0x0a, 0x00, 0x41, 0xc0, 0x00, 0x41, 0xc4, 0x00, 0x10, 0x01, 0x0b, 0x0a, 0x00,
+    0x41, 0xc0, 0x00, 0x41, 0x80, 0x01, 0x10, 0x02, 0x0b, 0x0a, 0x00, 0x41, 0xc0, 0x00, 0x41, 0xc4, 0x00,
+    0x10, 0x03, 0x0b, 0x0b, 0x00, 0x41, 0x00, 0x42, 0x01, 0x41, 0xc0, 0x00, 0x10, 0x04, 0x0b, 0x09, 0x00,
+    0x41, 0x00, 0x41, 0xc0, 0x00, 0x10, 0x05, 0x0b, 0x1f, 0x00, 0x41, 0xc0, 0x00, 0x41, 0xe0, 0x00, 0x36,
+    0x02, 0x00, 0x41, 0xc4, 0x00, 0x41, 0x00, 0x36, 0x02, 0x00, 0x41, 0x01, 0x41, 0xc0, 0x00, 0x41, 0x01,
+    0x41, 0xd0, 0x00, 0x10, 0x06, 0x0b, 0x06, 0x00, 0x41, 0x09, 0x10, 0x07, 0x0b, 0x09, 0x00, 0x41, 0x01,
+    0x41, 0xc0, 0x00, 0x10, 0x08, 0x0b, 0x09, 0x00, 0x41, 0x03, 0x41, 0xc0, 0x00, 0x10, 0x09, 0x0b, 0x0b,
+    0x00, 0x41, 0x03, 0x41, 0xc0, 0x00, 0x41, 0x08, 0x10, 0x0a, 0x0b, 0x0d, 0x00, 0x41, 0x01, 0x42, 0x00,
+    0x41, 0x00, 0x41, 0xc0, 0x00, 0x10, 0x0b, 0x0b, 0x09, 0x00, 0x41, 0xc0, 0x00, 0x41, 0x10, 0x10, 0x0c,
+    0x0b, 0x06, 0x00, 0x41, 0x00, 0x10, 0x0d, 0x0b, 0x04, 0x00, 0x10, 0x0e, 0x0b, 0x00, 0xd7, 0x01, 0x04,
+    0x6e, 0x61, 0x6d, 0x65, 0x01, 0xcf, 0x01, 0x0f, 0x00, 0x08, 0x61, 0x72, 0x67, 0x73, 0x5f, 0x67, 0x65,
+    0x74, 0x01, 0x0e, 0x61, 0x72, 0x67, 0x73, 0x5f, 0x73, 0x69, 0x7a, 0x65, 0x73, 0x5f, 0x67, 0x65, 0x74,
+    0x02, 0x0b, 0x65, 0x6e, 0x76, 0x69, 0x72, 0x6f, 0x6e, 0x5f, 0x67, 0x65, 0x74, 0x03, 0x11, 0x65, 0x6e,
+    0x76, 0x69, 0x72, 0x6f, 0x6e, 0x5f, 0x73, 0x69, 0x7a, 0x65, 0x73, 0x5f, 0x67, 0x65, 0x74, 0x04, 0x0e,
+    0x63, 0x6c, 0x6f, 0x63, 0x6b, 0x5f, 0x74, 0x69, 0x6d, 0x65, 0x5f, 0x67, 0x65, 0x74, 0x05, 0x0d, 0x63,
+    0x6c, 0x6f, 0x63, 0x6b, 0x5f, 0x72, 0x65, 0x73, 0x5f, 0x67, 0x65, 0x74, 0x06, 0x08, 0x66, 0x64, 0x5f,
+    0x77, 0x72, 0x69, 0x74, 0x65, 0x07, 0x08, 0x66, 0x64, 0x5f, 0x63, 0x6c, 0x6f, 0x73, 0x65, 0x08, 0x0d,
+    0x66, 0x64, 0x5f, 0x66, 0x64, 0x73, 0x74, 0x61, 0x74, 0x5f, 0x67, 0x65, 0x74, 0x09, 0x0e, 0x66, 0x64,
+    0x5f, 0x70, 0x72, 0x65, 0x73, 0x74, 0x61, 0x74, 0x5f, 0x67, 0x65, 0x74, 0x0a, 0x13, 0x66, 0x64, 0x5f,
+    0x70, 0x72, 0x65, 0x73, 0x74, 0x61, 0x74, 0x5f, 0x64, 0x69, 0x72, 0x5f, 0x6e, 0x61, 0x6d, 0x65, 0x0b,
+    0x07, 0x66, 0x64, 0x5f, 0x73, 0x65, 0x65, 0x6b, 0x0c, 0x0a, 0x72, 0x61, 0x6e, 0x64, 0x6f, 0x6d, 0x5f,
+    0x67, 0x65, 0x74, 0x0d, 0x09, 0x70, 0x72, 0x6f, 0x63, 0x5f, 0x65, 0x78, 0x69, 0x74, 0x0e, 0x0b, 0x73,
+    0x63, 0x68, 0x65, 0x64, 0x5f, 0x79, 0x69, 0x65, 0x6c, 0x64,
+});
+// clang-format on
+
 /// What the instance cases run: calls `ping`, adds, stores, grows its memory, recurses, spins and
 /// prints. `ping-then-store` calls `ping(42)`, then stores 1 at address 0; `grow` traps if its memory
 /// refuses to grow by 4 pages; `print` writes "hello" (at address 16) to standard output.
@@ -195,6 +337,25 @@ inline constexpr auto InstanceModule = std::to_array<uint8_t>({
     0x0b, 0x07, 0x00, 0x03, 0x40, 0x0c, 0x00, 0x0b, 0x0b, 0x1a, 0x00, 0x41, 0x20, 0x41, 0x10, 0x36, 0x02,
     0x00, 0x41, 0x24, 0x41, 0x05, 0x36, 0x02, 0x00, 0x41, 0x01, 0x41, 0x20, 0x41, 0x01, 0x41, 0x28, 0x10,
     0x01, 0x0b, 0x0b, 0x0b, 0x01, 0x00, 0x41, 0x10, 0x0b, 0x05, 0x68, 0x65, 0x6c, 0x6c, 0x6f,
+});
+
+/// Defines a memory of one page and exports nothing: no export shows its size.
+///
+///     (module (memory 1))
+inline constexpr auto UnexportedMemoryModule = std::to_array<uint8_t>({
+    0x00,
+    0x61,
+    0x73,
+    0x6d,
+    0x01,
+    0x00,
+    0x00,
+    0x00,
+    0x05,
+    0x03,
+    0x01,
+    0x00,
+    0x01,
 });
 
 /// What the nested-call case runs: `fail` calls `ping(1)`; `absorb` calls `ping(0)`, then returns 7;
@@ -250,6 +411,83 @@ inline constexpr auto PairModule = std::to_array<uint8_t>({
     0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x05, 0x03, 0x01, 0x00, 0x01, 0x07, 0x11, 0x02, 0x06,
     0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00, 0x04, 0x70, 0x61, 0x69, 0x72, 0x00, 0x01,
     0x0a, 0x0a, 0x01, 0x08, 0x00, 0x20, 0x00, 0x20, 0x01, 0x10, 0x00, 0x0b,
+});
+
+/// Defines a table of 40 elements without a maximum, more than half of Limits' table cap: an engine that
+/// caps such a table at twice its initial size would let it grow past the cap. `grow` returns what
+/// `table.grow` does: the old size, or -1.
+///
+///     (module
+///       (table 40 funcref)
+///       (func (export "grow") (param i32) (result i32) (table.grow 0 (ref.null func) (local.get 0)))
+///       (func (export "size") (result i32) (table.size 0)))
+inline constexpr auto TableModule = std::to_array<uint8_t>({
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0a, 0x02, 0x60, 0x01, 0x7f, 0x01, 0x7f, 0x60,
+    0x00, 0x01, 0x7f, 0x03, 0x03, 0x02, 0x00, 0x01, 0x04, 0x04, 0x01, 0x70, 0x00, 0x28, 0x07, 0x0f, 0x02,
+    0x04, 0x67, 0x72, 0x6f, 0x77, 0x00, 0x00, 0x04, 0x73, 0x69, 0x7a, 0x65, 0x00, 0x01, 0x0a, 0x11, 0x02,
+    0x09, 0x00, 0xd0, 0x70, 0x20, 0x00, 0xfc, 0x0f, 0x00, 0x0b, 0x05, 0x00, 0xfc, 0x10, 0x00, 0x0b,
+});
+
+/// Defines a table one element larger than Limits' table cap.
+///
+///     (module (table 65 funcref))
+inline constexpr auto OversizedTableModule = std::to_array<uint8_t>({
+    0x00,
+    0x61,
+    0x73,
+    0x6d,
+    0x01,
+    0x00,
+    0x00,
+    0x00,
+    0x04,
+    0x04,
+    0x01,
+    0x70,
+    0x00,
+    0x41,
+});
+
+/// Defines one table, of two elements and without a maximum, and then a byte the table section's size
+/// covers but no table does.
+///
+///     table section: 04 05 | 01 (one table) | 70 00 02 (funcref, no maximum, 2) | ff
+inline constexpr auto TrailingBytesTableModule = std::to_array<uint8_t>(
+    { 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x04, 0x05, 0x01, 0x70, 0x00, 0x02, 0xff });
+
+/// Defines one table more than MaxTables.
+///
+///     (module (table 1 funcref) (table 1 funcref))
+inline constexpr auto TwoTablesModule = std::to_array<uint8_t>({
+    0x00,
+    0x61,
+    0x73,
+    0x6d,
+    0x01,
+    0x00,
+    0x00,
+    0x00,
+    0x04,
+    0x07,
+    0x02,
+    0x70,
+    0x00,
+    0x01,
+    0x70,
+    0x00,
+    0x01,
+});
+
+/// Exports a function over i64s beside one over i32s.
+///
+///     (module
+///       (func (export "wide") (param i64) (result i64) (local.get 0))
+///       (func (export "narrow") (param i32) (result i32) (local.get 0)))
+inline constexpr auto WideExportModule = std::to_array<uint8_t>({
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x0b, 0x02, 0x60, 0x01, 0x7e, 0x01,
+    0x7e, 0x60, 0x01, 0x7f, 0x01, 0x7f, 0x03, 0x03, 0x02, 0x00, 0x01, 0x07, 0x11, 0x02, 0x04,
+    0x77, 0x69, 0x64, 0x65, 0x00, 0x00, 0x06, 0x6e, 0x61, 0x72, 0x72, 0x6f, 0x77, 0x00, 0x01,
+    0x0a, 0x0b, 0x02, 0x04, 0x00, 0x20, 0x00, 0x0b, 0x04, 0x00, 0x20, 0x00, 0x0b,
 });
 
 /// The WebAssembly page size, in bytes.
@@ -447,6 +685,49 @@ void loadRejectsNonModule()
     CHECK(loaded.error() == ExtensionError::InvalidComponent);
 }
 
+/// Loads each of FeatureModules whose feature is @p state in EngineFeatures, each in a section of its own
+/// named after the feature, and checks that it is accepted if the feature is On, refused if Off.
+template <typename T>
+void checkFeatureModules(FeatureState state)
+{
+    auto const backend = T::make();
+    auto const runtime = createRuntime(*backend);
+    auto const guard = enterThread(*backend);
+    for (auto const& [feature, bytes]: FeatureModules)
+    {
+        auto const& row = featureRow(feature);
+        if (row.state != state)
+            continue;
+        DYNAMIC_SECTION(row.name)
+        {
+            INFO("feature: " << row.name);
+            auto const module = std::as_bytes(bytes);
+            auto const loaded = runtime->load({ module.begin(), module.end() });
+            if (state == FeatureState::On)
+                CHECK(loaded.has_value());
+            else
+            {
+                REQUIRE_FALSE(loaded.has_value());
+                CHECK(loaded.error() == ExtensionError::InvalidComponent);
+            }
+        }
+    }
+}
+
+/// A module using a feature extensions may not use is refused.
+template <typename T>
+void refusesDisabledFeatures()
+{
+    checkFeatureModules<T>(FeatureState::Off);
+}
+
+/// A module using a feature extensions may use is accepted.
+template <typename T>
+void acceptsEnabledFeatures()
+{
+    checkFeatureModules<T>(FeatureState::On);
+}
+
 /// A module's imports and exports are described as declared, with what the runtime provides.
 template <typename T>
 void describesImportsAndExports()
@@ -501,6 +782,17 @@ void wrongSignatureImportIsUnsatisfied()
     CHECK(ping.signature
           == FunctionSignature { .parameters = { ValueType::I32, ValueType::I32 }, .results = {} });
     CHECK(ping.linkage == Linkage::Unsatisfied);
+}
+
+/// An allowed WASI function imported with another signature than preview 1 gives it is unsatisfied,
+/// rather than linked and then reading its arguments wrongly.
+template <typename T>
+void wrongSignatureWasiIsUnsatisfied()
+{
+    auto const backend = T::make();
+    auto const runtime = createRuntime(*backend);
+    auto const module = load(*runtime, WrongSignatureWasiModule);
+    CHECK(importOf(*module, WasiModule, "fd_seek").linkage == Linkage::Unsatisfied);
 }
 
 /// Every WASI preview 1 function the extension host allows is provided.
@@ -812,9 +1104,10 @@ template <typename T>
 void nestedCallKeepsTheOuterRecord()
 {
     auto const backend = T::make();
-    auto const runtime = createRuntime(
-        *backend,
-        RuntimeLimits { .memoryBytes = std::size_t { 2 } * PageBytes, .stackBytes = Limits.stackBytes });
+    auto const runtime = createRuntime(*backend,
+                                       RuntimeLimits { .memoryBytes = std::size_t { 2 } * PageBytes,
+                                                       .stackBytes = Limits.stackBytes,
+                                                       .tableElements = Limits.tableElements });
     auto const guard = enterThread(*backend);
     auto const module = load(*runtime, GrowThenNestedCallModule);
     auto context = AbsorbingHostContext {};
@@ -883,9 +1176,10 @@ template <typename T>
 void memoryCapRefusesGrowth()
 {
     auto const backend = T::make();
-    auto const runtime = createRuntime(
-        *backend,
-        RuntimeLimits { .memoryBytes = std::size_t { 2 } * PageBytes, .stackBytes = Limits.stackBytes });
+    auto const runtime = createRuntime(*backend,
+                                       RuntimeLimits { .memoryBytes = std::size_t { 2 } * PageBytes,
+                                                       .stackBytes = Limits.stackBytes,
+                                                       .tableElements = Limits.tableElements });
     auto const guard = enterThread(*backend);
     auto const module = load(*runtime, InstanceModule);
     auto context = RecordingHostContext {};
@@ -905,9 +1199,10 @@ template <typename T>
 void callAfterTrapRuns()
 {
     auto const backend = T::make();
-    auto const runtime = createRuntime(
-        *backend,
-        RuntimeLimits { .memoryBytes = std::size_t { 2 } * PageBytes, .stackBytes = Limits.stackBytes });
+    auto const runtime = createRuntime(*backend,
+                                       RuntimeLimits { .memoryBytes = std::size_t { 2 } * PageBytes,
+                                                       .stackBytes = Limits.stackBytes,
+                                                       .tableElements = Limits.tableElements });
     auto const guard = enterThread(*backend);
     auto const module = load(*runtime, InstanceModule);
     auto context = RecordingHostContext {};
@@ -924,14 +1219,127 @@ template <typename T>
 void memoryCapRefusesInitialSize()
 {
     auto const backend = T::make();
-    auto const runtime = createRuntime(
-        *backend, RuntimeLimits { .memoryBytes = PageBytes / 2, .stackBytes = Limits.stackBytes });
+    auto const runtime = createRuntime(*backend,
+                                       RuntimeLimits { .memoryBytes = PageBytes / 2,
+                                                       .stackBytes = Limits.stackBytes,
+                                                       .tableElements = Limits.tableElements });
     auto const guard = enterThread(*backend);
     auto const module = load(*runtime, InstanceModule);
     auto context = RecordingHostContext {};
     auto const instance = module->instantiate(context);
     REQUIRE_FALSE(instance.has_value());
     CHECK(instance.error() == ExtensionError::OutOfMemory);
+}
+
+/// A memory whose initial size exceeds the runtime's cap is not instantiated, though no export shows it.
+template <typename T>
+void memoryCapRefusesUnexportedInitialSize()
+{
+    auto const backend = T::make();
+    auto const runtime = createRuntime(*backend,
+                                       RuntimeLimits { .memoryBytes = PageBytes / 2,
+                                                       .stackBytes = Limits.stackBytes,
+                                                       .tableElements = Limits.tableElements });
+    auto const guard = enterThread(*backend);
+    auto const module = load(*runtime, UnexportedMemoryModule);
+    auto context = RecordingHostContext {};
+    auto const instance = module->instantiate(context);
+    REQUIRE_FALSE(instance.has_value());
+    CHECK(instance.error() == ExtensionError::OutOfMemory);
+}
+
+/// A table grows up to the runtime's cap and no further: `table.grow` past it returns -1, however far
+/// past it asks, and the table keeps its size.
+template <typename T>
+void tableGrowthIsCapped()
+{
+    auto const backend = T::make();
+    auto const runtime = createRuntime(*backend);
+    auto const guard = enterThread(*backend);
+    auto const module = load(*runtime, TableModule);
+    auto context = RecordingHostContext {};
+    auto const instance = instantiate(*module, context);
+    auto const grow = functionOf(*instance, "grow");
+    auto const refused = std::numeric_limits<uint32_t>::max();
+
+    auto argv = std::array<uint32_t, 1> { Limits.tableElements - 40 };
+    REQUIRE(instance->call(grow, argv).has_value());
+    CHECK(argv[0] == 40);
+    argv[0] = 1;
+    REQUIRE(instance->call(grow, argv).has_value());
+    CHECK(argv[0] == refused);
+    argv[0] = refused;
+    REQUIRE(instance->call(grow, argv).has_value());
+    CHECK(argv[0] == refused);
+    REQUIRE(instance->call(functionOf(*instance, "size"), argv).has_value());
+    CHECK(argv[0] == Limits.tableElements);
+}
+
+/// A table whose initial size exceeds the runtime's cap is not instantiated.
+template <typename T>
+void tableInitialSizeIsCapped()
+{
+    auto const backend = T::make();
+    auto const runtime = createRuntime(*backend);
+    auto const guard = enterThread(*backend);
+    auto const module = load(*runtime, OversizedTableModule);
+    auto context = RecordingHostContext {};
+    auto const instance = module->instantiate(context);
+    REQUIRE_FALSE(instance.has_value());
+    CHECK(instance.error() == ExtensionError::OutOfMemory);
+}
+
+/// A module defining more tables than MaxTables is not loaded.
+template <typename T>
+void tableCountIsCapped()
+{
+    auto const backend = T::make();
+    auto const runtime = createRuntime(*backend);
+    auto const module = runtime->load(vtextension::testing::toModule(TwoTablesModule));
+    REQUIRE_FALSE(module.has_value());
+    CHECK(module.error() == ExtensionError::InvalidComponent);
+}
+
+/// A table section with bytes after its last table is not loaded, though the tables before them are
+/// well-formed.
+template <typename T>
+void tableSectionWithTrailingBytesIsRefused()
+{
+    auto const backend = T::make();
+    auto const runtime = createRuntime(*backend);
+    auto const module = runtime->load(vtextension::testing::toModule(TrailingBytesTableModule));
+    REQUIRE_FALSE(module.has_value());
+    CHECK(module.error() == ExtensionError::InvalidComponent);
+}
+
+/// A table cap above MaxTableElements creates no runtime.
+template <typename T>
+void tableCapAboveMaximumIsRefused()
+{
+    auto const backend = T::make();
+    auto limits = Limits;
+    limits.tableElements = MaxTableElements + 1;
+    auto const runtime = backend->createRuntime(limits, HostFunctions);
+    REQUIRE_FALSE(runtime.has_value());
+    CHECK(runtime.error() == ExtensionError::RuntimeUnavailable);
+}
+
+/// Only a function export whose parameters and results are all i32 can be looked up; any other is not
+/// offered (IWasmInstance::function).
+template <typename T>
+void onlyI32ExportsAreOffered()
+{
+    auto const backend = T::make();
+    auto const runtime = createRuntime(*backend);
+    auto const guard = enterThread(*backend);
+    auto const module = load(*runtime, WideExportModule);
+    auto context = RecordingHostContext {};
+    auto const instance = instantiate(*module, context);
+
+    CHECK_FALSE(instance->function("wide").has_value());
+    auto argv = std::array<uint32_t, 1> { 42 };
+    REQUIRE(instance->call(functionOf(*instance, "narrow"), argv).has_value());
+    CHECK(argv[0] == 42);
 }
 
 /// Unbounded recursion runs into the stack cap and traps.
@@ -1032,6 +1440,58 @@ void instanceCrossesThreads()
     CHECK(*sum == std::expected<uint32_t, CallFailure> { 5 });
 }
 
+/// What each export of EveryWasiFunctionModule, named after the WASI function it calls, ends with: the
+/// errno it returns, or ShimOutcome::Exit for a call that ends as a trap.
+inline constexpr auto EveryWasiFunctionOutcomes =
+    std::to_array<std::pair<std::string_view, wasi::ShimResult>>({
+        { "args_get", { .outcome = wasi::ShimOutcome::Returned, .error = wasi::Errno::Success } },
+        { "args_sizes_get", { .outcome = wasi::ShimOutcome::Returned, .error = wasi::Errno::Success } },
+        { "environ_get", { .outcome = wasi::ShimOutcome::Returned, .error = wasi::Errno::Success } },
+        { "environ_sizes_get", { .outcome = wasi::ShimOutcome::Returned, .error = wasi::Errno::Success } },
+        { "clock_time_get", { .outcome = wasi::ShimOutcome::Returned, .error = wasi::Errno::Success } },
+        { "clock_res_get", { .outcome = wasi::ShimOutcome::Returned, .error = wasi::Errno::Success } },
+        { "fd_write", { .outcome = wasi::ShimOutcome::Returned, .error = wasi::Errno::Success } },
+        { "fd_close", { .outcome = wasi::ShimOutcome::Returned, .error = wasi::Errno::Badf } },
+        { "fd_fdstat_get", { .outcome = wasi::ShimOutcome::Returned, .error = wasi::Errno::Success } },
+        { "fd_prestat_get", { .outcome = wasi::ShimOutcome::Returned, .error = wasi::Errno::Badf } },
+        { "fd_prestat_dir_name", { .outcome = wasi::ShimOutcome::Returned, .error = wasi::Errno::Badf } },
+        { "fd_seek", { .outcome = wasi::ShimOutcome::Returned, .error = wasi::Errno::Success } },
+        { "random_get", { .outcome = wasi::ShimOutcome::Returned, .error = wasi::Errno::Success } },
+        { "proc_exit", { .outcome = wasi::ShimOutcome::Exit, .error = wasi::Errno::Success } },
+        { "sched_yield", { .outcome = wasi::ShimOutcome::Returned, .error = wasi::Errno::Success } },
+    });
+
+static_assert(std::ranges::equal(EveryWasiFunctionOutcomes | std::views::keys, AllowedWasiFunctions),
+              "EveryWasiFunctionOutcomes covers AllowedWasiFunctions, in its order");
+
+/// Every allowed WASI function can be called, and answers as preview 1 says: each export of
+/// EveryWasiFunctionModule, on an instance of its own, returns its errno or traps (proc_exit).
+template <typename T>
+void everyAllowedWasiFunctionWorks()
+{
+    auto const backend = T::make();
+    auto const runtime = createRuntime(*backend);
+    auto const guard = enterThread(*backend);
+    auto const module = load(*runtime, EveryWasiFunctionModule);
+    for (auto const& [function, expected]: EveryWasiFunctionOutcomes)
+    {
+        INFO(function);
+        auto context = RecordingHostContext {};
+        auto const instance = instantiate(*module, context);
+        auto const entry = functionOf(*instance, function);
+        if (expected.outcome == wasi::ShimOutcome::Exit)
+        {
+            auto const called = instance->call(entry, {});
+            REQUIRE_FALSE(called.has_value());
+            CHECK(called.error() == CallFailure::Trap);
+            continue;
+        }
+        auto error = std::array<uint32_t, 1> { 0xFFFF'FFFF };
+        REQUIRE(instance->call(entry, error).has_value());
+        CHECK(error[0] == static_cast<uint32_t>(expected.error));
+    }
+}
+
 #ifndef _WIN32
 /// The signals whose disposition a backend must leave alone.
 inline constexpr auto GuardedSignals = std::array { SIGSEGV, SIGUSR1 };
@@ -1115,32 +1575,43 @@ void wasiStdioGoesNowhere()
     }
 
 /// Instantiates the whole contract suite against the backend @p Traits::make() creates.
-#define CONTOUR_WASM_BACKEND_CONTRACT(Traits)                                        \
-    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, loadRejectsNonModule)                 \
-    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, describesImportsAndExports)           \
-    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, unknownImportIsUnsatisfied)           \
-    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, wrongSignatureImportIsUnsatisfied)    \
-    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, allowListedWasiIsSatisfied)           \
-    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, threadGuardNeedsARuntime)             \
-    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, threadGuardNests)                     \
-    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, generationFollowsBringUp)             \
-    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, twoBackendsAgree)                     \
-    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, moduleCrossesThreads)                 \
-    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, callsExport)                          \
-    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, instantiateLeavesReactorToCaller)     \
-    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, memoryViewIsBoundsChecked)            \
-    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, hostCallbackReceivesArguments)        \
-    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, hostCallbackReceivesArgumentsInOrder) \
-    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, hostCallbackErrorFails)               \
-    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, nestedHostFailureStaysNested)         \
-    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, nestedCallKeepsTheOuterRecord)        \
-    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, twoRuntimesShareHostImports)          \
-    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, olderRuntimeOutlivesNewer)            \
-    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, memoryCapRefusesGrowth)               \
-    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, callAfterTrapRuns)                    \
-    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, memoryCapRefusesInitialSize)          \
-    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, unboundedRecursionTraps)              \
-    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, interruptStopsLoop)                   \
-    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, interruptIsFinal)                     \
-    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, instanceCrossesThreads)               \
+#define CONTOUR_WASM_BACKEND_CONTRACT(Traits)                                          \
+    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, loadRejectsNonModule)                   \
+    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, refusesDisabledFeatures)                \
+    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, acceptsEnabledFeatures)                 \
+    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, describesImportsAndExports)             \
+    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, unknownImportIsUnsatisfied)             \
+    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, wrongSignatureImportIsUnsatisfied)      \
+    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, wrongSignatureWasiIsUnsatisfied)        \
+    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, allowListedWasiIsSatisfied)             \
+    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, everyAllowedWasiFunctionWorks)          \
+    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, threadGuardNeedsARuntime)               \
+    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, threadGuardNests)                       \
+    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, generationFollowsBringUp)               \
+    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, twoBackendsAgree)                       \
+    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, moduleCrossesThreads)                   \
+    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, callsExport)                            \
+    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, instantiateLeavesReactorToCaller)       \
+    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, memoryViewIsBoundsChecked)              \
+    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, hostCallbackReceivesArguments)          \
+    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, hostCallbackReceivesArgumentsInOrder)   \
+    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, hostCallbackErrorFails)                 \
+    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, nestedHostFailureStaysNested)           \
+    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, nestedCallKeepsTheOuterRecord)          \
+    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, twoRuntimesShareHostImports)            \
+    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, olderRuntimeOutlivesNewer)              \
+    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, memoryCapRefusesGrowth)                 \
+    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, callAfterTrapRuns)                      \
+    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, memoryCapRefusesInitialSize)            \
+    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, memoryCapRefusesUnexportedInitialSize)  \
+    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, tableGrowthIsCapped)                    \
+    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, tableInitialSizeIsCapped)               \
+    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, tableCountIsCapped)                     \
+    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, tableSectionWithTrailingBytesIsRefused) \
+    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, tableCapAboveMaximumIsRefused)          \
+    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, onlyI32ExportsAreOffered)               \
+    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, unboundedRecursionTraps)                \
+    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, interruptStopsLoop)                     \
+    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, interruptIsFinal)                       \
+    CONTOUR_WASM_BACKEND_CONTRACT_CASE(Traits, instanceCrossesThreads)                 \
     CONTOUR_WASM_BACKEND_CONTRACT_POSIX(Traits)

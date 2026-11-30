@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <vector>
@@ -23,7 +24,8 @@ enum class BinaryError : uint8_t
 {
     NotAModule, ///< No WebAssembly core module header.
     Truncated,  ///< Something runs past the end of the bytes.
-    Malformed,  ///< An over-long LEB128 number.
+    Malformed,  ///< An over-long LEB128 number, or a form no engine of the host accepts.
+    TooMany,    ///< More entries than the caller takes; none of them was read.
 };
 
 /// The first eight bytes of every core module: `\0asm`, then version 1 as a little-endian u32.
@@ -32,6 +34,12 @@ inline constexpr auto ModuleHeader =
 
 /// The id of a custom section, the only kind that carries a name.
 inline constexpr auto CustomSectionId = uint8_t { 0 };
+
+/// The id of the table section, which declares the tables a module defines.
+inline constexpr auto TableSectionId = uint8_t { 4 };
+
+/// The id of the memory section, which declares the memories a module defines.
+inline constexpr auto MemorySectionId = uint8_t { 5 };
 
 /// The id of the export section.
 inline constexpr auto ExportSectionId = uint8_t { 7 };
@@ -157,6 +165,138 @@ struct Section
         result.push_back(Section { .id = *id, .content = *content, .offset = offset });
     }
     return result;
+}
+
+/// The largest initial size of the memories a module defines, whether it exports them or not.
+/// @param module A WebAssembly core module's bytes.
+/// @return The largest initial size, in 64 KiB pages; 0 if the module defines no memory. `Malformed` for a
+///         memory whose limits are not those of a 32-bit memory with the default page size: no engine of
+///         the host accepts another (EngineFeatures.hpp), so the host need not read one.
+[[nodiscard]] inline std::expected<uint32_t, BinaryError> largestInitialMemoryPages(
+    std::span<std::byte const> module)
+{
+    // Of a memory's limits flags, only these two: whether a maximum follows, and whether it is shared.
+    constexpr auto HasMaximum = uint8_t { 0b0000'0001 };
+    constexpr auto KnownFlags = uint8_t { 0b0000'0011 };
+    return sections(module).and_then(
+        [](std::vector<Section> const& all) -> std::expected<uint32_t, BinaryError> {
+            auto largest = uint32_t { 0 };
+            for (auto const& section:
+                 all | std::views::filter([](Section const& entry) { return entry.id == MemorySectionId; }))
+            {
+                auto reader = Reader { section.content, section.offset };
+                auto const count = reader.u32();
+                if (!count)
+                    return std::unexpected(count.error());
+                for ([[maybe_unused]] auto const index: std::views::iota(uint32_t { 0 }, *count))
+                {
+                    auto const flags = reader.byte();
+                    if (!flags)
+                        return std::unexpected(flags.error());
+                    if ((*flags & static_cast<uint8_t>(~KnownFlags)) != 0)
+                        return std::unexpected(BinaryError::Malformed);
+                    auto const initial = reader.u32();
+                    if (!initial)
+                        return std::unexpected(initial.error());
+                    if ((*flags & HasMaximum) != 0)
+                    {
+                        if (auto const maximum = reader.u32(); !maximum)
+                            return std::unexpected(maximum.error());
+                    }
+                    largest = std::max(largest, *initial);
+                }
+            }
+            return largest;
+        });
+}
+
+/// One table a module defines, as its table section declares it.
+struct TableDeclaration
+{
+    uint8_t elementType = 0;         ///< Its reference type: `funcref` (0x70) or `externref` (0x6f).
+    uint32_t initialElements = 0;    ///< Its initial size, in elements.
+    std::optional<uint32_t> maximum; ///< Its declared maximum size, in elements; nothing if none.
+
+    /// @return Whether both declare the same table.
+    bool operator==(TableDeclaration const&) const = default;
+};
+
+/// The tables a module defines, in the order it defines them, read once. Imported tables are not among
+/// them.
+/// @param module A WebAssembly core module's bytes.
+/// @param maxTables The most tables the caller takes. The count is checked before any table is read, so
+///                  that a section declaring millions costs nothing.
+/// @return The tables. `TooMany` for more than @p maxTables. `Malformed` for a second table section, a
+///         table section with bytes after its last table, or a table whose type or limits are of a form
+///         only a feature that is Off in EngineFeatures allows (typed references, 64-bit or shared tables,
+///         an initializer expression): no engine of the host accepts one, so the host need not read one.
+[[nodiscard]] inline std::expected<std::vector<TableDeclaration>, BinaryError> tableDeclarations(
+    std::span<std::byte const> module, uint32_t maxTables)
+{
+    // The reference types a table may hold without the function-references proposal.
+    constexpr auto FuncRef = uint8_t { 0x70 };
+    constexpr auto ExternRef = uint8_t { 0x6f };
+    // Of a table's limits flags, only this one: whether a maximum follows.
+    constexpr auto HasMaximum = uint8_t { 0b0000'0001 };
+    return sections(module).and_then(
+        [&](std::vector<Section> const& all) -> std::expected<std::vector<TableDeclaration>, BinaryError> {
+            auto tableSections =
+                all | std::views::filter([](Section const& entry) { return entry.id == TableSectionId; });
+            auto const first = tableSections.begin();
+            if (first == tableSections.end())
+                return std::vector<TableDeclaration> {};
+            if (std::ranges::next(first) != tableSections.end())
+                return std::unexpected(BinaryError::Malformed);
+
+            auto reader = Reader { first->content, first->offset };
+            auto const count = reader.u32();
+            if (!count)
+                return std::unexpected(count.error());
+            if (*count > maxTables)
+                return std::unexpected(BinaryError::TooMany);
+            auto result = std::vector<TableDeclaration> {};
+            result.reserve(*count);
+            for ([[maybe_unused]] auto const index: std::views::iota(uint32_t { 0 }, *count))
+            {
+                auto const elementType = reader.byte();
+                if (!elementType)
+                    return std::unexpected(elementType.error());
+                if (*elementType != FuncRef && *elementType != ExternRef)
+                    return std::unexpected(BinaryError::Malformed);
+                auto const flags = reader.byte();
+                if (!flags)
+                    return std::unexpected(flags.error());
+                if ((*flags & static_cast<uint8_t>(~HasMaximum)) != 0)
+                    return std::unexpected(BinaryError::Malformed);
+                auto const initial = reader.u32();
+                if (!initial)
+                    return std::unexpected(initial.error());
+                auto declaration = TableDeclaration { .elementType = *elementType,
+                                                      .initialElements = *initial,
+                                                      .maximum = std::nullopt };
+                if ((*flags & HasMaximum) != 0)
+                {
+                    auto const maximum = reader.u32();
+                    if (!maximum)
+                        return std::unexpected(maximum.error());
+                    declaration.maximum = *maximum;
+                }
+                result.push_back(declaration);
+            }
+            // What the section's size covers beyond its last table, an engine refuses.
+            if (!reader.atEnd())
+                return std::unexpected(BinaryError::Malformed);
+            return result;
+        });
+}
+
+/// @return The largest initial size among @p tables, in elements; 0 if there is none.
+[[nodiscard]] inline uint32_t largestInitialElements(std::span<TableDeclaration const> tables) noexcept
+{
+    auto largest = uint32_t { 0 };
+    for (auto const& table: tables)
+        largest = std::max(largest, table.initialElements);
+    return largest;
 }
 
 } // namespace vtextension::wasm::binary

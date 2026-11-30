@@ -24,6 +24,8 @@ set(vtextension_SOURCES
     SessionExtensions.cpp
     StatusLineAdapter.cpp
     Surface.cpp
+    wasm/wasi/Preview1Shim.cpp
+    wasm/wasi/SystemEnvironment.cpp
 )
 
 set(vtextension_HEADERS
@@ -60,9 +62,13 @@ set(vtextension_HEADERS
     Surface.hpp
     Utf8.hpp
     wasm/DefaultBackend.hpp
+    wasm/EngineFeatures.hpp
     wasm/WasiAllowList.hpp
     wasm/WasmBinary.hpp
     wasm/WasmRuntime.hpp
+    wasm/wasi/Preview1Shim.hpp
+    wasm/wasi/Preview1Signatures.hpp
+    wasm/wasi/SystemEnvironment.hpp
 )
 
 add_library(vtextension STATIC ${vtextension_SOURCES} ${vtextension_HEADERS})
@@ -77,6 +83,10 @@ target_link_libraries(vtextension PUBLIC vtbackend vtcontrol vtpty core::async c
 # Private, as in vtcontrol: ControlCodec.hpp reflects the control vocabulary through glaze, and it is included
 # from vtextension's .cpp files only. vtextension_public_headers_test below pins that no public header leaks it.
 target_link_libraries(vtextension PRIVATE glaze::glaze)
+if(WIN32)
+    # BCryptGenRandom: the random source of the WASI shim's system environment (wasm/wasi/SystemEnvironment.cpp).
+    target_link_libraries(vtextension PRIVATE bcrypt)
+endif()
 
 option(VTEXTENSION_TESTING "Enables building of unittests for vtextension [default: ON]" ${CONTOUR_TESTING})
 if(VTEXTENSION_TESTING)
@@ -109,6 +119,7 @@ if(VTEXTENSION_TESTING)
         Surface_test.cpp
         Wit_test.cpp
         wasm/WasmBinary_test.cpp
+        wasm/wasi/Preview1Shim_test.cpp
         testing/FakeGuestMemory.hpp
         testing/FakeWasmBackend.hpp
         testing/Harness.hpp
@@ -119,7 +130,9 @@ if(VTEXTENSION_TESTING)
         testing/StandardStreamsCapture.hpp
         testing/TestModules.hpp
         wasm/testing/BackendContract.hpp
+        wasm/testing/FeatureModules.hpp
         wasm/testing/PreparedGeneration.hpp
+        wasm/testing/RenderMeasurement.hpp
     )
     # The WIT package is the normative spec of the extension ABI; the tests read it from the source tree.
     target_compile_definitions(vtextension_test PRIVATE VTEXTENSION_WIT_DIR="${PROJECT_SOURCE_DIR}/wit/statusline")
@@ -170,5 +183,10 @@ endif()
 # name everything that composes a program links: the GUI, contour_cli (`contour daemon`), bench-headless and the
 # test executables. vtextension and vthost do not. Its target defines vtextension::wasm::makeDefaultBackend().
 add_subdirectory(wasm/${CONTOUR_WASM_RUNTIME})
+if(CONTOUR_HAVE_WASMTIME AND NOT CONTOUR_WASM_RUNTIME STREQUAL "wasmtime")
+    # Wasmtime's backend, beside the selected one: built and tested wherever Wasmtime was found, while no
+    # program links it yet.
+    add_subdirectory(wasm/wasmtime)
+endif()
 add_library(vtextension_runtime INTERFACE)
 target_link_libraries(vtextension_runtime INTERFACE vtextension_${CONTOUR_WASM_RUNTIME})

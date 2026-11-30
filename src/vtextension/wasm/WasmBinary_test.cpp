@@ -15,8 +15,12 @@
 #include <vtextension/wasm/WasmBinary.hpp>
 
 using vtextension::wasm::binary::BinaryError;
+using vtextension::wasm::binary::largestInitialElements;
+using vtextension::wasm::binary::largestInitialMemoryPages;
 using vtextension::wasm::binary::Reader;
 using vtextension::wasm::binary::sections;
+using vtextension::wasm::binary::TableDeclaration;
+using vtextension::wasm::binary::tableDeclarations;
 
 namespace
 {
@@ -120,4 +124,113 @@ TEST_CASE("WasmBinary.sections", "[vtextension]")
             module.push_back(static_cast<std::byte>(value));
         CHECK(sections(module) == std::unexpected(BinaryError::Truncated));
     }
+}
+
+TEST_CASE("WasmBinary.largestInitialMemoryPages", "[vtextension]")
+{
+    struct Case
+    {
+        std::string_view description;
+        std::vector<std::byte> sections; ///< What follows the module header.
+        std::expected<uint32_t, BinaryError> pages;
+    };
+    auto const cases = std::vector<Case> {
+        { .description = "no memory", .sections = {}, .pages = 0 },
+        { .description = "one memory", .sections = raw({ 0x05, 0x03, 0x01, 0x00, 0x02 }), .pages = 2 },
+        { .description = "the largest of two, one with a maximum",
+          .sections = raw({ 0x05, 0x06, 0x02, 0x01, 0x03, 0x04, 0x00, 0x01 }),
+          .pages = 3 },
+        { .description = "a shared one, with its maximum",
+          .sections = raw({ 0x05, 0x04, 0x01, 0x03, 0x05, 0x06 }),
+          .pages = 5 },
+        { .description = "a multi-byte initial size",
+          .sections = raw({ 0x05, 0x04, 0x01, 0x00, 0x80, 0x02 }),
+          .pages = 256 },
+        { .description = "other sections are not read",
+          .sections = raw({ 0x01, 0x02, 0x05, 0x05, 0x05, 0x03, 0x01, 0x00, 0x07 }),
+          .pages = 7 },
+        { .description = "a 64-bit memory",
+          .sections = raw({ 0x05, 0x03, 0x01, 0x04, 0x01 }),
+          .pages = std::unexpected(BinaryError::Malformed) },
+        { .description = "a memory cut short",
+          .sections = raw({ 0x05, 0x03, 0x02, 0x00, 0x01 }),
+          .pages = std::unexpected(BinaryError::Truncated) },
+        { .description = "a maximum cut short",
+          .sections = raw({ 0x05, 0x03, 0x01, 0x01, 0x01 }),
+          .pages = std::unexpected(BinaryError::Truncated) },
+    };
+    auto const header = raw({ 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00 });
+    for (auto const& [description, body, pages]: cases)
+    {
+        INFO(description);
+        auto module = header;
+        module.insert(module.end(), body.begin(), body.end());
+        CHECK(largestInitialMemoryPages(module) == pages);
+    }
+    CHECK(largestInitialMemoryPages({}) == std::unexpected(BinaryError::NotAModule));
+}
+
+TEST_CASE("WasmBinary.tableDeclarations", "[vtextension]")
+{
+    struct Case
+    {
+        std::string_view description;
+        std::vector<std::byte> sections; ///< What follows the module header.
+        std::expected<std::vector<TableDeclaration>, BinaryError> tables;
+    };
+    auto const cases = std::vector<Case> {
+        { .description = "no table", .sections = {}, .tables = std::vector<TableDeclaration> {} },
+        { .description = "a funcref table without a maximum",
+          .sections = raw({ 0x04, 0x04, 0x01, 0x70, 0x00, 0x02 }),
+          .tables =
+              std::vector { TableDeclaration { .elementType = 0x70, .initialElements = 2, .maximum = {} } } },
+        { .description = "an externref table with a multi-byte maximum",
+          .sections = raw({ 0x04, 0x06, 0x01, 0x6f, 0x01, 0x01, 0x80, 0x08 }),
+          .tables = std::vector { TableDeclaration {
+              .elementType = 0x6f, .initialElements = 1, .maximum = 1024 } } },
+        { .description = "two tables, in order",
+          .sections = raw({ 0x04, 0x07, 0x02, 0x70, 0x00, 0x03, 0x70, 0x00, 0x05 }),
+          .tables =
+              std::vector { TableDeclaration { .elementType = 0x70, .initialElements = 3, .maximum = {} },
+                            TableDeclaration { .elementType = 0x70, .initialElements = 5, .maximum = {} } } },
+        { .description = "a typed reference table",
+          .sections = raw({ 0x04, 0x05, 0x01, 0x64, 0x70, 0x00, 0x01 }),
+          .tables = std::unexpected(BinaryError::Malformed) },
+        { .description = "a table with an initializer expression",
+          .sections = raw({ 0x04, 0x04, 0x01, 0x40, 0x00, 0x70 }),
+          .tables = std::unexpected(BinaryError::Malformed) },
+        { .description = "a shared table",
+          .sections = raw({ 0x04, 0x05, 0x01, 0x70, 0x03, 0x01, 0x01 }),
+          .tables = std::unexpected(BinaryError::Malformed) },
+        { .description = "a maximum cut short",
+          .sections = raw({ 0x04, 0x04, 0x01, 0x70, 0x01, 0x01 }),
+          .tables = std::unexpected(BinaryError::Truncated) },
+        { .description = "bytes after the last table",
+          .sections = raw({ 0x04, 0x05, 0x01, 0x70, 0x00, 0x02, 0xff }),
+          .tables = std::unexpected(BinaryError::Malformed) },
+        { .description = "more tables than are read, refused by the count alone",
+          .sections = raw({ 0x04, 0x05, 0x03, 0xff, 0xff, 0xff, 0xff }),
+          .tables = std::unexpected(BinaryError::TooMany) },
+        { .description = "a second table section",
+          .sections = raw({ 0x04, 0x04, 0x01, 0x70, 0x00, 0x01, 0x04, 0x04, 0x01, 0x70, 0x00, 0x01 }),
+          .tables = std::unexpected(BinaryError::Malformed) },
+    };
+    auto const header = raw({ 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00 });
+    for (auto const& [description, body, tables]: cases)
+    {
+        INFO(description);
+        auto module = header;
+        module.insert(module.end(), body.begin(), body.end());
+        CHECK(tableDeclarations(module, 2) == tables);
+    }
+}
+
+TEST_CASE("WasmBinary.largestInitialElements", "[vtextension]")
+{
+    auto const tables = std::vector {
+        TableDeclaration { .elementType = 0x70, .initialElements = 3, .maximum = {} },
+        TableDeclaration { .elementType = 0x70, .initialElements = 7, .maximum = 9 },
+    };
+    CHECK(largestInitialElements(tables) == 7);
+    CHECK(largestInitialElements({}) == 0);
 }

@@ -1,0 +1,468 @@
+// SPDX-License-Identifier: Apache-2.0
+#include <vtextension/wasm/wasmtime/WasmtimeBackend.hpp>
+
+#include <core/Assert.hpp>
+#include <core/Utils.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <ranges>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include <wasmtime.h>
+
+#include <vtextension/wasm/EngineFeatures.hpp>
+#include <vtextension/wasm/WasiAllowList.hpp>
+#include <vtextension/wasm/wasi/Preview1Shim.hpp>
+#include <vtextension/wasm/wasi/Preview1Signatures.hpp>
+#include <vtextension/wasm/wasmtime/WasmtimeHandles.hpp>
+// Every feature switch the table drives must exist: a Wasmtime built without one of these could neither
+// be told to refuse what the table forbids nor be trusted to accept what it allows. Generated from the
+// list the configure-time probe checks too (cmake/ContourThirdParties.cmake).
+#include <vtextension/wasm/wasmtime/WasmtimeRequiredFeatures.hpp>
+#include <vtextension/wasm/wasmtime/WasmtimeRuntime.hpp>
+
+namespace vtextension::wasm::wasmtime
+{
+
+namespace
+{
+    /// Which kind and generation the calling thread is prepared for; generation 0 for none.
+    struct ThreadStamp
+    {
+        KindState const* kind = nullptr; ///< The kind whose guard prepared the thread.
+        uint64_t generation = 0;         ///< The generation it was prepared for.
+    };
+
+    thread_local auto threadStamp = ThreadStamp {};
+
+    /// Whether a guard is the one that prepared its thread, or nests inside that one.
+    enum class GuardRole : uint8_t
+    {
+        Nested,    ///< The thread was prepared already; ending the guard leaves it so.
+        Outermost, ///< The guard prepared the thread; ending it ends the preparation.
+    };
+
+    /// A thread's preparation: a stamp of the generation it was entered for.
+    class ThreadGuard final: public IThreadGuard
+    {
+      public:
+        ThreadGuard(KindState const& kind, uint64_t generation, GuardRole role) noexcept:
+            _kind { &kind }, _generation { generation }, _role { role }
+        {
+        }
+
+        ThreadGuard(ThreadGuard const&) = delete;
+        ThreadGuard(ThreadGuard&&) = delete;
+        ThreadGuard& operator=(ThreadGuard const&) = delete;
+        ThreadGuard& operator=(ThreadGuard&&) = delete;
+
+        ~ThreadGuard() override
+        {
+            // A guard entered for an earlier generation leaves alone a later guard's stamp.
+            if (_role == GuardRole::Outermost && threadStamp.kind == _kind
+                && threadStamp.generation == _generation)
+                threadStamp = ThreadStamp {};
+        }
+
+        [[nodiscard]] uint64_t generation() const noexcept override { return _generation; }
+
+      private:
+        KindState const* _kind;
+        uint64_t _generation;
+        GuardRole _role;
+    };
+
+    /// A Wasmtime switch for one feature. The bool is Wasmtime's C signature.
+    using FeatureSetter = void (*)(wasm_config_t*, bool);
+
+    /// One row of the switch table: a feature and Wasmtime's switch for it.
+    struct FeatureSetterRow
+    {
+        EngineFeature feature {};       ///< The feature.
+        FeatureSetter setter = nullptr; ///< Wasmtime's switch for it.
+    };
+
+    /// Wasmtime's switch for every feature of EngineFeatures that has one (FeatureSwitch::Configurable),
+    /// in the table's order. Every engine is configured by setting each from its row's state.
+    ///
+    /// Not constexpr: where Wasmtime is a DLL (a system Wasmtime on Windows), its functions are
+    /// `__declspec(dllimport)`, and the address of one is not a constant expression. The table is
+    /// initialized before main() all the same, and featureSettersMatchTheTable() checks it at run time.
+    auto const featureSetters = std::to_array<FeatureSetterRow>({
+        { .feature = EngineFeature::BulkMemory, .setter = &wasmtime_config_wasm_bulk_memory_set },
+        { .feature = EngineFeature::MultiValue, .setter = &wasmtime_config_wasm_multi_value_set },
+        { .feature = EngineFeature::ReferenceTypes, .setter = &wasmtime_config_wasm_reference_types_set },
+        { .feature = EngineFeature::Gc, .setter = &wasmtime_config_wasm_gc_set },
+        { .feature = EngineFeature::Exceptions, .setter = &wasmtime_config_wasm_exceptions_set },
+        { .feature = EngineFeature::Threads, .setter = &wasmtime_config_wasm_threads_set },
+        { .feature = EngineFeature::Memory64, .setter = &wasmtime_config_wasm_memory64_set },
+        { .feature = EngineFeature::MultiMemory, .setter = &wasmtime_config_wasm_multi_memory_set },
+        { .feature = EngineFeature::TailCalls, .setter = &wasmtime_config_wasm_tail_call_set },
+        { .feature = EngineFeature::Simd, .setter = &wasmtime_config_wasm_simd_set },
+        { .feature = EngineFeature::RelaxedSimd, .setter = &wasmtime_config_wasm_relaxed_simd_set },
+        { .feature = EngineFeature::ComponentModel, .setter = &wasmtime_config_wasm_component_model_set },
+        { .feature = EngineFeature::FunctionReferences,
+          .setter = &wasmtime_config_wasm_function_references_set },
+        { .feature = EngineFeature::RelaxedSimdDeterministic,
+          .setter = &wasmtime_config_wasm_relaxed_simd_deterministic_set },
+        { .feature = EngineFeature::WideArithmetic, .setter = &wasmtime_config_wasm_wide_arithmetic_set },
+        { .feature = EngineFeature::BranchHinting, .setter = &wasmtime_config_wasm_branch_hinting_set },
+        { .feature = EngineFeature::CustomPageSizes, .setter = &wasmtime_config_wasm_custom_page_sizes_set },
+        { .feature = EngineFeature::StackSwitching, .setter = &wasmtime_config_wasm_stack_switching_set },
+        { .feature = EngineFeature::ComponentModelAsync,
+          .setter = &wasmtime_config_wasm_component_model_async_set },
+        { .feature = EngineFeature::ComponentModelAsyncBuiltins,
+          .setter = &wasmtime_config_wasm_component_model_more_async_builtins_set },
+        { .feature = EngineFeature::ComponentModelAsyncStackful,
+          .setter = &wasmtime_config_wasm_component_model_async_stackful_set },
+        { .feature = EngineFeature::ComponentModelMap,
+          .setter = &wasmtime_config_wasm_component_model_map_set },
+    });
+
+    /// @return Whether featureSetters holds exactly the configurable features of EngineFeatures, each
+    ///         once, in the table's order, each with a switch.
+    [[nodiscard]] bool featureSettersMatchTheTable() noexcept
+    {
+        auto configurable = EngineFeatures | std::views::filter([](FeatureRow const& row) {
+                                return row.featureSwitch == FeatureSwitch::Configurable;
+                            })
+                            | std::views::transform(&FeatureRow::feature);
+        return std::ranges::equal(configurable,
+                                  featureSetters | std::views::transform(&FeatureSetterRow::feature))
+               && std::ranges::none_of(featureSetters,
+                                       [](FeatureSetterRow const& row) { return row.setter == nullptr; });
+    }
+    /// @return A configuration for one runtime's engine, from EngineFeatures, @p config and @p limits.
+    [[nodiscard]] wasm_config_t* engineConfig(WasmtimeConfig const& config, RuntimeLimits limits)
+    {
+        // featureSetters drives every switchable row of EngineFeatures: checked here, as the table cannot
+        // be checked at compile time, and every engine is configured through here.
+        Require(featureSettersMatchTheTable());
+        auto* const engineConfig = wasm_config_new();
+        for (auto const& [feature, setter]: featureSetters)
+            setter(engineConfig, featureRow(feature).state == FeatureState::On);
+        wasmtime_config_max_wasm_stack_set(engineConfig, limits.stackBytes);
+        // Epoch interruption is how a call is stopped from another thread: interrupt() moves the engine's
+        // epoch, and nothing else does, so no thread ticks it. WasmtimeInstance.cpp sets every store's
+        // deadline one tick ahead before each entry into guest code, and decides in the store's deadline
+        // callback whether the guest that reached it stops.
+        wasmtime_config_epoch_interruption_set(engineConfig, true);
+        wasmtime_config_signals_based_traps_set(engineConfig, config.trapMode == TrapMode::Signals);
+        wasmtime_config_cranelift_opt_level_set(engineConfig, WASMTIME_OPT_LEVEL_SPEED);
+        // Compilation runs on the loading thread, rather than on threads of Wasmtime's own.
+        wasmtime_config_parallel_compilation_set(engineConfig, false);
+        // Mach ports would install a process-wide exception handler thread on macOS.
+        wasmtime_config_macos_use_mach_ports_set(engineConfig, false);
+        return engineConfig;
+    }
+
+    /// Runs a host function on behalf of the guest: hands its i32 arguments to the IHostContext of the
+    /// calling instance's store. A failure is stashed in the store's data, which is how the call that
+    /// made it tells it apart from a trap of the guest's own.
+    /// Called from Wasmtime's Rust code, which an exception must not unwind through: noexcept.
+    /// @return Null on success; a trap if the host function failed.
+    wasm_trap_t* callHostFunction(void* env,
+                                  wasmtime_caller_t* caller,
+                                  wasmtime_val_t const* args,
+                                  std::size_t argCount,
+                                  wasmtime_val_t* /*results*/,
+                                  std::size_t /*resultCount*/) noexcept
+    {
+        auto const& binding = *static_cast<HostBinding const*>(env);
+        auto* const callerContext = wasmtime_caller_context(caller);
+        auto& data = *static_cast<StoreData*>(wasmtime_context_get_data(callerContext));
+        // The linker gave the function binding.parameterCount i32 parameters, which create() capped.
+        auto arguments = std::array<uint32_t, MaxHostParameters> {};
+        auto const values = std::span { args, argCount };
+        std::ranges::transform(values, arguments.begin(), [](wasmtime_val_t const& value) {
+            return static_cast<uint32_t>(value.of.i32);
+        });
+        // A host function call may be nested in another one's call back into the instance: the outer
+        // call's context is the one in force again once this one returns.
+        auto const outerContext = std::exchange(data.callerContext, callerContext);
+        auto const called = data.context.callHost(binding.index, std::span { arguments }.first(argCount));
+        data.callerContext = outerContext;
+        if (called)
+            return nullptr;
+        data.hostFailure = called.error();
+        static constexpr auto Message = std::string_view { "host function failed" };
+        return wasmtime_trap_new(Message.data(), Message.size());
+    }
+
+    /// @return The memory the calling instance exports as "memory", where WASI preview 1 looks for it;
+    ///         empty if it exports none, so that every pointer a WASI function is passed faults.
+    [[nodiscard]] std::span<std::byte> callerMemory(wasmtime_caller_t* caller) noexcept
+    {
+        static constexpr auto Name = std::string_view { "memory" };
+        auto item = wasmtime_extern_t {};
+        if (!wasmtime_caller_export_get(caller, Name.data(), Name.size(), &item)
+            || item.kind != WASMTIME_EXTERN_MEMORY)
+            return {};
+        auto* const context = wasmtime_caller_context(caller);
+        return { reinterpret_cast<std::byte*>(wasmtime_memory_data(context, &item.of.memory)),
+                 wasmtime_memory_data_size(context, &item.of.memory) };
+    }
+
+    /// Runs an allowed WASI function on behalf of the guest, through the host's own implementation
+    /// (wasi/Preview1Shim.hpp), never Wasmtime's: hands it the guest's arguments, memory and the store's
+    /// environment, and returns its errno. proc_exit ends the call as a trap, which the call reports as
+    /// CallFailure::Trap: nothing is stashed in the store's data.
+    /// Called from Wasmtime's Rust code, which an exception must not unwind through: noexcept.
+    /// @return Null when the function returned; a trap when it ended the call.
+    wasm_trap_t* callShimFunction(void* env,
+                                  wasmtime_caller_t* caller,
+                                  wasmtime_val_t const* args,
+                                  std::size_t argCount,
+                                  wasmtime_val_t* results,
+                                  std::size_t resultCount) noexcept
+    {
+        auto const& function = *static_cast<wasi::ShimFunction const*>(env);
+        auto const& data =
+            *static_cast<StoreData const*>(wasmtime_context_get_data(wasmtime_caller_context(caller)));
+        // The linker gave the function its preview 1 signature: at most MaxPreview1Parameters, each an i32
+        // or an i64.
+        auto arguments = std::array<uint64_t, wasi::MaxPreview1Parameters> {};
+        std::ranges::transform(
+            std::span { args, argCount }, arguments.begin(), [](wasmtime_val_t const& value) {
+                return value.kind == WASMTIME_I64 ? static_cast<uint64_t>(value.of.i64)
+                                                  : uint64_t { static_cast<uint32_t>(value.of.i32) };
+            });
+        auto const result = function.call(
+            data.wasiEnvironment, callerMemory(caller), std::span { arguments }.first(argCount));
+        if (result.outcome == wasi::ShimOutcome::Exit)
+        {
+            static constexpr auto Message = std::string_view { "proc_exit" };
+            return wasmtime_trap_new(Message.data(), Message.size());
+        }
+        // Every function that returns has one result, its errno.
+        for (auto& value: std::span { results, resultCount })
+        {
+            value.kind = WASMTIME_I32;
+            value.of.i32 = static_cast<int32_t>(result.error);
+        }
+        return nullptr;
+    }
+
+    /// Defines one function on @p linker.
+    /// @return Nothing on success; `RuntimeUnavailable` if Wasmtime refused the definition.
+    [[nodiscard]] std::expected<void, ExtensionError> defineFunction(wasmtime_linker_t* linker,
+                                                                     std::string_view module,
+                                                                     std::string_view name,
+                                                                     FunctionSignature const& signature,
+                                                                     wasmtime_func_callback_t callback,
+                                                                     void* env)
+    {
+        auto const type = functionType(signature);
+        auto const error = detail::ErrorHandle { wasmtime_linker_define_func(linker,
+                                                                             module.data(),
+                                                                             module.size(),
+                                                                             name.data(),
+                                                                             name.size(),
+                                                                             type.get(),
+                                                                             callback,
+                                                                             env,
+                                                                             nullptr) };
+        if (error)
+            return std::unexpected(ExtensionError::RuntimeUnavailable);
+        return {};
+    }
+
+    /// @return A linker on @p engine providing every host function of @p hostBindings and every allowed
+    ///         WASI function; nothing if one cannot be defined.
+    [[nodiscard]] std::optional<detail::LinkerHandle> makeLinker(wasm_engine_t* engine,
+                                                                 std::span<HostBinding> hostBindings)
+    {
+        auto linker = detail::LinkerHandle { wasmtime_linker_new(engine) };
+        if (!linker)
+            return std::nullopt;
+        for (auto& binding: hostBindings)
+        {
+            auto const signature =
+                FunctionSignature { .parameters = std::vector(binding.parameterCount, ValueType::I32),
+                                    .results = {} };
+            if (!defineFunction(
+                    linker.get(), binding.module, binding.name, signature, &callHostFunction, &binding))
+                return std::nullopt;
+        }
+        // Our own WASI, never Wasmtime's (wasmtime_linker_define_wasi), which would bring threads of its own.
+        for (auto const& function: wasi::shimFunctions())
+        {
+            // Wasmtime hands the callback a mutable env; the shim's table is constant, and never written.
+            if (!defineFunction(linker.get(),
+                                WasiModule,
+                                function.preview1.name,
+                                function.preview1.signature(),
+                                &callShimFunction,
+                                const_cast<wasi::ShimFunction*>(&function)))
+                return std::nullopt;
+        }
+        return linker;
+    }
+
+    /// A Wasmtime backend: a facade over the kind's shared state.
+    class WasmtimeBackend final: public IWasmBackend
+    {
+      public:
+        WasmtimeBackend(std::shared_ptr<KindState> kind, WasmtimeConfig config) noexcept:
+            _kind { std::move(kind) }, _config { std::move(config) }
+        {
+        }
+
+        [[nodiscard]] std::expected<std::shared_ptr<IWasmRuntime>, ExtensionError> createRuntime(
+            RuntimeLimits limits, std::span<HostFunction const> hostFunctions) override
+        {
+            return WasmtimeRuntime::create(_kind, _config, limits, hostFunctions)
+                .transform([](std::shared_ptr<WasmtimeRuntime> runtime) -> std::shared_ptr<IWasmRuntime> {
+                    return runtime;
+                });
+        }
+
+        [[nodiscard]] std::expected<std::unique_ptr<IThreadGuard>, ExtensionError> enterThread() override
+        {
+            return _kind->enterThread();
+        }
+
+        [[nodiscard]] bool isCurrentThreadPrepared() const override
+        {
+            return _kind->isCurrentThreadPrepared();
+        }
+
+        [[nodiscard]] uint64_t runtimeGeneration() const noexcept override { return _kind->generation(); }
+
+        [[nodiscard]] BackendCapabilities capabilities() const noexcept override
+        {
+            return BackendCapabilities { .memoryGrowth = MemoryGrowthReporting::Unreported };
+        }
+
+      private:
+        std::shared_ptr<KindState> _kind;
+        WasmtimeConfig _config;
+    };
+} // namespace
+
+void KindState::acquireRuntime() noexcept
+{
+    auto const lock = std::scoped_lock { _mutex };
+    if (_liveRuntimes++ == 0)
+        ++_generation;
+}
+
+void KindState::releaseRuntime() noexcept
+{
+    auto const lock = std::scoped_lock { _mutex };
+    --_liveRuntimes;
+}
+
+std::expected<std::unique_ptr<IThreadGuard>, ExtensionError> KindState::enterThread()
+{
+    auto const lock = std::scoped_lock { _mutex };
+    if (_liveRuntimes == 0)
+        return std::unexpected(ExtensionError::RuntimeUnavailable);
+    auto const current = _generation.load();
+    if (threadStamp.kind == this && threadStamp.generation == current)
+        return std::make_unique<ThreadGuard>(*this, current, GuardRole::Nested);
+    threadStamp = ThreadStamp { .kind = this, .generation = current };
+    return std::make_unique<ThreadGuard>(*this, current, GuardRole::Outermost);
+}
+
+bool KindState::isCurrentThreadPrepared() const noexcept
+{
+    return threadStamp.kind == this && threadStamp.generation != 0
+           && threadStamp.generation == _generation.load();
+}
+
+uint64_t KindState::preparedGeneration() noexcept
+{
+    return threadStamp.generation;
+}
+
+std::expected<std::shared_ptr<WasmtimeRuntime>, ExtensionError> WasmtimeRuntime::create(
+    std::shared_ptr<KindState> kind,
+    WasmtimeConfig config,
+    RuntimeLimits limits,
+    std::span<HostFunction const> hostFunctions)
+{
+    // Wasmtime aborts the process, rather than failing, on an engine with no stack at all. A table cap
+    // above the interface's maximum is one the WAMR backend cannot keep, and so no backend accepts.
+    if (limits.stackBytes == 0 || limits.tableElements > MaxTableElements)
+        return std::unexpected(ExtensionError::RuntimeUnavailable);
+    // wasm_engine_new_with_config takes the configuration over.
+    auto engine = detail::EngineHandle { wasm_engine_new_with_config(engineConfig(config, limits)) };
+    if (!engine)
+        return std::unexpected(ExtensionError::RuntimeUnavailable);
+    // The host function trampoline reads the arguments into an array of MaxHostParameters.
+    if (std::ranges::any_of(hostFunctions, [](HostFunction const& function) {
+            return function.parameterCount > MaxHostParameters;
+        }))
+        return std::unexpected(ExtensionError::RuntimeUnavailable);
+    auto hostBindings = std::vector<HostBinding> {};
+    hostBindings.reserve(hostFunctions.size());
+    for (auto const [index, function]: core::views::enumerate(hostFunctions))
+        hostBindings.push_back(HostBinding { .module = std::string { function.module },
+                                             .name = std::string { function.name },
+                                             .index = static_cast<std::size_t>(index),
+                                             .parameterCount = function.parameterCount });
+    // The linker's callbacks point into hostBindings' buffer, which moving the vector keeps.
+    auto linker = makeLinker(engine.get(), hostBindings);
+    if (!linker)
+        return std::unexpected(ExtensionError::RuntimeUnavailable);
+    return std::make_shared<WasmtimeRuntime>(std::move(kind),
+                                             limits,
+                                             std::move(config.wasiEnvironment),
+                                             std::move(engine),
+                                             std::move(hostBindings),
+                                             std::move(*linker));
+}
+
+WasmtimeRuntime::WasmtimeRuntime(std::shared_ptr<KindState> kind,
+                                 RuntimeLimits limits,
+                                 wasi::ShimEnvironment wasiEnvironment,
+                                 detail::EngineHandle engine,
+                                 std::vector<HostBinding> hostBindings,
+                                 detail::LinkerHandle linker) noexcept:
+    _kind { std::move(kind) },
+    _limits { limits },
+    _wasiEnvironment { std::move(wasiEnvironment) },
+    _engine { std::move(engine) },
+    _hostBindings { std::move(hostBindings) },
+    _linker { std::move(linker) }
+{
+    _kind->acquireRuntime();
+}
+
+WasmtimeRuntime::~WasmtimeRuntime()
+{
+    // The engine goes before the runtime stops counting alive, so that no bring-up overlaps it.
+    _linker.reset();
+    _engine.reset();
+    _kind->releaseRuntime();
+}
+
+std::expected<std::shared_ptr<IWasmModule>, ExtensionError> WasmtimeRuntime::load(
+    std::vector<std::byte> bytes)
+{
+    return loadModule(shared_from_this(), _engine.get(), bytes);
+}
+
+std::shared_ptr<KindState> makeKindState()
+{
+    return std::make_shared<KindState>();
+}
+
+std::unique_ptr<IWasmBackend> makeWasmtimeBackend(std::shared_ptr<KindState> kind, WasmtimeConfig config)
+{
+    return std::make_unique<WasmtimeBackend>(std::move(kind), std::move(config));
+}
+
+} // namespace vtextension::wasm::wasmtime
