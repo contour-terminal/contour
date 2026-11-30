@@ -254,7 +254,7 @@ namespace
             if (carried)
             {
                 if (auto context = core::net::makeTlsServerContext(
-                        carried->certPem, carried->keyPem, NativeTcpTlsOptions))
+                        carried->certPem, carried->keyPem, nativeTcpTlsOptions()))
                 {
                     daemonLog()(
                         "native TCP keeps the self-signed certificate it presented before the upgrade");
@@ -272,7 +272,7 @@ namespace
             {
                 auto identity = loadOrCreateDaemonIdentity(fileSystem, privacy, config.identityFile);
                 auto context = identity.and_then([](handover::TlsIdentity const& pem) {
-                    return core::net::makeTlsServerContext(pem.certPem, pem.keyPem, NativeTcpTlsOptions);
+                    return core::net::makeTlsServerContext(pem.certPem, pem.keyPem, nativeTcpTlsOptions());
                 });
                 if (!context)
                 {
@@ -287,7 +287,7 @@ namespace
             }
             auto material = core::net::generateSelfSignedCertificate({ .commonName = "contour-daemon" });
             auto context = material.and_then([](core::net::CertKeyPem const& pem) {
-                return core::net::makeTlsServerContext(pem.certPem, pem.keyPem, NativeTcpTlsOptions);
+                return core::net::makeTlsServerContext(pem.certPem, pem.keyPem, nativeTcpTlsOptions());
             });
             if (!context)
             {
@@ -314,7 +314,7 @@ namespace
                 errorLog()("cannot read the TLS key '{}'", config.tlsKeyPath);
             return std::nullopt;
         }
-        auto context = core::net::makeTlsServerContext(*cert, *key, NativeTcpTlsOptions);
+        auto context = core::net::makeTlsServerContext(*cert, *key, nativeTcpTlsOptions());
         if (!context)
         {
             errorLog()("cannot build the TLS server context: {}", context.error());

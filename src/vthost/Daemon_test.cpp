@@ -1566,7 +1566,7 @@ TEST_CASE("the TCP listener's TLS floor is 1.3", "[vthost][daemon]")
 {
     // core::net offers no client capped at 1.2 to drive a refusal with; the floor itself is what every
     // context the daemon builds is given (makeNativeTcpTls), and core-cpp proves a 1.3 floor refuses 1.2.
-    CHECK(vthost::NativeTcpTlsOptions.minimumVersion == core::net::TlsVersion::Tls13);
+    CHECK(vthost::nativeTcpTlsOptions().minimumVersion == core::net::TlsVersion::Tls13);
 }
 
 TEST_CASE("a daemon that ends with its last session ends when a handover leaves it none",

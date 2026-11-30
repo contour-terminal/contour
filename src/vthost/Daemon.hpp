@@ -116,8 +116,13 @@ struct NativeTcpListenerConfig
 };
 
 /// The TLS floor of every native TCP listener: 1.3 only, as the channel binding of key authentication needs.
-inline constexpr auto NativeTcpTlsOptions =
-    core::net::TlsOptions { .minimumVersion = core::net::TlsVersion::Tls13 };
+/// A function, not a constexpr constant: TlsOptions holds a std::vector, which MSVC's debug STL allocates a
+/// container proxy for even when empty, and an allocation cannot outlive a constant expression.
+/// @return The options every native TCP listener's TLS context is made with.
+[[nodiscard]] inline core::net::TlsOptions nativeTcpTlsOptions()
+{
+    return core::net::TlsOptions { .minimumVersion = core::net::TlsVersion::Tls13 };
+}
 
 /// @param image What a live upgrade handed over; nullopt for none.
 /// @param launch How the PTY keeper launched this daemon process; Fresh for one behind none.
