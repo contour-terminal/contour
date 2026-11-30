@@ -30,6 +30,8 @@ endif()
 set(_codec_sources
     proto/Codec.cpp
     proto/Codec.hpp
+    proto/LockdownSteps.cpp
+    proto/LockdownSteps.hpp
     proto/Pdu.hpp
     proto/PduTable.hpp
     proto/Wire.hpp
@@ -119,9 +121,16 @@ if(_process_source)
         # control channel, and exits once that channel ends. Never installed.
         # With --parent it is a hosting process instead: it supervises a helper of its own, for the tests of a
         # helper outliving its parent.
-        add_executable(extension_host_probe process/testing/LaunchProbe.cpp process/testing/RecordingLauncher.hpp)
+        add_executable(extension_host_probe process/testing/LaunchProbe.cpp process/testing/RecordingLauncher.hpp
+            process/testing/SandboxProbe.hpp)
         target_link_libraries(extension_host_probe PRIVATE
             vtextension_host vtextension_remote_process vtextension_remote_wire)
+        # Where the Linux sandbox is built (VTEXTENSION_LINUX_SANDBOX), the probe also locks itself down as the
+        # host does, and process_test proves the sandbox with it and tests its pieces.
+        if(VTEXTENSION_LINUX_SANDBOX)
+            target_sources(extension_host_probe PRIVATE process/testing/SandboxProbe.cpp)
+            target_link_libraries(extension_host_probe PRIVATE vtextension_host_sanitizer_options)
+        endif()
 
         # The launcher against the probe, the transport's pieces the helper inherits, and the test launchers;
         # no engine, so that it cross-builds and runs under wine.
@@ -146,8 +155,19 @@ if(_process_source)
             transport/SharedObject_test.cpp
             transport/WakeSignal_test.cpp
         )
+        # vtextension_host on every system: the launcher's tests read the host's cap policy (HostBootstrap.hpp),
+        # whose header needs the sandbox definition only that target carries.
         target_link_libraries(vtextension_process_test PRIVATE
-            vtextension_remote_process vtextension_remote_wire core::testing Catch2::Catch2 contour_test_trace)
+            vtextension_host vtextension_remote_process vtextension_remote_wire core::testing Catch2::Catch2
+            contour_test_trace)
+        if(VTEXTENSION_LINUX_SANDBOX)
+            target_sources(vtextension_process_test PRIVATE
+                ../host/linux/Landlock_test.cpp
+                ../host/linux/SeccompFilter_test.cpp
+                ../host/linux/testing/BpfEvaluator.hpp
+                process/SandboxProbe_test.cpp
+            )
+        endif()
         add_dependencies(vtextension_process_test extension_host_probe)
         target_compile_definitions(vtextension_process_test PRIVATE
             VTEXTENSION_PROBE_PATH="$<TARGET_FILE:extension_host_probe>")
@@ -210,6 +230,7 @@ if(VTEXTENSION_TESTING AND TARGET vtextension_wasmtime_hosted_engine)
         ../host/ExecutorThread_test.cpp
         ../host/HostProcess_test.cpp
         ../host/HostServer_test.cpp
+        ../host/Sandbox_test.cpp
         RegistryRemote_test.cpp
         RemoteBackend_test.cpp
         SharedGuestMemory_test.cpp
@@ -232,6 +253,14 @@ if(VTEXTENSION_TESTING AND TARGET vtextension_wasmtime_hosted_engine)
         add_dependencies(vtextension_remote_test contour_bundled_extensions)
         target_compile_definitions(vtextension_remote_test PRIVATE
             VTEXTENSION_TEST_MODULE_DIR="${VTEXTENSION_TEST_MODULE_DIR}")
+    endif()
+    if(_process_source)
+        # The process connector, driven through the handshake by a host a fake launcher plays.
+        target_sources(vtextension_remote_test PRIVATE
+            process/LockdownRefusal_test.cpp
+            process/testing/FakeProcessLauncher.cpp
+            process/testing/FakeProcessLauncher.hpp
+        )
     endif()
     add_test(NAME vtextension_remote_test COMMAND vtextension_remote_test)
     if(NOT WIN32)

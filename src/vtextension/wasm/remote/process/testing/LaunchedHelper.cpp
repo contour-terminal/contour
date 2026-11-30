@@ -2,6 +2,7 @@
 #include <vtextension/wasm/remote/process/testing/LaunchedHelper.hpp>
 
 #include <core/Clock.hpp>
+#include <core/Environment.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -30,6 +31,24 @@ namespace vtextension::wasm::remote::process::testing
 
 using transport::Channel;
 using transport::NativeHandle;
+
+namespace
+{
+    /// The sanitizer variables a helper is handed when this process has them. Leak detection is off in a
+    /// sandboxed helper by its own defaults (host/SanitizerOptions.cpp) unless they turn it back on.
+    constexpr auto SanitizerVariables =
+        std::array<std::string_view, 4> { "ASAN_OPTIONS", "LSAN_OPTIONS", "UBSAN_OPTIONS", "TSAN_OPTIONS" };
+} // namespace
+
+std::vector<std::pair<std::string, std::string>> sanitizerEnvironment()
+{
+    auto environment = std::vector<std::pair<std::string, std::string>> {};
+    auto const live = core::LiveEnvironment {};
+    for (auto const name: SanitizerVariables)
+        if (auto value = live.get(name))
+            environment.emplace_back(std::string { name }, *std::move(value));
+    return environment;
+}
 
 ProcessId ownProcessId() noexcept
 {

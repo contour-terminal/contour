@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -15,11 +16,13 @@
 #include <random>
 #include <ranges>
 #include <span>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
 #include <vtextension/wasm/remote/proto/Codec.hpp>
+#include <vtextension/wasm/remote/proto/LockdownSteps.hpp>
 #include <vtextension/wasm/remote/proto/PduTable.hpp>
 
 using namespace vtextension::wasm::remote::proto;
@@ -47,7 +50,14 @@ namespace
     return {
         Hello { .version = ProtocolVersion,
                 .memoryMode = MemoryMode::Shared,
-                .lockdown = LockdownState::LockedDown },
+                .lockdown = LockdownState::LockedDown,
+                .failedStep = LockdownStep::None,
+                .failureCode = 0 },
+        Hello { .version = ProtocolVersion,
+                .memoryMode = MemoryMode::Copy,
+                .lockdown = LockdownState::Failed,
+                .failedStep = LockdownStep::SystemCalls,
+                .failureCode = UINT32_MAX },
         CreateRuntime {
             .runtimeId = 7,
             .memoryBytes = uint64_t { 32 } * 1024 * 1024,
@@ -277,6 +287,7 @@ TEST_CASE("PduCodec.overCapIsRejectedFromTheHeader", "[vtextension]")
 TEST_CASE("PduCodec.lyingBodyIsMalformed", "[vtextension]")
 {
     auto const& helloRow = PduTable.at(std::to_underlying(PduKind::Hello) - 1);
+    constexpr auto ThisVersion = static_cast<uint8_t>(ProtocolVersion);
 
     SECTION("an inner count beyond the body is Truncated")
     {
@@ -294,16 +305,19 @@ TEST_CASE("PduCodec.lyingBodyIsMalformed", "[vtextension]")
 
     SECTION("a byte after the last field is TrailingBytes")
     {
-        auto const body = std::vector<uint8_t> { 1, 0, 2, 0 };
+        // A Hello of this version: another version's is read no further than its version.
+        auto const body = std::vector<uint8_t> { ThisVersion, 0, 2, 0, 0, 0 };
         CHECK(errorOf(frameOf(std::to_underlying(PduKind::Hello), body), helloRow)
               == DecodeError::TrailingBytes);
     }
 
     SECTION("an enumeration byte out of range is BadEnum")
     {
-        CHECK(errorOf(frameOf(std::to_underlying(PduKind::Hello), std::vector<uint8_t> { 1, 2, 2 }), helloRow)
+        CHECK(errorOf(frameOf(std::to_underlying(PduKind::Hello), std::vector<uint8_t> { ThisVersion, 2, 2 }),
+                      helloRow)
               == DecodeError::BadEnum);
-        CHECK(errorOf(frameOf(std::to_underlying(PduKind::Hello), std::vector<uint8_t> { 1, 0, 3 }), helloRow)
+        CHECK(errorOf(frameOf(std::to_underlying(PduKind::Hello), std::vector<uint8_t> { ThisVersion, 0, 3 }),
+                      helloRow)
               == DecodeError::BadEnum);
         auto const& grownRow = PduTable.at(std::to_underlying(PduKind::Grown) - 1);
         CHECK(errorOf(frameOf(std::to_underlying(PduKind::Grown), std::vector<uint8_t> { 1 }), grownRow)
@@ -338,7 +352,7 @@ TEST_CASE("PduCodec.lyingBodyIsMalformed", "[vtextension]")
         auto const beyond32Bits = std::vector<uint8_t> { 0xff, 0xff, 0xff, 0xff, 0x1f, 0, 0 };
         CHECK(errorOf(frameOf(std::to_underlying(PduKind::Hello), beyond32Bits), helloRow)
               == DecodeError::MalformedVarint);
-        auto const largest = std::vector<uint8_t> { 0xff, 0xff, 0xff, 0xff, 0x0f, 0, 0 };
+        auto const largest = std::vector<uint8_t> { 0xff, 0xff, 0xff, 0xff, 0x0f, 0, 0, 0, 0 };
         CHECK(errorOf(frameOf(std::to_underlying(PduKind::Hello), largest), helloRow) == std::nullopt);
     }
 
@@ -518,9 +532,90 @@ TEST_CASE("PduCodec.directionAndChannelAreChecked", "[vtextension]")
     CHECK(PduTable.at(std::to_underlying(PduKind::Grown) - 1).direction == Direction::ToHelper);
 }
 
-TEST_CASE("PduCodec.protocolVersionIsThree", "[vtextension]")
+TEST_CASE("PduCodec.protocolVersionIsFour", "[vtextension]")
 {
-    STATIC_CHECK(ProtocolVersion == 3);
+    STATIC_CHECK(ProtocolVersion == 4);
+}
+
+TEST_CASE("PduCodec.helloAtItsLargestFitsItsCap", "[vtextension]")
+{
+    // Every field at its largest, the failure code an HRESULT's bit pattern: still under the row's cap.
+    auto const largest = Hello { .version = UINT32_MAX,
+                                 .memoryMode = MemoryMode::Shared,
+                                 .lockdown = LockdownState::Failed,
+                                 .failedStep = lockdownSteps().back().step,
+                                 .failureCode = UINT32_MAX };
+    auto const& row = rowOf(Pdu { largest });
+    CHECK(bodyBytesOf(encoded(Pdu { largest })) <= row.sizeCap(PduLimits {}));
+
+    // This version's Hello decodes whole.
+    auto ours = largest;
+    ours.version = ProtocolVersion;
+    auto const decoded =
+        decodeFrame(encoded(Pdu { ours }), row.direction, ChannelKind::Control, PduLimits {});
+    REQUIRE(decoded.has_value());
+    CHECK(decoded->pdu == Pdu { ours });
+}
+
+TEST_CASE("PduCodec.helloOfAnotherVersionDecodesItsVersion", "[vtextension]")
+{
+    // An older helper's Hello, laid out as version 3 laid it: version, memory mode, lockdown. Its body is
+    // read no further than its version, so the parent refuses it for that version rather than as malformed.
+    auto const versionThree = std::vector<uint8_t> {
+        4,
+        static_cast<uint8_t>(PduKind::Hello),
+        3,
+        static_cast<uint8_t>(MemoryMode::Shared),
+        static_cast<uint8_t>(LockdownState::LockedDown),
+    };
+    auto const decoded = decodeFrame(versionThree, Direction::ToParent, ChannelKind::Control, PduLimits {});
+    REQUIRE(decoded.has_value());
+    CHECK(decoded->pdu == Pdu { Hello { .version = 3 } });
+    CHECK(decoded->consumed == versionThree.size());
+
+    // A later one with more fields than this version knows likewise; one without a version is still
+    // malformed.
+    auto const later = std::vector<uint8_t> { 8, static_cast<uint8_t>(PduKind::Hello), 5, 1, 2, 3, 4, 5, 6 };
+    auto const laterDecoded = decodeFrame(later, Direction::ToParent, ChannelKind::Control, PduLimits {});
+    REQUIRE(laterDecoded.has_value());
+    CHECK(laterDecoded->pdu == Pdu { Hello { .version = 5 } });
+    auto const empty = std::vector<uint8_t> { 1, static_cast<uint8_t>(PduKind::Hello) };
+    CHECK(decodeFrame(empty, Direction::ToParent, ChannelKind::Control, PduLimits {}).error()
+          == DecodeError::Truncated);
+}
+
+TEST_CASE("LockdownSteps.oneRowPerStep", "[vtextension]")
+{
+    auto const& helloRow = PduTable.at(std::to_underlying(PduKind::Hello) - 1);
+    auto const steps = lockdownSteps();
+    for (auto const index: std::views::iota(std::size_t { 0 }, steps.size()))
+    {
+        auto const& row = steps[index];
+        INFO("step " << index << ": " << row.text);
+        CHECK(std::to_underlying(row.step) == index);
+        CHECK(lockdownStepText(row.step) == row.text);
+        CHECK_FALSE(row.text.empty());
+        // Users read these: they name the role, never the engine.
+        auto lowered = std::string { row.text };
+        std::ranges::transform(lowered, lowered.begin(), [](char character) {
+            return static_cast<char>(std::tolower(static_cast<unsigned char>(character)));
+        });
+        for (auto const engine: { "wasm", "wamr", "wasmtime", "webassembly" })
+            CHECK_FALSE(lowered.contains(engine));
+        // Every step the table names is one the wire carries.
+        CHECK(errorOf(frameOf(std::to_underlying(PduKind::Hello),
+                              std::vector<uint8_t> { 4, 0, 0, static_cast<uint8_t>(index), 0 }),
+                      helloRow)
+              == std::nullopt);
+    }
+    // And the wire carries no step past the table's last.
+    auto const pastTheLast = static_cast<uint8_t>(lockdownSteps().size());
+    CHECK(
+        errorOf(frameOf(std::to_underlying(PduKind::Hello), std::vector<uint8_t> { 4, 0, 0, pastTheLast, 0 }),
+                helloRow)
+        == DecodeError::BadEnum);
+    // A value naming no step reads as no step at all.
+    CHECK(lockdownStepText(static_cast<LockdownStep>(pastTheLast)) == lockdownStepText(LockdownStep::None));
 }
 
 TEST_CASE("PduCodec.grantAtItsLargestFitsItsCap", "[vtextension]")

@@ -24,7 +24,7 @@ namespace vtextension::wasm::remote::proto
 {
 
 /// The protocol version both ends must speak; the helper states it in its Hello.
-inline constexpr uint32_t ProtocolVersion = 3;
+inline constexpr uint32_t ProtocolVersion = 4;
 
 /// The size of a guest's memory page: what guest memory grows by, and what its object is rounded up to.
 inline constexpr uint64_t WasmPageBytes = uint64_t { 64 } * 1024;
@@ -92,6 +92,28 @@ enum class LockdownState : uint8_t
     Failed,      ///< It tried and failed; the parent refuses it.
     Unsandboxed, ///< It runs without a sandbox on this platform.
     LockedDown,  ///< It runs inside its sandbox.
+};
+
+/// A step of the helper's confinement: its hardening, its sandbox and its resource caps, on every system.
+/// Each system takes some of them; a Hello stating `Failed` names the first that failed. Phrased for users by
+/// lockdownSteps() (LockdownSteps.hpp), on both ends.
+enum class LockdownStep : uint8_t
+{
+    None,             ///< No step: what a Hello names when nothing failed.
+    CoreDumps,        ///< No core dump (POSIX: RLIMIT_CORE 0, soft and hard).
+    Dumpable,         ///< Not dumpable (Linux: PR_SET_DUMPABLE 0).
+    Tracing,          ///< Not traceable (FreeBSD: PROC_TRACE_CTL_DISABLE).
+    FaultReports,     ///< No fault report with its dialog (Windows: WerSetFlags).
+    NoNewPrivileges,  ///< No privilege gained through exec (Linux: no_new_privs; FreeBSD: PROC_NO_NEW_PRIVS).
+    FileSystem,       ///< No file system access (Linux: Landlock).
+    SystemCalls,      ///< Only the system calls it needs (Linux: seccomp).
+    ThreadSync,       ///< The system call filter on every thread (Linux: seccomp TSYNC).
+    ResourceCaps,     ///< Its resources capped (POSIX: setrlimit).
+    Capabilities,     ///< Capability mode (FreeBSD: cap_enter).
+    DescriptorRights, ///< Each descriptor limited to what it is used for (FreeBSD: cap_rights_limit).
+    Profile,          ///< A sandbox profile (macOS: Seatbelt).
+    Container,        ///< A container of its own (Windows: AppContainer).
+    Mitigations,      ///< The process mitigations it runs under (Windows).
 };
 
 /// Which way a PDU travels.
@@ -180,6 +202,10 @@ struct Hello
     uint32_t version = 0;                           ///< The protocol version it speaks.
     MemoryMode memoryMode = MemoryMode::Copy;       ///< How it shares instance memory.
     LockdownState lockdown = LockdownState::Failed; ///< How far it confined itself.
+    /// The first step of its confinement that failed, when `lockdown` is `Failed`; `None` otherwise.
+    LockdownStep failedStep = LockdownStep::None;
+    /// What the system said of that step: an errno, or an HRESULT's bit pattern; 0 when none failed.
+    uint32_t failureCode = 0;
 
     bool operator==(Hello const&) const = default;
 };

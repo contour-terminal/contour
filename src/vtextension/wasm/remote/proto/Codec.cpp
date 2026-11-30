@@ -109,6 +109,28 @@ namespace
         }
         return false;
     }
+    constexpr bool isEnumerator(LockdownStep value) noexcept
+    {
+        switch (value)
+        {
+            case LockdownStep::None:
+            case LockdownStep::CoreDumps:
+            case LockdownStep::Dumpable:
+            case LockdownStep::Tracing:
+            case LockdownStep::FaultReports:
+            case LockdownStep::NoNewPrivileges:
+            case LockdownStep::FileSystem:
+            case LockdownStep::SystemCalls:
+            case LockdownStep::ThreadSync:
+            case LockdownStep::ResourceCaps:
+            case LockdownStep::Capabilities:
+            case LockdownStep::DescriptorRights:
+            case LockdownStep::Profile:
+            case LockdownStep::Container:
+            case LockdownStep::Mitigations: return true;
+        }
+        return false;
+    }
     constexpr bool isEnumerator(ReleaseTarget value) noexcept
     {
         switch (value)
@@ -185,7 +207,7 @@ namespace
     }
     constexpr auto members(Of<Hello> auto& value) noexcept
     {
-        return fields(value.version, value.memoryMode, value.lockdown);
+        return fields(value.version, value.memoryMode, value.lockdown, value.failedStep, value.failureCode);
     }
     constexpr auto members(Of<CreateRuntime> auto& value) noexcept
     {
@@ -475,6 +497,16 @@ std::expected<Pdu, DecodeError> decodeBody(std::span<uint8_t const> body)
 {
     auto reader = Reader { body };
     auto value = Body {};
+    if constexpr (std::same_as<Body, Hello>)
+    {
+        // A Hello's version comes first, and is all that is read of another version's Hello: what follows is
+        // that version's to lay out, and a peer speaking it is refused for its version, not as malformed.
+        auto const version = Reader { body }.varint32();
+        if (!version)
+            return std::unexpected(version.error());
+        if (*version != ProtocolVersion)
+            return Pdu { Hello { .version = *version } };
+    }
     return read(reader, value).and_then([&]() -> std::expected<Pdu, DecodeError> {
         if (!reader.atEnd())
             return std::unexpected(DecodeError::TrailingBytes);
