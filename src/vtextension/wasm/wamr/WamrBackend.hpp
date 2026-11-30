@@ -8,7 +8,9 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <system_error>
 #include <utility>
+#include <vector>
 
 #include <vtextension/ExtensionError.hpp>
 #include <vtextension/wasm/WasmRuntime.hpp>
@@ -16,12 +18,31 @@
 namespace vtextension::wasm::wamr
 {
 
+/// Why the null device could not be opened: what the system said to each way of opening it that was tried.
+struct NullDeviceRefusal
+{
+    std::vector<std::error_code> causes; ///< In the order they were tried; never empty.
+
+    bool operator==(NullDeviceRefusal const&) const = default;
+};
+
 /// Opens a null device.
-/// @return Its raw handle (a file descriptor, or a HANDLE on Windows); nothing if it cannot be opened.
-using NullDeviceOpener = std::function<std::optional<int64_t>()>;
+/// @return Its raw handle (a file descriptor, or a HANDLE on Windows); what the system said if it cannot be
+///         opened.
+using NullDeviceOpener = std::function<std::expected<int64_t, NullDeviceRefusal>()>;
 
 /// @return The opener of the system's null device: `/dev/null`, or `NUL` on Windows.
 [[nodiscard]] NullDeviceOpener systemNullDeviceOpener();
+
+/// @return An opener that tries each of @p openers in turn: the device the first that succeeds opened; every
+///         one's refusal, in order, when each is refused (ENODEV alone when there is none to try).
+[[nodiscard]] NullDeviceOpener firstNullDeviceOf(std::vector<NullDeviceOpener> openers);
+
+/// @return The opener of the null device of an extension host process: the system's; and on Windows, where an
+///         AppContainer may not open `NUL` (access denied), else a copy of the null device its parent gave it
+///         as its standard input (process::LaunchSpec), checked to be the null device and copied for reading
+///         and writing.
+[[nodiscard]] NullDeviceOpener hostNullDeviceOpener();
 
 /// An open null device, closed as it is destroyed.
 class OpenNullDevice
@@ -56,8 +77,8 @@ class NullDevice
     /// One device, opened now, which every runtime shares: what a host that may open no file once it locked
     /// itself down needs.
     /// @param open Opens it, once.
-    /// @return The device; `RuntimeUnavailable` if it could not be opened.
-    [[nodiscard]] static std::expected<NullDevice, ExtensionError> openShared(
+    /// @return The device; the system's error if it could not be opened.
+    [[nodiscard]] static std::expected<NullDevice, NullDeviceRefusal> openShared(
         NullDeviceOpener const& open = systemNullDeviceOpener());
 
     /// @return The device a runtime created now binds to: the shared one, or one opened for it;

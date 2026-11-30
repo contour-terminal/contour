@@ -756,9 +756,16 @@ TEST_CASE("Instance.hostile.hugeOutput", "[vtextension][guest]")
 
 TEST_CASE("Instance.hostile.frameFlood", "[vtextension][guest]")
 {
-    // Every request reaches the host, which is where they are rate-capped.
-    auto guest = hostile("frame-flood");
-    CHECK(guest->instance().render(surface(80, 1)).value() == "flooded");
+    // Every request reaches the host, which is where they are rate-capped. A thousand of them cross the
+    // process boundary one by one, which takes longer than the default deadline on a loaded runner, and the
+    // deadline is not what is tested.
+    auto limits = ExtensionLimits {};
+    limits.callDeadline = std::chrono::seconds { 5 };
+    auto guest = hostile("frame-flood", limits);
+    auto const rendered = guest->instance().render(surface(80, 1));
+    INFO("render failed with: " << (rendered ? std::string { "nothing" }
+                                             : std::string { errorText(rendered.error()) }));
+    CHECK(rendered == std::expected<std::string, ExtensionError> { "flooded" });
     CHECK(guest->services.frameRequests.size() == 1000);
 }
 

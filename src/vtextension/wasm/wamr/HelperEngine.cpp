@@ -21,7 +21,7 @@ std::unique_ptr<IHostedEngine> makeHelperEngine()
         return std::move(*engine);
     // Why, before the host ends for the engine it lacks.
     tellOnStandardError(std::format("the extension host cannot run extensions: {}",
-                                    wamr::wamrEngineErrorText(engine.error())));
+                                    wamr::wamrEngineFailureText(engine.error())));
     return nullptr;
 }
 

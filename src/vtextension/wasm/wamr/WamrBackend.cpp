@@ -7,12 +7,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <functional>
+#include <iterator>
 #include <memory>
-#include <optional>
 #include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -26,7 +28,11 @@
 
 #ifdef _WIN32
     #include <Windows.h>
+    #include <winioctl.h>
+    #include <winternl.h>
 #else
+    #include <cerrno>
+
     #include <fcntl.h>
     #include <unistd.h>
 #endif
@@ -36,7 +42,7 @@ namespace vtextension::wasm::wamr
 
 namespace detail
 {
-    std::optional<int64_t> openNullDevice() noexcept
+    std::expected<int64_t, std::error_code> openNullDevice() noexcept
     {
 #ifdef _WIN32
         auto* const handle = CreateFileW(L"NUL",
@@ -47,15 +53,114 @@ namespace detail
                                          0,
                                          nullptr);
         if (handle == INVALID_HANDLE_VALUE)
-            return std::nullopt;
+            return std::unexpected(
+                std::error_code { static_cast<int>(GetLastError()), std::system_category() });
         return static_cast<int64_t>(reinterpret_cast<intptr_t>(handle));
 #else
         auto const fd = ::open("/dev/null", O_RDWR | O_CLOEXEC);
         if (fd < 0)
-            return std::nullopt;
+            return std::unexpected(std::error_code { errno, std::system_category() });
         return fd;
 #endif
     }
+
+#ifdef _WIN32
+    namespace
+    {
+        /// FileFsDeviceInformation's record: the device a volume is on.
+        struct FileFsDeviceInformation
+        {
+            ULONG deviceType;      ///< A FILE_DEVICE_* value.
+            ULONG characteristics; ///< FILE_REMOVABLE_MEDIA and the like.
+        };
+
+        /// FS_INFORMATION_CLASS's FileFsDeviceInformation.
+        constexpr auto FileFsDeviceInformationClass = 4;
+
+        /// ntdll's NtQueryVolumeInformationFile(), which no import library of the SDK's names.
+        using QueryVolumeInformationFile = NTSTATUS(NTAPI*)(HANDLE, PIO_STATUS_BLOCK, PVOID, ULONG, int);
+
+        /// The ntdll functions the device type is asked through, looked up once; a missing one is null.
+        struct DeviceFunctions
+        {
+            QueryVolumeInformationFile queryVolumeInformation = nullptr; ///< NtQueryVolumeInformationFile.
+            decltype(&::RtlNtStatusToDosError) toWin32Error = nullptr;   ///< RtlNtStatusToDosError.
+        };
+
+        [[nodiscard]] DeviceFunctions const& deviceFunctions() noexcept
+        {
+            static auto const functions = [] {
+                // Every Windows process has ntdll loaded; it is never unloaded.
+                auto* const ntdll = GetModuleHandleW(L"ntdll.dll");
+                if (ntdll == nullptr)
+                    return DeviceFunctions {};
+                return DeviceFunctions {
+                    .queryVolumeInformation = reinterpret_cast<QueryVolumeInformationFile>(
+                        GetProcAddress(ntdll, "NtQueryVolumeInformationFile")),
+                    .toWin32Error = reinterpret_cast<decltype(&::RtlNtStatusToDosError)>(
+                        GetProcAddress(ntdll, "RtlNtStatusToDosError")),
+                };
+            }();
+            return functions;
+        }
+
+        [[nodiscard]] std::error_code win32Error(DWORD code) noexcept
+        {
+            return std::error_code { static_cast<int>(code), std::system_category() };
+        }
+
+        [[nodiscard]] std::expected<uint32_t, std::error_code> deviceTypeOf(void* handle) noexcept
+        {
+            auto const& functions = deviceFunctions();
+            if (functions.queryVolumeInformation == nullptr || functions.toWin32Error == nullptr)
+                return std::unexpected(win32Error(ERROR_PROC_NOT_FOUND));
+            auto status = IO_STATUS_BLOCK {};
+            auto information = FileFsDeviceInformation {};
+            if (auto const result = functions.queryVolumeInformation(
+                    handle, &status, &information, sizeof(information), FileFsDeviceInformationClass);
+                result < 0)
+                return std::unexpected(win32Error(functions.toWin32Error(result)));
+            return information.deviceType;
+        }
+    } // namespace
+
+    DeviceTypeQuery systemDeviceTypeQuery()
+    {
+        return &deviceTypeOf;
+    }
+
+    std::expected<int64_t, std::error_code> copyNullDeviceOf(void* handle,
+                                                             DeviceTypeQuery const& deviceTypeOf)
+    {
+        if (handle == nullptr || handle == INVALID_HANDLE_VALUE)
+            return std::unexpected(win32Error(ERROR_INVALID_HANDLE));
+        // A character device with no console mode may as well be a serial or a parallel port: the device
+        // type is what tells NUL apart.
+        return deviceTypeOf(handle).and_then(
+            [handle](uint32_t type) -> std::expected<int64_t, std::error_code> {
+                if (type != FILE_DEVICE_NULL)
+                    return std::unexpected(win32Error(ERROR_BAD_DEVICE));
+                // Asked for explicitly rather than the source's own: a copy lacking either access fails here,
+                // at startup, saying so, and not at a guest's first write. The launcher opens it with exactly
+                // these generic rights, which the system maps to the file's specific ones as it copies.
+                auto copy = HANDLE { nullptr };
+                if (!DuplicateHandle(GetCurrentProcess(),
+                                     handle,
+                                     GetCurrentProcess(),
+                                     &copy,
+                                     GENERIC_READ | GENERIC_WRITE,
+                                     FALSE,
+                                     0))
+                    return std::unexpected(win32Error(GetLastError()));
+                return static_cast<int64_t>(reinterpret_cast<intptr_t>(copy));
+            });
+    }
+
+    std::expected<int64_t, std::error_code> copyInheritedNullDevice()
+    {
+        return copyNullDeviceOf(GetStdHandle(STD_INPUT_HANDLE), systemDeviceTypeQuery());
+    }
+#endif
 
     void closeNullDevice(int64_t handle) noexcept
     {
@@ -67,9 +172,47 @@ namespace detail
     }
 } // namespace detail
 
+namespace
+{
+    /// @return An opener that opens with @p open, and says what the system said as a refusal of one cause.
+    [[nodiscard]] NullDeviceOpener openerOf(std::expected<int64_t, std::error_code> (*open)())
+    {
+        return [open]() -> std::expected<int64_t, NullDeviceRefusal> {
+            return open().transform_error(
+                [](std::error_code cause) { return NullDeviceRefusal { .causes = { cause } }; });
+        };
+    }
+} // namespace
+
 NullDeviceOpener systemNullDeviceOpener()
 {
-    return &detail::openNullDevice;
+    return openerOf(&detail::openNullDevice);
+}
+
+NullDeviceOpener firstNullDeviceOf(std::vector<NullDeviceOpener> openers)
+{
+    return [openers = std::move(openers)]() -> std::expected<int64_t, NullDeviceRefusal> {
+        auto refusal = NullDeviceRefusal {};
+        for (auto const& open: openers)
+        {
+            auto opened = open();
+            if (opened)
+                return opened;
+            std::ranges::copy(opened.error().causes, std::back_inserter(refusal.causes));
+        }
+        if (refusal.causes.empty())
+            refusal.causes.push_back(std::make_error_code(std::errc::no_such_device));
+        return std::unexpected(std::move(refusal));
+    };
+}
+
+NullDeviceOpener hostNullDeviceOpener()
+{
+#ifdef _WIN32
+    return firstNullDeviceOf({ systemNullDeviceOpener(), openerOf(&detail::copyInheritedNullDevice) });
+#else
+    return systemNullDeviceOpener();
+#endif
 }
 
 OpenNullDevice::~OpenNullDevice()
@@ -82,12 +225,10 @@ NullDevice NullDevice::openPerRuntime(NullDeviceOpener open)
     return NullDevice { std::move(open), nullptr };
 }
 
-std::expected<NullDevice, ExtensionError> NullDevice::openShared(NullDeviceOpener const& open)
+std::expected<NullDevice, NullDeviceRefusal> NullDevice::openShared(NullDeviceOpener const& open)
 {
-    auto const handle = open();
-    if (!handle)
-        return std::unexpected(ExtensionError::RuntimeUnavailable);
-    return NullDevice { {}, std::make_shared<OpenNullDevice const>(*handle) };
+    return open().transform(
+        [](int64_t handle) { return NullDevice { {}, std::make_shared<OpenNullDevice const>(handle) }; });
 }
 
 std::expected<std::shared_ptr<OpenNullDevice const>, ExtensionError> NullDevice::forRuntime() const

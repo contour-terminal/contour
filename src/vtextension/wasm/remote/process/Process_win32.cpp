@@ -4,14 +4,27 @@
 // the child inherits exactly the duplicates made for it (closed again once it started) and no other
 // inheritable handle of this process; and PROC_THREAD_ATTRIBUTE_JOB_LIST, which puts it in its job before its
 // first instruction -- no suspended start, no window outside the job. The job kills the child when its last
-// handle closes (the process handle's), allows it no second process, caps its memory and lets an unhandled
-// exception end it rather than open a dialog.
+// handle closes (the process handle's), allows it no second process (unless ChildProcesses::Allowed), caps
+// its memory and lets an unhandled exception end it rather than open a dialog. A job's process count holds
+// for the jobs nested in it too: a child allowed no second process cannot start one even into a job of its
+// own, which CreateProcessW() refuses with ERROR_NOT_ENOUGH_QUOTA.
+//
+// Isolated (ProcessIsolation::AppContainer), two attributes more: PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES
+// starts it in the extension host's AppContainer, with no capabilities, and
+// PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY forbids it any child process through its token, not only through
+// the job's process count. The profile and the helper directory's grant are ensured on the first such launch
+// (AppContainer_win32.hpp). Its working directory is then its executable's own, which the grant lets it open,
+// rather than the volume's root, which an AppContainer may not.
 //
 // The child gets the null device as stdin and stdout, the stderr it is given or else the null device -- never
-// this process's console unasked -- the environment it is given and nothing else, the root of its
-// executable's volume as its working directory, and a console of its own that shows no window
-// (CREATE_NO_WINDOW), so that it is attached to no console of the parent's and receives none of its
-// Ctrl+C events.
+// this process's console unasked -- the environment it is given and nothing else (contained, with
+// LOCALAPPDATA, TEMP and TMP set to the container's own folders, whatever it was given or this process has:
+// the system refuses a contained launch without them; LaunchSpelling_win32.hpp), the root of its
+// executable's volume as its working directory (contained, its executable's own, as above), and no console at
+// all (DETACHED_PROCESS): it is attached to no console of the parent's and receives none of its Ctrl+C
+// events, and the system starts no console host for it -- a console of its own (CREATE_NO_WINDOW) would cost
+// one console host process per extension host, which the extension host, reading and writing only the handles
+// it is given, has no use for.
 //
 // The inheritance window. The handle list binds only this CreateProcessW(): while the duplicates are
 // inheritable, any other CreateProcess() of this process that inherits handles without a list of its own
@@ -21,14 +34,16 @@
 // only right before CreateProcessW() are they made inheritable; right after it they are closed, whatever it
 // returned. The window is that one call. Helper launches never race one another in it: every one runs on the
 // supervisor's thread. macOS has the like window, on its channel ends (Process_macos.cpp).
+#include <vtextension/wasm/remote/process/Process_win32.hpp>
+
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <cwctype>
 #include <expected>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -40,6 +55,10 @@
 #include <vector>
 
 #include <vtextension/wasm/BuildInstrumentation.hpp>
+#include <vtextension/wasm/remote/HostRefusals.hpp>
+#include <vtextension/wasm/remote/process/AppContainer_win32.hpp>
+#include <vtextension/wasm/remote/process/LaunchRefusal_win32.hpp>
+#include <vtextension/wasm/remote/process/LaunchSpelling_win32.hpp>
 #include <vtextension/wasm/remote/process/ProcessLauncher.hpp>
 
 #define WIN32_LEAN_AND_MEAN
@@ -63,6 +82,31 @@ namespace
     };
     using OwnedHandle = std::unique_ptr<void, HandleCloser>;
 
+    /// @return This process's value of the variable @p name, in UTF-8; nothing if it has none, none UTF-16
+    ///         spells, or an empty one (GetEnvironmentVariableW() reads 0 for it, as for none). Read through
+    ///         the Win32 block, which a process's own changes to its environment reach.
+    [[nodiscard]] std::optional<std::string> processVariable(std::string_view name)
+    {
+        auto const wideName = wideOf(name);
+        if (!wideName)
+            return std::nullopt;
+        // Asked once for the size, with its terminator; again, should it have grown in between.
+        auto value = std::wstring {};
+        auto length = ::GetEnvironmentVariableW(wideName->c_str(), nullptr, 0);
+        while (length > value.size())
+        {
+            value.resize(length);
+            length =
+                ::GetEnvironmentVariableW(wideName->c_str(), value.data(), static_cast<DWORD>(value.size()));
+        }
+        if (length == 0)
+            return std::nullopt;
+        value.resize(length);
+        // UTF-8, as every string of the launcher's is; path::string() would spell it in the ANSI code page.
+        auto const utf8 = std::filesystem::path { value }.u8string();
+        return std::string { utf8.begin(), utf8.end() };
+    }
+
     /// @return Why a call that set @p error failed to start a process.
     [[nodiscard]] LaunchError launchErrorOf(DWORD error) noexcept
     {
@@ -83,82 +127,10 @@ namespace
         }
     }
 
-    /// @return @p text, UTF-8, as UTF-16; nothing if it is not UTF-8.
-    [[nodiscard]] std::optional<std::wstring> wideOf(std::string_view text)
+    /// @return Why a call at @p step that set @p error failed to start a process, and where.
+    [[nodiscard]] LaunchRefusal refusalOf(LaunchStep step, DWORD error) noexcept
     {
-        if (text.empty())
-            return std::wstring {};
-        auto const size = ::MultiByteToWideChar(
-            CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), nullptr, 0);
-        if (size == 0)
-            return std::nullopt;
-        auto wide = std::wstring(static_cast<std::size_t>(size), L'\0');
-        ::MultiByteToWideChar(
-            CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), wide.data(), size);
-        return wide;
-    }
-
-    /// Appends @p argument to @p commandLine, quoted as the C runtime's argv parser reads it back.
-    void appendArgument(std::wstring& commandLine, std::wstring_view argument)
-    {
-        if (!commandLine.empty())
-            commandLine += L' ';
-        if (!argument.empty() && argument.find_first_of(L" \t\n\v\"") == std::wstring_view::npos)
-        {
-            commandLine += argument;
-            return;
-        }
-        commandLine += L'"';
-        auto backslashes = std::size_t { 0 };
-        for (auto const c: argument)
-        {
-            if (c == L'\\')
-            {
-                ++backslashes;
-                continue;
-            }
-            // Backslashes double only before a quote; the quote itself is escaped.
-            commandLine.append(c == L'"' ? backslashes * 2 + 1 : backslashes, L'\\');
-            backslashes = 0;
-            commandLine += c;
-        }
-        commandLine.append(backslashes * 2, L'\\');
-        commandLine += L'"';
-    }
-
-    /// @return The environment block of @p environment: `NAME=value` entries sorted by name, as Windows wants
-    ///         them, each null-terminated, the block null-terminated; nothing if an entry is not UTF-8.
-    [[nodiscard]] std::optional<std::wstring> environmentBlock(
-        std::span<std::pair<std::string, std::string> const> environment)
-    {
-        auto entries = std::vector<std::pair<std::wstring, std::wstring>> {};
-        for (auto const& [name, value]: environment)
-        {
-            auto wideName = wideOf(name);
-            auto wideValue = wideOf(value);
-            if (!wideName || !wideValue)
-                return std::nullopt;
-            entries.emplace_back(*std::move(wideName), *std::move(wideValue));
-        }
-        auto const upper = [](std::wstring const& name) {
-            auto folded = name;
-            std::ranges::transform(folded, folded.begin(), [](wchar_t c) { return std::towupper(c); });
-            return folded;
-        };
-        std::ranges::sort(entries, {}, [&](auto const& entry) { return upper(entry.first); });
-        auto block = std::wstring {};
-        for (auto const& [name, value]: entries)
-        {
-            block += name;
-            block += L'=';
-            block += value;
-            block += L'\0';
-        }
-        // An empty block still needs two terminators.
-        if (entries.empty())
-            block += L'\0';
-        block += L'\0';
-        return block;
+        return LaunchRefusal { .error = launchErrorOf(error), .step = step, .code = error };
     }
 
     /// Owns an initialized PROC_THREAD_ATTRIBUTE_LIST.
@@ -190,14 +162,21 @@ namespace
                 ::DeleteProcThreadAttributeList(_list);
         }
 
-        /// Sets @p attribute to the handles @p values, which must outlive the list's use.
+        /// Sets @p attribute, the launch's @p step, to @p values, which must outlive the list's use.
         /// @return Nothing; or why the list refused it.
-        [[nodiscard]] std::expected<void, LaunchError> set(DWORD_PTR attribute,
-                                                           std::span<HANDLE> values) noexcept
+        template <typename T, std::size_t Extent>
+        [[nodiscard]] std::expected<void, LaunchRefusal> set(LaunchStep step,
+                                                             DWORD_PTR attribute,
+                                                             std::span<T, Extent> values) noexcept
         {
-            if (!::UpdateProcThreadAttribute(
-                    _list, 0, attribute, values.data(), values.size_bytes(), nullptr, nullptr))
-                return std::unexpected(launchErrorOf(::GetLastError()));
+            if (!::UpdateProcThreadAttribute(_list,
+                                             0,
+                                             attribute,
+                                             static_cast<void*>(values.data()),
+                                             values.size_bytes(),
+                                             nullptr,
+                                             nullptr))
+                return std::unexpected(refusalOf(step, ::GetLastError()));
             return {};
         }
 
@@ -225,34 +204,43 @@ namespace
 
     /// Makes each of @p handles inheritable.
     /// @return Nothing; or why one could not be.
-    [[nodiscard]] std::expected<void, LaunchError> allowInheritance(std::span<HANDLE const> handles) noexcept
+    [[nodiscard]] std::expected<void, LaunchRefusal> allowInheritance(
+        std::span<HANDLE const> handles) noexcept
     {
         for (auto* const handle: handles)
             if (!::SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT))
-                return std::unexpected(launchErrorOf(::GetLastError()));
+                return std::unexpected(refusalOf(LaunchStep::Inheritance, ::GetLastError()));
         return {};
     }
 
-    /// @return A job that kills its process when closed, allows it no second one, caps its memory at
-    ///         @p dataBytes (0: no cap) and ends it on an unhandled exception; nothing if it could not be
-    ///         made.
-    [[nodiscard]] OwnedHandle makeJob(uint64_t dataBytes) noexcept
+    /// @return A job that kills its process when closed, allows it no second one unless @p children says so,
+    ///         caps its memory at @p dataBytes (0: no cap) and ends it on an unhandled exception; or why it
+    ///         could not be made.
+    [[nodiscard]] std::expected<OwnedHandle, LaunchRefusal> makeJob(uint64_t dataBytes,
+                                                                    ChildProcesses children) noexcept
     {
         auto job = OwnedHandle { ::CreateJobObjectW(nullptr, nullptr) };
         if (!job)
-            return job;
+            return std::unexpected(refusalOf(LaunchStep::Job, ::GetLastError()));
         auto limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION {};
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-                                                  | JOB_OBJECT_LIMIT_ACTIVE_PROCESS
-                                                  | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
-        limits.BasicLimitInformation.ActiveProcessLimit = 1;
+        limits.BasicLimitInformation.LimitFlags =
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
+        switch (children)
+        {
+            case ChildProcesses::Forbidden:
+                limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+                limits.BasicLimitInformation.ActiveProcessLimit = 1;
+                break;
+            case ChildProcesses::Allowed: break;
+        }
         if (dataBytes != 0)
         {
             limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_PROCESS_MEMORY;
             limits.ProcessMemoryLimit = static_cast<SIZE_T>(dataBytes);
         }
+        // The code is read before the job closes: its CloseHandle() may set another.
         if (!::SetInformationJobObject(job.get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits)))
-            return OwnedHandle {};
+            return std::unexpected(refusalOf(LaunchStep::Job, ::GetLastError()));
         return job;
     }
 
@@ -282,10 +270,11 @@ namespace
                 case WAIT_TIMEOUT: return std::nullopt;
                 default: return std::unexpected(launchErrorOf(::GetLastError()));
             }
+            // Ended, but its code could not be read: lost, rather than a code it may really have ended with.
             auto code = DWORD { 0 };
-            if (!::GetExitCodeProcess(_process.get(), &code))
-                code = static_cast<DWORD>(-1);
-            _status = ExitStatus { .kind = ExitKind::Exited, .value = static_cast<int>(code) };
+            _status = ::GetExitCodeProcess(_process.get(), &code)
+                          ? ExitStatus { .kind = ExitKind::Exited, .value = static_cast<int>(code) }
+                          : LostExitStatus;
             return _status;
         }
 
@@ -383,16 +372,65 @@ namespace
         std::vector<std::pair<uint64_t, HANDLE>> _watched; ///< Each key's process, owned by its handle.
     };
 
+    /// What an isolated launch adds: to the attribute list the container and the child process policy, to
+    /// the environment the container's folders.
+    struct ContainedAttributes
+    {
+        SECURITY_CAPABILITIES capabilities; ///< The container's SID, and no capability.
+        DWORD childProcessPolicy;           ///< PROCESS_CREATION_CHILD_PROCESS_RESTRICTED.
+        ContainerFolders folders; ///< The container's own folder, and the profile's (ContainerVariables).
+    };
+
     class Win32ProcessLauncher final: public IProcessLauncher
     {
       public:
+        /// @param api What isolated launches' containers are ensured through.
+        /// @param diagnostics Where a refusal its launch error cannot tell apart is said, once per step and
+        ///        code, and a grant this user may not make: Contour's error log.
+        Win32ProcessLauncher(AppContainerApi api, std::function<void(std::string_view line)> diagnostics):
+            _containers { std::move(api), diagnostics }, _diagnostics { std::move(diagnostics) }
+        {
+        }
+
         [[nodiscard]] std::expected<std::unique_ptr<IProcessHandle>, LaunchError> launch(
             LaunchSpec const& spec) override
         {
+            return start(spec).transform_error([this](LaunchRefusal const& refusal) {
+                if (std::ranges::contains(DetailedLaunchErrors, refusal.error)
+                    && !std::ranges::contains(_saidRefusals, std::pair { refusal.step, refusal.code }))
+                {
+                    _saidRefusals.emplace_back(refusal.step, refusal.code);
+                    _diagnostics(launchRefusalLine(refusal));
+                }
+                return refusal.error;
+            });
+        }
+
+        [[nodiscard]] std::expected<std::unique_ptr<IExitWaitSet>, LaunchError> makeWaitSet(
+            core::IClock& clock) override
+        {
+            auto wake = OwnedHandle { ::CreateEventW(nullptr, FALSE, FALSE, nullptr) };
+            if (!wake)
+                return std::unexpected(launchErrorOf(::GetLastError()));
+            return std::make_unique<Win32ExitWaitSet>(clock, std::move(wake));
+        }
+
+      private:
+        /// Starts @p spec's process.
+        /// @return Its handle; or why and where the system refused.
+        [[nodiscard]] std::expected<std::unique_ptr<IProcessHandle>, LaunchRefusal> start(
+            LaunchSpec const& spec)
+        {
             auto const executable = std::filesystem::absolute(spec.executable);
             auto const attributes = ::GetFileAttributesW(executable.c_str());
-            if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
-                return std::unexpected(LaunchError::NotFound);
+            if (attributes == INVALID_FILE_ATTRIBUTES)
+                return std::unexpected(LaunchRefusal { .error = LaunchError::NotFound,
+                                                       .step = LaunchStep::Executable,
+                                                       .code = ::GetLastError() });
+            if ((attributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
+                return std::unexpected(LaunchRefusal { .error = LaunchError::NotFound,
+                                                       .step = LaunchStep::Executable,
+                                                       .code = ERROR_DIRECTORY });
 
             // The child's copies, uninheritable until right before CreateProcessW() (the file head's window).
             auto owned = std::vector<OwnedHandle> {};
@@ -401,7 +439,7 @@ namespace
             {
                 auto copy = copyOf(handle);
                 if (!copy)
-                    return std::unexpected(launchErrorOf(::GetLastError()));
+                    return std::unexpected(refusalOf(LaunchStep::CopyHandle, ::GetLastError()));
                 childHandles.push_back(copy.get());
                 owned.push_back(std::move(copy));
             }
@@ -415,7 +453,7 @@ namespace
             if (nullDevice.get() == INVALID_HANDLE_VALUE)
             {
                 std::ignore = nullDevice.release();
-                return std::unexpected(launchErrorOf(::GetLastError()));
+                return std::unexpected(refusalOf(LaunchStep::NullDevice, ::GetLastError()));
             }
             // The stderr the spec names, if it is a handle; the null device if not.
             auto errorOutput = OwnedHandle {};
@@ -429,16 +467,50 @@ namespace
             if (errorOutput)
                 handleList.push_back(errorOutput.get());
 
-            auto job = makeJob(spec.caps.dataBytes);
+            auto contained = std::optional<ContainedAttributes> {};
+            if (spec.isolation == ProcessIsolation::AppContainer)
+            {
+                auto const container = _containers.prepare(executable.parent_path());
+                if (!container)
+                    return std::unexpected(container.error());
+                contained = ContainedAttributes {
+                    .capabilities = SECURITY_CAPABILITIES { .AppContainerSid = container->sid,
+                                                            .Capabilities = nullptr,
+                                                            .CapabilityCount = 0,
+                                                            .Reserved = 0 },
+                    .childProcessPolicy = PROCESS_CREATION_CHILD_PROCESS_RESTRICTED,
+                    .folders = container->folders,
+                };
+            }
+
+            auto job = makeJob(spec.caps.dataBytes, spec.children);
             if (!job)
-                return std::unexpected(launchErrorOf(::GetLastError()));
-            auto jobList = std::array<HANDLE, 1> { job.get() };
-            auto list = AttributeList::create(2);
+                return std::unexpected(job.error());
+            auto jobList = std::array<HANDLE, 1> { job->get() };
+            auto list = AttributeList::create(contained ? 4 : 2);
             if (!list)
-                return std::unexpected(launchErrorOf(::GetLastError()));
-            if (auto const set = list->set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handleList).and_then([&] {
-                    return list->set(PROC_THREAD_ATTRIBUTE_JOB_LIST, jobList);
-                });
+                return std::unexpected(refusalOf(LaunchStep::AttributeList, ::GetLastError()));
+            if (auto const set =
+                    list->set(LaunchStep::HandleList,
+                              PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                              std::span { handleList })
+                        .and_then([&] {
+                            return list->set(
+                                LaunchStep::JobList, PROC_THREAD_ATTRIBUTE_JOB_LIST, std::span { jobList });
+                        })
+                        .and_then([&]() -> std::expected<void, LaunchRefusal> {
+                            if (!contained)
+                                return {};
+                            return list
+                                ->set(LaunchStep::Container,
+                                      PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
+                                      std::span { &contained->capabilities, 1 })
+                                .and_then([&] {
+                                    return list->set(LaunchStep::ChildProcessPolicy,
+                                                     PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY,
+                                                     std::span { &contained->childProcessPolicy, 1 });
+                                });
+                        });
                 !set)
                 return std::unexpected(set.error());
 
@@ -449,13 +521,18 @@ namespace
             {
                 auto const wide = wideOf(argument);
                 if (!wide)
-                    return std::unexpected(LaunchError::Io);
+                    return std::unexpected(refusalOf(LaunchStep::Spelling, ERROR_NO_UNICODE_TRANSLATION));
                 appendArgument(commandLine, *wide);
             }
-            auto block = environmentBlock(spec.environment);
+            // Contained, the container's folders are named by what the parent asked the system for, never by
+            // this process's environment (ContainerVariables).
+            auto const environment =
+                contained ? containedEnvironment(spec.environment, contained->folders) : spec.environment;
+            auto block = environmentBlock(environment);
             if (!block)
-                return std::unexpected(LaunchError::Io);
-            auto const workingDirectory = executable.root_path().wstring();
+                return std::unexpected(refusalOf(LaunchStep::Spelling, ERROR_NO_UNICODE_TRANSLATION));
+            auto const workingDirectory =
+                (contained ? executable.parent_path() : executable.root_path()).wstring();
 
             auto startup = STARTUPINFOEXW {};
             startup.StartupInfo.cb = sizeof(startup);
@@ -467,13 +544,17 @@ namespace
             auto info = PROCESS_INFORMATION {};
             if (auto const allowed = allowInheritance(handleList); !allowed)
                 return std::unexpected(allowed.error());
+            // No console (DETACHED_PROCESS): a contained child started with one of its own (CREATE_NO_WINDOW)
+            // died in its startup with 0xC0000142 on a Windows runner. Unverified why; a likely reason is
+            // that its console host is started as its child, which a contained child may not have
+            // (PROCESS_CREATION_CHILD_PROCESS_RESTRICTED).
             auto const created =
                 ::CreateProcessW(executable.c_str(),
                                  commandLine.data(),
                                  nullptr,
                                  nullptr,
                                  TRUE,
-                                 EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,
+                                 EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | DETACHED_PROCESS,
                                  block->data(),
                                  workingDirectory.c_str(),
                                  &startup.StartupInfo,
@@ -484,26 +565,31 @@ namespace
             nullDevice.reset();
             errorOutput.reset();
             if (!created)
-                return std::unexpected(launchErrorOf(error));
+                return std::unexpected(refusalOf(LaunchStep::CreateProcess, error));
             ::CloseHandle(info.hThread);
             return std::make_unique<Win32ProcessHandle>(
-                OwnedHandle { info.hProcess }, std::move(job), static_cast<ProcessId>(info.dwProcessId));
+                OwnedHandle { info.hProcess }, *std::move(job), static_cast<ProcessId>(info.dwProcessId));
         }
 
-        [[nodiscard]] std::expected<std::unique_ptr<IExitWaitSet>, LaunchError> makeWaitSet(
-            core::IClock& clock) override
-        {
-            auto wake = OwnedHandle { ::CreateEventW(nullptr, FALSE, FALSE, nullptr) };
-            if (!wake)
-                return std::unexpected(launchErrorOf(::GetLastError()));
-            return std::make_unique<Win32ExitWaitSet>(clock, std::move(wake));
-        }
+        AppContainerProvision _containers; ///< Ensured on the first isolated launch; used on this one thread.
+        /// Where a refusal its launch error cannot tell apart is said, and a grant this user may not make:
+        /// Contour's error log, or a test's record of it.
+        std::function<void(std::string_view line)> _diagnostics;
+        std::vector<std::pair<LaunchStep, DWORD>> _saidRefusals; ///< Each step and code said already.
     };
 } // namespace
 
+std::shared_ptr<IProcessLauncher> makeWin32ProcessLauncher(
+    AppContainerApi api, std::function<void(std::string_view line)> diagnostics)
+{
+    return std::make_shared<Win32ProcessLauncher>(std::move(api), std::move(diagnostics));
+}
+
 std::shared_ptr<IProcessLauncher> makeSystemProcessLauncher()
 {
-    return std::make_shared<Win32ProcessLauncher>();
+    return makeWin32ProcessLauncher(systemAppContainerApi(), [writer = logWriter()](std::string_view line) {
+        writer(LineSeverity::Error, line);
+    });
 }
 
 ProcessId currentProcessId() noexcept
@@ -521,17 +607,11 @@ std::optional<transport::NativeHandle> defaultHelperStandardError()
 
 std::vector<std::pair<std::string, std::string>> defaultHelperEnvironment()
 {
-    // Without SystemRoot a process cannot load the system's DLLs. Read through the Win32 block, which a
-    // process's own changes to its environment reach.
-    auto value = std::wstring(MAX_PATH, L'\0');
-    auto const length =
-        ::GetEnvironmentVariableW(L"SystemRoot", value.data(), static_cast<DWORD>(value.size()));
-    if (length == 0 || length >= value.size())
+    // Without SystemRoot a process cannot load the system's DLLs.
+    auto systemRoot = processVariable("SystemRoot");
+    if (!systemRoot)
         return {};
-    value.resize(length);
-    // UTF-8, as every string of the launcher's is; path::string() would spell it in the ANSI code page.
-    auto const utf8 = std::filesystem::path { value }.u8string();
-    return { { "SystemRoot", std::string { utf8.begin(), utf8.end() } } };
+    return { { "SystemRoot", *std::move(systemRoot) } };
 }
 
 } // namespace vtextension::wasm::remote::process

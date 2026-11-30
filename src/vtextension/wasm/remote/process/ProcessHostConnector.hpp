@@ -35,6 +35,9 @@ struct ProcessHostConfig
     /// Where its stderr goes (LaunchSpec::standardError): by default the null device, or this process's own
     /// in a build whose helpers report diagnostics (defaultHelperStandardError()).
     std::optional<transport::NativeHandle> standardError = defaultHelperStandardError();
+    /// What the system confines it to as it starts: the extension host's AppContainer, as Contour starts it.
+    /// A test composition under wine, which stubs AppContainers, names None.
+    ProcessIsolation isolation = ProcessIsolation::AppContainer;
 };
 
 /// Whether a host this connector started was ever refused for a lasting reason (refusalPersistence()).
@@ -53,7 +56,7 @@ class ProcessHostConnector final: public remote::IHostConnector
   public:
     /// @param supervisor What launches and supervises the processes.
     /// @param config How each one is started.
-    /// @param refusals Where why a host could not be started is logged, once per reason: errorLogWriter() in
+    /// @param refusals Where why a host could not be started is logged, once per reason: logWriter() in
     ///        Contour.
     ProcessHostConnector(std::shared_ptr<SupervisorMailbox> supervisor,
                          ProcessHostConfig config,

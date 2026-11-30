@@ -8,7 +8,11 @@
 #include <expected>
 #include <functional>
 #include <memory>
+#include <string>
 #include <string_view>
+#include <system_error>
+#include <utility>
+#include <vector>
 
 #include <vtextension/wasm/host/IHostedEngine.hpp>
 #include <vtextension/wasm/wamr/WamrBackend.hpp>
@@ -38,11 +42,32 @@ enum class WamrEngineError : uint8_t
 /// @return The reason, user-readable: it names the extension host's engine, never the runtime.
 [[nodiscard]] std::string_view wamrEngineErrorText(WamrEngineError error) noexcept;
 
+/// Why no WAMR engine was made, and what the system said where it said something.
+struct WamrEngineFailure
+{
+    /// @param why Why no engine was made.
+    /// @param systemErrors What the system said, where it said something.
+    explicit WamrEngineFailure(WamrEngineError why, std::vector<std::error_code> systemErrors = {}) noexcept:
+        error { why }, causes { std::move(systemErrors) }
+    {
+    }
+
+    WamrEngineError error;               ///< Why.
+    std::vector<std::error_code> causes; ///< The system's errors: each way of opening the null device tried,
+                                         ///< in order; none for the other reasons.
+
+    bool operator==(WamrEngineFailure const&) const = default;
+};
+
+/// @param failure Why no engine was made.
+/// @return wamrEngineErrorText(), then each of the system's errors with its code, user-readable.
+[[nodiscard]] std::string wamrEngineFailureText(WamrEngineFailure const& failure);
+
 /// How a WAMR engine is made.
 struct WamrEngineConfig
 {
-    /// Opens the null device, once.
-    NullDeviceOpener openNullDevice = systemNullDeviceOpener();
+    /// Opens the null device, once: the extension host process's (hostNullDeviceOpener()).
+    NullDeviceOpener openNullDevice = hostNullDeviceOpener();
     /// Says whether the linked WAMR compiles to native code.
     std::function<NativeCompilation()> nativeCompilation = &linkedNativeCompilation;
 };
@@ -58,7 +83,7 @@ struct WamrEngineConfig
 /// ends.
 /// @param config How it is made.
 /// @return The engine; why none was made otherwise.
-[[nodiscard]] std::expected<std::unique_ptr<host::IHostedEngine>, WamrEngineError> makeWamrEngine(
+[[nodiscard]] std::expected<std::unique_ptr<host::IHostedEngine>, WamrEngineFailure> makeWamrEngine(
     WamrEngineConfig const& config = {});
 
 } // namespace vtextension::wasm::wamr

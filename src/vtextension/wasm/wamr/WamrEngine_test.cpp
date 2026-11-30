@@ -6,9 +6,13 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <iterator>
 #include <memory>
 #include <optional>
+#include <string>
+#include <string_view>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -16,26 +20,37 @@
     #include <filesystem>
 #endif
 
+#ifdef _WIN32
+    #define WIN32_LEAN_AND_MEAN
+    #include <Windows.h>
+    #include <winioctl.h>
+#endif
+
 #include <vtextension/wasm/WasmRuntime.hpp>
 #include <vtextension/wasm/remote/proto/Pdu.hpp>
 #include <vtextension/wasm/testing/BackendContract.hpp>
 #include <vtextension/wasm/wamr/WamrBackend.hpp>
 #include <vtextension/wasm/wamr/WamrEngine.hpp>
+#include <vtextension/wasm/wamr/WamrHandles.hpp>
 #include <vtextension/wasm/wamr/WamrThreadEnv.hpp>
 
 namespace contract = vtextension::wasm::testing::contract;
 using vtextension::wasm::IWasmRuntime;
 using vtextension::wasm::host::GuestCode;
 using vtextension::wasm::remote::proto::MemoryMode;
+using vtextension::wasm::wamr::firstNullDeviceOf;
 using vtextension::wasm::wamr::linkedNativeCompilation;
 using vtextension::wasm::wamr::makeWamrEngine;
 using vtextension::wasm::wamr::NativeCompilation;
 using vtextension::wasm::wamr::NullDeviceOpener;
+using vtextension::wasm::wamr::NullDeviceRefusal;
 using vtextension::wasm::wamr::systemNullDeviceOpener;
 using vtextension::wasm::wamr::ThreadEnv;
 using vtextension::wasm::wamr::WamrEngineConfig;
 using vtextension::wasm::wamr::WamrEngineError;
 using vtextension::wasm::wamr::wamrEngineErrorText;
+using vtextension::wasm::wamr::WamrEngineFailure;
+using vtextension::wasm::wamr::wamrEngineFailureText;
 
 namespace
 {
@@ -107,8 +122,10 @@ TEST_CASE("WamrEngine.holdsTheNullDeviceItOpened", "[vtextension][wamr]")
     auto opened = std::optional<int64_t> {};
     auto const made =
         makeWamrEngine(WamrEngineConfig { .openNullDevice = [&opened, open = systemNullDeviceOpener()] {
-            opened = open();
-            return opened;
+            auto handle = open();
+            if (handle)
+                opened = *handle;
+            return handle;
         } });
     REQUIRE(made.has_value());
     REQUIRE(opened.has_value());
@@ -149,15 +166,150 @@ TEST_CASE("WamrEngine.refusesAWamrThatCompiles", "[vtextension][wamr]")
     CHECK(linkedNativeCompilation() == NativeCompilation::Absent);
     auto opened = std::size_t { 0 };
     // Counts without opening anything: refused first, it must not be called at all.
-    auto const made =
-        makeWamrEngine(WamrEngineConfig { .openNullDevice =
-                                              [&opened] {
-                                                  ++opened;
-                                                  return std::optional<int64_t> {};
-                                              },
-                                          .nativeCompilation = [] { return NativeCompilation::Present; } });
+    auto const made = makeWamrEngine(
+        WamrEngineConfig { .openNullDevice = [&opened]() -> std::expected<int64_t, NullDeviceRefusal> {
+                              ++opened;
+                              return std::unexpected(NullDeviceRefusal {
+                                  .causes = { std::make_error_code(std::errc::no_such_device) } });
+                          },
+                           .nativeCompilation = [] { return NativeCompilation::Present; } });
     REQUIRE_FALSE(made.has_value());
-    CHECK(made.error() == WamrEngineError::CompilesNativeCode);
+    CHECK(made.error() == WamrEngineFailure { WamrEngineError::CompilesNativeCode });
     CHECK(opened == 0);
-    CHECK_FALSE(wamrEngineErrorText(made.error()).empty());
+    CHECK_FALSE(wamrEngineErrorText(made.error().error).empty());
 }
+
+TEST_CASE("WamrEngine.nullDeviceRefusalNamesTheSystemsErrors", "[vtextension][wamr]")
+{
+    // A host that cannot open its null device says why, in the system's words, for every way it tried: what a
+    // failing run needs, where a fallback's refusal is not the first one's.
+    auto const first = std::error_code { 5, std::system_category() };
+    auto const fallback = std::error_code { 1200, std::system_category() };
+    auto const made = makeWamrEngine(WamrEngineConfig {
+        .openNullDevice = [first, fallback]() -> std::expected<int64_t, NullDeviceRefusal> {
+            return std::unexpected(NullDeviceRefusal { .causes = { first, fallback } });
+        } });
+    REQUIRE_FALSE(made.has_value());
+    CHECK(made.error()
+          == WamrEngineFailure { WamrEngineError::NullDeviceUnavailable, std::vector { first, fallback } });
+    auto const text = wamrEngineFailureText(made.error());
+    INFO(text);
+    CHECK(text.starts_with("the null device could not be opened (error 5: "));
+    CHECK(text.contains("; then error 1200: "));
+    CHECK(text.ends_with(")"));
+    CHECK_FALSE(text.contains('\n'));
+}
+
+TEST_CASE("NullDevice.firstOpenerThatOpensIsUsed", "[vtextension][wamr]")
+{
+    // Each opener is tried in turn; the first that opens wins, and when none does, every refusal is said.
+    using Result = std::expected<int64_t, NullDeviceRefusal>;
+    auto const errorOf = [](int code) {
+        return std::error_code { code, std::system_category() };
+    };
+    auto const refusing = [errorOf](int code) {
+        return NullDeviceOpener { [code, errorOf]() -> Result {
+            return std::unexpected(NullDeviceRefusal { .causes = { errorOf(code) } });
+        } };
+    };
+    auto const opening = [](int64_t handle) {
+        return NullDeviceOpener { [handle]() -> Result { return handle; } };
+    };
+    struct Row
+    {
+        std::string_view what;
+        std::vector<NullDeviceOpener> openers;
+        Result expected;
+    };
+    auto const rows = std::vector<Row> {
+        { .what = "the first opens", .openers = { opening(7), opening(8) }, .expected = 7 },
+        { .what = "the second opens after the first is refused",
+          .openers = { refusing(5), opening(8) },
+          .expected = 8 },
+        { .what = "none opens: every refusal, in order",
+          .openers = { refusing(5), refusing(1200) },
+          .expected = std::unexpected(NullDeviceRefusal { .causes = { errorOf(5), errorOf(1200) } }) },
+        { .what = "nothing to try",
+          .openers = {},
+          .expected = std::unexpected(
+              NullDeviceRefusal { .causes = { std::make_error_code(std::errc::no_such_device) } }) },
+    };
+    for (auto const& row: rows)
+    {
+        INFO(row.what);
+        CHECK(firstNullDeviceOf(row.openers)() == row.expected);
+    }
+}
+
+#ifdef _WIN32
+namespace
+{
+/// Closes a handle the test opened.
+struct HandleCloser
+{
+    void operator()(void* handle) const noexcept { CloseHandle(handle); }
+};
+
+/// A handle the test owns, closed however the case ends.
+using OwnedHandle = std::unique_ptr<void, HandleCloser>;
+} // namespace
+
+TEST_CASE("NullDevice.copiesOnlyTheNullDevice", "[vtextension][wamr]")
+{
+    // A contained helper may not open NUL itself, so it copies the one its launcher made its standard input,
+    // for reading and writing; a handle on any other device - a pipe, a console, a serial port - is refused.
+    using vtextension::wasm::wamr::detail::copyNullDeviceOf;
+    using vtextension::wasm::wamr::detail::DeviceTypeQuery;
+    using vtextension::wasm::wamr::detail::systemDeviceTypeQuery;
+    auto const errorOf = [](DWORD code) {
+        return std::error_code { static_cast<int>(code), std::system_category() };
+    };
+    auto const deviceOf = [](uint32_t type) {
+        return DeviceTypeQuery { [type](void* /*handle*/) -> std::expected<uint32_t, std::error_code> {
+            return type;
+        } };
+    };
+    auto const nul = OwnedHandle { CreateFileW(L"NUL",
+                                               GENERIC_READ | GENERIC_WRITE,
+                                               FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                               nullptr,
+                                               OPEN_EXISTING,
+                                               0,
+                                               nullptr) };
+    REQUIRE(nul.get() != INVALID_HANDLE_VALUE);
+
+    SECTION("the null device, as the system names it")
+    {
+        auto const copied = copyNullDeviceOf(nul.get(), systemDeviceTypeQuery());
+        REQUIRE(copied.has_value());
+        auto const copy = OwnedHandle { reinterpret_cast<HANDLE>(static_cast<intptr_t>(*copied)) };
+        CHECK(copy.get() != nul.get());
+        CHECK(systemDeviceTypeQuery()(copy.get()) == uint32_t { FILE_DEVICE_NULL });
+        // Copied for writing: a guest's output reaches nobody, and fails nothing.
+        auto written = DWORD { 0 };
+        CHECK(WriteFile(copy.get(), "x", 1, &written, nullptr));
+    }
+    SECTION("another device")
+    {
+        CHECK(copyNullDeviceOf(nul.get(), deviceOf(FILE_DEVICE_SERIAL_PORT))
+              == std::unexpected(errorOf(ERROR_BAD_DEVICE)));
+        CHECK(copyNullDeviceOf(nul.get(), deviceOf(FILE_DEVICE_CONSOLE))
+              == std::unexpected(errorOf(ERROR_BAD_DEVICE)));
+    }
+    SECTION("a device the system cannot name")
+    {
+        auto const refusing =
+            DeviceTypeQuery { [errorOf](void* /*handle*/) -> std::expected<uint32_t, std::error_code> {
+                return std::unexpected(errorOf(ERROR_ACCESS_DENIED));
+            } };
+        CHECK(copyNullDeviceOf(nul.get(), refusing) == std::unexpected(errorOf(ERROR_ACCESS_DENIED)));
+    }
+    SECTION("no handle at all")
+    {
+        CHECK(copyNullDeviceOf(nullptr, deviceOf(FILE_DEVICE_NULL))
+              == std::unexpected(errorOf(ERROR_INVALID_HANDLE)));
+        CHECK(copyNullDeviceOf(INVALID_HANDLE_VALUE, deviceOf(FILE_DEVICE_NULL))
+              == std::unexpected(errorOf(ERROR_INVALID_HANDLE)));
+    }
+}
+#endif

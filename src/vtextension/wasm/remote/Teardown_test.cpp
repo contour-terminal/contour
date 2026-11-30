@@ -353,7 +353,9 @@ TEST_CASE("no helper outlives its parent", "[vtextension][process]")
     // A hosting process killed outright -- no destructor, no supervisor stop -- takes its helper with it:
     // Linux and FreeBSD by the parent-death signal the helper bound to the supervisor's thread that started
     // it, Windows by the kill-on-close job. A helper that ignores its channels' end is the one that proves
-    // it; macOS has only that end, so its benign helper goes and the other cannot be made to.
+    // it; macOS has only that end, so its benign helper goes and the other cannot be made to. The probe hosts
+    // a helper of its own, so it is allowed children: on Windows a job of one process would hold the helper's
+    // nested job too, and its launch would be refused (ERROR_NOT_ENOUGH_QUOTA).
     becomeSubreaper();
     struct Row
     {
@@ -386,11 +388,18 @@ TEST_CASE("no helper outlives its parent", "[vtextension][process]")
                                 trailing.push_back(std::format("--hostile={}", row.hostile));
                             return trailing;
                         },
-                    .environment = process::testing::helperEnvironment() });
+                    .environment = process::testing::helperEnvironment(),
+                    .children = process::ChildProcesses::Allowed });
             REQUIRE(probe.has_value());
             auto reporting = std::async(std::launch::async, [&] { return helperReported(probe->control); });
             auto const helper = within(reporting, Patience, "the probe did not report its helper");
-            REQUIRE(helper.has_value());
+            if (!helper)
+            {
+                // It said on its stderr which step failed; how it ended (ProbeExit) says it too.
+                auto const status = process::testing::awaitReap(*launcher, *probe->process);
+                FAIL("the probe reported no helper; it ended with "
+                     << (status ? process::exitStatusText(*status) : std::string { "nothing yet" }));
+            }
 #ifdef _WIN32
             auto const watch = ProcessWatch { *helper };
 #endif

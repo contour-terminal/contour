@@ -5,10 +5,13 @@
 #include <array>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <memory>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -176,16 +179,37 @@ std::string_view wamrEngineErrorText(WamrEngineError error) noexcept
     return row != ErrorTexts.end() ? row->text : std::string_view { "the engine could not be made" };
 }
 
-std::expected<std::unique_ptr<host::IHostedEngine>, WamrEngineError> makeWamrEngine(
+std::string wamrEngineFailureText(WamrEngineFailure const& failure)
+{
+    auto text = std::string { wamrEngineErrorText(failure.error) };
+    auto separator = std::string_view { " (" };
+    for (auto const& cause: failure.causes)
+    {
+        // The system's own words, without the line end Windows' end in.
+        auto message = cause.message();
+        while (!message.empty()
+               && (message.back() == '\n' || message.back() == '\r' || message.back() == ' '))
+            message.pop_back();
+        text += std::format("{}error {}: {}", separator, cause.value(), message);
+        separator = "; then ";
+    }
+    if (!failure.causes.empty())
+        text += ')';
+    return text;
+}
+
+std::expected<std::unique_ptr<host::IHostedEngine>, WamrEngineFailure> makeWamrEngine(
     WamrEngineConfig const& config)
 {
     // Checked before anything is opened: an engine that could compile would hold, or need, executable memory
     // that its host's sandbox, made for an interpreter, refuses.
     if (config.nativeCompilation() != NativeCompilation::Absent)
-        return std::unexpected(WamrEngineError::CompilesNativeCode);
+        return std::unexpected(WamrEngineFailure { WamrEngineError::CompilesNativeCode });
     auto devices = std::vector<remote::transport::NativeHandle> {};
     return NullDevice::openShared(config.openNullDevice)
-        .transform_error([](ExtensionError) { return WamrEngineError::NullDeviceUnavailable; })
+        .transform_error([](NullDeviceRefusal refusal) {
+            return WamrEngineFailure { WamrEngineError::NullDeviceUnavailable, std::move(refusal.causes) };
+        })
         .transform([&devices](NullDevice nullDevice) {
             if (auto const handle = nullDevice.sharedHandle())
                 devices.push_back(nativeHandleOf(*handle));
@@ -196,7 +220,8 @@ std::expected<std::unique_ptr<host::IHostedEngine>, WamrEngineError> makeWamrEng
                 .transform([](std::unique_ptr<WamrEngine> engine) -> std::unique_ptr<host::IHostedEngine> {
                     return engine;
                 })
-                .transform_error([](ExtensionError) { return WamrEngineError::RuntimeUnavailable; });
+                .transform_error(
+                    [](ExtensionError) { return WamrEngineFailure { WamrEngineError::RuntimeUnavailable }; });
         });
 }
 

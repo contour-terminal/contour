@@ -127,7 +127,10 @@ namespace
             case LockdownStep::DescriptorRights:
             case LockdownStep::Profile:
             case LockdownStep::Container:
-            case LockdownStep::Mitigations: return true;
+            case LockdownStep::Mitigations:
+            case LockdownStep::Job:
+            case LockdownStep::Priming:
+            case LockdownStep::WriteXorExecute: return true;
         }
         return false;
     }
@@ -207,7 +210,12 @@ namespace
     }
     constexpr auto members(Of<Hello> auto& value) noexcept
     {
-        return fields(value.version, value.memoryMode, value.lockdown, value.failedStep, value.failureCode);
+        return fields(value.version,
+                      value.memoryMode,
+                      value.lockdown,
+                      value.failedStep,
+                      value.failureCode,
+                      value.unavailableStep);
     }
     constexpr auto members(Of<CreateRuntime> auto& value) noexcept
     {

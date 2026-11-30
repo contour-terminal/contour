@@ -191,7 +191,8 @@ not guarantee that nested code is sealed before its container — so the outer s
 up covering a signature that was replaced afterwards. `macos-bundle.py sign` walks the
 bundle deepest-first instead: loadable dylibs in `Frameworks/`, `PlugIns/` and
 `Resources/qml/`, then each framework's versioned directory, then helper executables, then
-the main executable, then the bundle. Only the outermost signature carries entitlements.
+the main executable, then the bundle. The outermost signature carries the app's
+entitlements; of the nested code, only what `NESTED_ENTITLEMENTS` names carries its own.
 
 `--deep` *is* right for verification, where it means "check every nested signature too":
 
@@ -212,6 +213,64 @@ AMFIUnserializeXML: syntax error` — so the reasoning lives here:
   Everything Contour bundles is re-signed with the same Team ID, which library validation
   already permits, so this is a candidate for removal; verify a notarized build launches
   and loads its plugins before dropping it.
+
+[`support/macOS/contour-extension-host.entitlements`](https://github.com/contour-terminal/contour/blob/master/support/macOS/contour-extension-host.entitlements)
+is applied to `Contents/Helpers/contour-extension-host` only, and only when the extension host runs on a
+compiling engine (Wasmtime). It is signed with the hardened runtime before the bundle, by the engine the
+build runs it on (`NESTED_ENTITLEMENTS` in `macos-bundle.py`, which the install step passes
+`--helper-engine` from `CONTOUR_WASM_RUNTIME`):
+
+- `com.apple.security.cs.allow-unsigned-executable-memory` — an extension host on a compiling engine
+  compiles extensions to native code and makes it executable -- memory mapped writable and then made
+  read-and-execute with `mprotect()`, without `MAP_JIT` -- which is what this entitlement allows under the
+  hardened runtime. Whether the hardened runtime refuses that without it is checked only where the
+  hardened runtime is in force (below); the extension host carries the entitlement. An extension host on an interpreting engine (WAMR, which a build without Wasmtime ships) makes
+  no memory executable, so it is signed with the hardened runtime and no entitlement at all. Contour itself
+  never gets this: extensions it runs in its own process are interpreted. The helper runs inside its
+  sandbox profile, which allows no file, network, process or Mach service.
+
+That the hardened runtime refuses such code without the entitlement is checked on every macOS CI run, not
+assumed. The code probe (`src/vtextension/wasm/remote/process/testing/CodeProbe.cpp`) makes code at run time
+as the compiling engine does: it maps memory writable, writes an instruction into it, makes it read and
+execute, and calls it. The job signs the probe twice, each time with the hardened runtime: once with this
+entitlement, where the code must run, and once without, where it must be refused. The job also prints the
+code-signing flags the probe ran under, and the runner's System Integrity Protection status and boot
+arguments. If the code runs without the entitlement, the job fails: the extension host would then carry an
+entitlement the system does not ask for, and it must be dropped.
+
+Where the hardened runtime is not in force, no unentitled outcome proves anything. That is the case when
+the probe ran without the runtime flag, System Integrity Protection is off, or a boot argument relaxes
+AMFI. There the job issues a warning naming what it saw, skips the unentitled checks, and still succeeds.
+The other checks still apply: the probe with the entitlement, and the extension host's suites. GitHub's macOS
+runners run with System Integrity Protection off (run 46254015806: SIP disabled, flags `0x22010001`, made
+code ran with and without the entitlement). So the entitlement's necessity is checked only where SIP is on,
+for example on a developer's Mac, by hand:
+
+```sh
+cmake --preset macos-ci -DCONTOUR_EXTENSION_HOST=out-of-process -DCONTOUR_WASM_RUNTIME=wasmtime
+cmake --build --preset macos-ci --target extension_host_code_probe vtextension_helper_test
+csrutil status                    # must say: enabled
+probe=out/macos-ci/src/vtextension/wasm/remote/extension_host_code_probe
+for entitled in yes no; do
+    cp "$probe" /tmp/code-probe
+    if [ "$entitled" = yes ]; then
+        codesign --force --sign - --options=runtime \
+            --entitlements support/macOS/contour-extension-host.entitlements /tmp/code-probe
+    else
+        codesign --force --sign - --options=runtime /tmp/code-probe
+    fi
+    /tmp/code-probe; echo "exit=$?"
+done
+```
+
+The probe must print `made-code=ok` with the entitlement. Without it, it must print `made-code=refused:<errno>`
+or be killed (exit above 128) after `made-code-executable=ok`. If it prints `made-code=ok` there too, the
+entitlement is not needed. The CI step's script, in the `macos` job of `.github/workflows/build.yml`,
+runs the same checks and the extension host's suites, and can be run as a whole with `RUNNER_TEMP` set
+to a scratch directory.
+
+`macos-bundle.py --self-test` checks the signing commands against a stand-in bundle; it is a
+`lint` ctest, so it runs on every platform.
 
 ## Inspecting a signature
 

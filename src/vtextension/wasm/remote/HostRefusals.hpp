@@ -16,6 +16,7 @@
 #include <string_view>
 #include <utility>
 
+#include <vtextension/wasm/remote/proto/LockdownSteps.hpp>
 #include <vtextension/wasm/remote/proto/Pdu.hpp>
 
 namespace vtextension::wasm::remote
@@ -24,13 +25,14 @@ namespace vtextension::wasm::remote
 /// Why no extension host serves.
 enum class HostRefusal : uint8_t
 {
-    HelperNotFound,  ///< The host executable is missing, or cannot be executed.
-    OutOfResources,  ///< The system is out of memory, processes or handles.
-    Unsupported,     ///< The system lacks what starting a host takes.
-    LaunchRefused,   ///< The system refused to start it for another reason.
-    ProtocolVersion, ///< It speaks another protocol version than Contour.
-    LockdownFailed,  ///< It failed to confine itself.
-    Unsandboxed,     ///< It runs without a sandbox, which Contour requires.
+    HelperNotFound,   ///< The host executable is missing, or cannot be executed.
+    OutOfResources,   ///< The system is out of memory, processes or handles.
+    Unsupported,      ///< The system lacks what starting a host takes.
+    LaunchRefused,    ///< The system refused to start it for another reason.
+    HelperNotGranted, ///< Its directory does not let it run contained, and only its installer can grant that.
+    ProtocolVersion,  ///< It speaks another protocol version than Contour.
+    LockdownFailed,   ///< It failed to confine itself.
+    Unsandboxed,      ///< It runs without a sandbox, which Contour requires.
 };
 
 /// The last reason: what every table and loop over the reasons ends at. refusalSource()'s switch, which has
@@ -54,7 +56,8 @@ enum class RefusalSource : uint8_t
         case HostRefusal::HelperNotFound:
         case HostRefusal::OutOfResources:
         case HostRefusal::Unsupported:
-        case HostRefusal::LaunchRefused: return RefusalSource::Launch;
+        case HostRefusal::LaunchRefused:
+        case HostRefusal::HelperNotGranted: return RefusalSource::Launch;
         case HostRefusal::ProtocolVersion:
         case HostRefusal::LockdownFailed:
         case HostRefusal::Unsandboxed: return RefusalSource::Handshake;
@@ -92,6 +95,9 @@ inline constexpr auto RefusalPersistenceRows = std::array {
                             .persistence = RefusalPersistence::Transient },
     RefusalPersistenceRow { .refusal = HostRefusal::LaunchRefused,
                             .persistence = RefusalPersistence::Transient },
+    // Said once; a reinstall may grant it while Contour runs.
+    RefusalPersistenceRow { .refusal = HostRefusal::HelperNotGranted,
+                            .persistence = RefusalPersistence::Transient },
     // The host installed with Contour speaks Contour's version; another one stays installed.
     RefusalPersistenceRow { .refusal = HostRefusal::ProtocolVersion,
                             .persistence = RefusalPersistence::Lasting },
@@ -127,36 +133,62 @@ static_assert(everyRefusalHasAPersistenceRow());
 [[nodiscard]] std::string refusalLine(HostRefusal refusal);
 
 /// @param refusal Why no extension host serves.
-/// @param failedStep The step of its confinement a host refused as `LockdownFailed` named in its Hello.
-/// @return refusalLine(@p refusal); for `LockdownFailed` with a step, naming that step as the confinement's
-///         own table phrases it (proto::lockdownSteps()).
-[[nodiscard]] std::string refusalLine(HostRefusal refusal, proto::LockdownStep failedStep);
+/// @param failure The step of its confinement a host refused as `LockdownFailed` named in its Hello, and the
+///        code it stated.
+/// @return refusalLine(@p refusal); for `LockdownFailed` with a step, naming that step and what its code says
+///         as the confinement's own table phrases them (proto::lockdownFailureText()).
+[[nodiscard]] std::string refusalLine(HostRefusal refusal, proto::LockdownFailure failure);
+
+/// @param step A step of its confinement a host's Hello said this system lacks.
+/// @return The line logged for it, user-readable, naming no engine: the host runs confined, without it.
+[[nodiscard]] std::string unavailableStepLine(proto::LockdownStep step);
+
+/// @param failure The step of its confinement a host's Hello said failed, and its code.
+/// @return Why the host is refused: `LockdownFailed`, which lasts, but for a failure a host started again may
+///         not meet (a row of TransientLockdownFailures in HostRefusals.cpp), which is refused for that.
+[[nodiscard]] HostRefusal lockdownFailureRefusal(proto::LockdownFailure failure) noexcept;
+
+/// How a logged line weighs.
+enum class LineSeverity : uint8_t
+{
+    Warning, ///< Extensions run, though not quite as they should.
+    Error,   ///< Extensions do not run.
+};
 
 /// Logs each reason the first time it comes up. Thread-safe; the reasons seen are kept wait-free.
 class HostRefusalLog
 {
   public:
-    /// Writes one logged line.
-    using Writer = std::function<void(std::string_view line)>;
+    /// Writes one logged line, as heavy as @p severity says.
+    using Writer = std::function<void(LineSeverity severity, std::string_view line)>;
 
-    /// @param writer Where the lines go: errorLogWriter() for Contour's error log, a recorder in a test.
+    /// @param writer Where the lines go: logWriter() for Contour's log, a recorder in a test.
     explicit HostRefusalLog(Writer writer);
 
     /// Logs @p refusal's line, unless it was logged already.
     /// @param refusal Why no host serves.
     void refused(HostRefusal refusal);
 
-    /// Logs @p refusal's line naming @p failedStep (refusalLine()), unless @p refusal was logged already.
+    /// Logs @p refusal's line naming @p failure (refusalLine()), unless @p refusal was logged already.
     /// @param refusal Why no host serves.
-    /// @param failedStep The step of its confinement the host named.
-    void refused(HostRefusal refusal, proto::LockdownStep failedStep);
+    /// @param failure The step of its confinement the host named, and its code.
+    void refused(HostRefusal refusal, proto::LockdownFailure failure);
+
+    /// Warns that hosts run without @p step, which their system lacks (unavailableStepLine()), unless that
+    /// was logged already: once, though every host started says it. `None` is no step, and logs nothing.
+    /// @param step The step a host's Hello said it went without.
+    void unavailable(proto::LockdownStep step);
 
   private:
     Writer _writer;
-    std::atomic<uint32_t> _logged { 0 }; ///< A bit per reason logged, at its enumerator's value.
+    /// A bit per reason logged, at its enumerator's value.
+    std::atomic<uint32_t> _logged { 0 };
+    /// A bit per unavailable step logged, at its enumerator's value.
+    std::atomic<uint32_t> _unavailable { 0 };
 };
 
-/// @return A writer to Contour's error log.
-[[nodiscard]] HostRefusalLog::Writer errorLogWriter();
+/// @return A writer to Contour's log: an error to its error log, a warning to `vtextension.warning`, which is
+///         on unless turned off.
+[[nodiscard]] HostRefusalLog::Writer logWriter();
 
 } // namespace vtextension::wasm::remote

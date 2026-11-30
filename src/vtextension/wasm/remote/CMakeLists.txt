@@ -55,8 +55,12 @@ add_library(vtextension_remote_wire STATIC
     transport/SharedObjectName.hpp
     transport/WakeSignal.hpp
     transport/WouldBlock.hpp
+    WarningLog.cpp
+    WarningLog.hpp
     ${_transport_sources}
 )
+# The warning log (WarningLog.hpp), which a channel writes to as well as the parent's code.
+target_link_libraries(vtextension_remote_wire PUBLIC core::log)
 # The codec names the runtime vocabulary (WasmRuntime.hpp, ExtensionError.hpp), which is header-only and
 # std-only: the include path is all it takes.
 target_include_directories(vtextension_remote_wire PUBLIC
@@ -80,7 +84,10 @@ target_compile_definitions(vtextension_remote_wire PUBLIC
 set(_process_sources_Linux process/Process_linux.cpp process/Process_linux.hpp)
 set(_process_sources_FreeBSD process/Process_freebsd.cpp)
 set(_process_sources_Darwin process/Process_macos.cpp)
-set(_process_sources_Windows process/Process_win32.cpp)
+set(_process_sources_Windows
+    process/AppContainer_win32.cpp process/AppContainer_win32.hpp process/LaunchRefusal_win32.cpp
+    process/LaunchRefusal_win32.hpp process/LaunchSpelling_win32.cpp process/LaunchSpelling_win32.hpp
+    process/Process_win32.cpp process/Process_win32.hpp)
 set(_process_source "${_process_sources_${CMAKE_SYSTEM_NAME}}")
 if(_process_source AND NOT WIN32)
     # What the POSIX launchers share.
@@ -111,6 +118,9 @@ if(_process_source)
         ${_process_source}
     )
     target_link_libraries(vtextension_remote_process PUBLIC core::platform)
+    # Windows: no library beyond the default ones. The AppContainer functions beyond advapi32's -- userenv's, and
+    # combase's CoTaskMemFree() -- are looked up at run time (process/AppContainer_win32.cpp), so that no
+    # executable linking the launcher imports a library that loads user32 as it starts.
     # Where the extension host is installed, from the directory contour is (../../../CMakeLists.txt).
     target_compile_definitions(vtextension_remote_process PUBLIC
         CONTOUR_EXTENSION_HOST_RELATIVE_DIR="${CONTOUR_EXTENSION_HOST_RELATIVE_DIR}")
@@ -125,9 +135,28 @@ if(_process_source)
             process/testing/SandboxProbe.hpp)
         target_link_libraries(extension_host_probe PRIVATE
             vtextension_host vtextension_remote_process vtextension_remote_wire)
-        # Where the Linux sandbox is built (VTEXTENSION_LINUX_SANDBOX), the probe also locks itself down as the
-        # host does, and process_test proves the sandbox with it and tests its pieces.
-        if(VTEXTENSION_LINUX_SANDBOX)
+        if(NOT WIN32)
+            # The code probe (process/testing/CodeProbe.cpp): makes code at run time as a compiling engine does,
+            # and says how that went and which code-signing flags the process ran under, for the macOS job's
+            # check of what the hardened runtime does with it, signed with the extension host's entitlement
+            # and without. Run here unsigned (as the linker signs it, on macOS), where the code runs.
+            add_executable(extension_host_code_probe process/testing/CodeProbe.cpp)
+            add_test(NAME extension_host_code_probe COMMAND extension_host_code_probe)
+            # An architecture whose return instruction it does not know is skipped, not failed.
+            set_tests_properties(extension_host_code_probe PROPERTIES SKIP_RETURN_CODE 77)
+        endif()
+        if(WIN32)
+            # --contained tries a loopback connection.
+            target_link_libraries(extension_host_probe PRIVATE ws2_32)
+            # The loader probe (process/testing/LoaderProbe.cpp): says which libraries a process may load. Its
+            # C runtime linked in, it imports kernel32 alone, so that it starts wherever a process can.
+            add_executable(extension_host_loader_probe process/testing/LoaderProbe.cpp)
+            set_target_properties(extension_host_loader_probe PROPERTIES
+                MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+        endif()
+        # Where a sandbox is built (VTEXTENSION_{LINUX,FREEBSD,MACOS}_SANDBOX), the probe also locks
+        # itself down as the host does, and process_test proves the sandbox with it and tests its pieces.
+        if(VTEXTENSION_LINUX_SANDBOX OR VTEXTENSION_FREEBSD_SANDBOX OR VTEXTENSION_MACOS_SANDBOX)
             target_sources(extension_host_probe PRIVATE process/testing/SandboxProbe.cpp)
             target_link_libraries(extension_host_probe PRIVATE vtextension_host_sanitizer_options)
         endif()
@@ -138,6 +167,7 @@ if(_process_source)
             ${PROJECT_SOURCE_DIR}/src/vtextension/test_main.cpp
             HostRefusals_test.cpp
             LaneWatch_test.cpp
+            process/AppContainer_test.cpp
             process/ExtensionHostSupervisor_test.cpp
             process/HelperLocation_test.cpp
             process/HostComposition_test.cpp
@@ -167,8 +197,23 @@ if(_process_source)
                 ../host/linux/Landlock_test.cpp
                 ../host/linux/SeccompFilter_test.cpp
                 ../host/linux/testing/BpfEvaluator.hpp
-                process/SandboxProbe_test.cpp
             )
+        endif()
+        if(VTEXTENSION_LINUX_SANDBOX OR VTEXTENSION_FREEBSD_SANDBOX OR VTEXTENSION_MACOS_SANDBOX)
+            target_sources(vtextension_process_test PRIVATE process/SandboxProbe_test.cpp)
+        endif()
+        if(WIN32)
+            target_sources(vtextension_process_test PRIVATE
+                process/LaunchSpelling_test.cpp
+                process/LoaderProbe_test.cpp
+                process/testing/PeImports_win32.cpp
+                process/testing/PeImports_win32.hpp
+            )
+            add_dependencies(vtextension_process_test extension_host_loader_probe)
+            target_compile_definitions(vtextension_process_test PRIVATE
+                VTEXTENSION_LOADER_PROBE_PATH="$<TARGET_FILE:extension_host_loader_probe>")
+            # Sandbox.windowsHelperRunsContained listens on loopback for the contained probe.
+            target_link_libraries(vtextension_process_test PRIVATE ws2_32)
         endif()
         add_dependencies(vtextension_process_test extension_host_probe)
         target_compile_definitions(vtextension_process_test PRIVATE
@@ -245,10 +290,8 @@ if(VTEXTENSION_TESTING AND TARGET vtextension_wasmtime_hosted_engine)
     # run through the protocol.
     add_executable(vtextension_remote_test
         ${PROJECT_SOURCE_DIR}/src/vtextension/test_main.cpp
-        ../host/ExecutorThread_test.cpp
         ../host/HostProcess_test.cpp
         ../host/HostServer_test.cpp
-        ../host/Sandbox_test.cpp
         RegistryRemote_test.cpp
         RemoteBackend_test.cpp
         SharedGuestMemory_test.cpp
@@ -292,8 +335,13 @@ if(VTEXTENSION_TESTING AND TARGET vtextension_wamr_engine)
     # A binary of its own, apart from vtextension_remote_test, as one executable never links both engines: each
     # defines the standard wasm.h C API, which MSVC's linker refuses twice (LNK2005) and an ELF linker silently
     # resolves to whichever engine it meets first. scripts/check-wasm-runtime-containment.py keeps it that way.
+    #
+    # Beside it, the host's tests that need no engine at all (its executor threads and its sandbox): built
+    # wherever vtextension_host is, as WAMR's engine always is, and not only where Wasmtime is found.
     add_executable(vtextension_remote_wamr_test
         ${PROJECT_SOURCE_DIR}/src/vtextension/test_main.cpp
+        ../host/ExecutorThread_test.cpp
+        ../host/Sandbox_test.cpp
         ../wamr/RemoteWamrEngine_test.cpp
     )
     target_link_libraries(vtextension_remote_wamr_test PRIVATE
@@ -352,6 +400,19 @@ if(VTEXTENSION_TESTING AND CONTOUR_WASM_RUNTIME STREQUAL "wasmtime" AND _process
         target_compile_definitions(vtextension_helper_test PRIVATE
             VTEXTENSION_TEST_MODULE_DIR="${VTEXTENSION_TEST_MODULE_DIR}")
     endif()
+    if(WIN32)
+        # The startup imports of the extension host and of the probe, and what the extension host loads as it
+        # starts, loaded contained (process/StartupImports_test.cpp, process/LoaderProbe_test.cpp).
+        target_sources(vtextension_helper_test PRIVATE
+            process/LoaderProbe_test.cpp
+            process/StartupImports_test.cpp
+            process/testing/PeImports_win32.cpp
+            process/testing/PeImports_win32.hpp
+        )
+        add_dependencies(vtextension_helper_test extension_host_loader_probe)
+        target_compile_definitions(vtextension_helper_test PRIVATE
+            VTEXTENSION_LOADER_PROBE_PATH="$<TARGET_FILE:extension_host_loader_probe>")
+    endif()
     add_test(NAME vtextension_helper_test COMMAND vtextension_helper_test)
     if(NOT WIN32)
         # Catch2's TEST_CASE expands __COUNTER__, which Clang flags as a C2y extension under -Werror.
@@ -364,7 +425,7 @@ if(VTEXTENSION_TESTING AND TARGET vtextension_wamr_helper_engine AND _process_so
     # runs WAMR's, its test-only twin contour-extension-host-wamr where it runs another
     # (../../../contour-extension-host). The contract, the bundled extensions and the process cases of
     # vtextension_helper_test, composed by testing/ProcessDefaultBackend.cpp over that helper, locked down where
-    # the build has a sandbox.
+    # the build has a sandbox; and the measurements, so that this helper is measured against WAMR in process.
     set(_wamr_helper contour-extension-host-wamr)
     if(CONTOUR_WASM_RUNTIME STREQUAL "wamr")
         set(_wamr_helper contour-extension-host)
@@ -372,6 +433,7 @@ if(VTEXTENSION_TESTING AND TARGET vtextension_wamr_helper_engine AND _process_so
     add_executable(vtextension_wamr_helper_test
         ${PROJECT_SOURCE_DIR}/src/vtextension/test_main.cpp
         ProcessBackend_test.cpp
+        ProcessMeasure_test.cpp
         ReviewFocusProcess_test.cpp
         WamrHelper_test.cpp
         process/testing/HelperComposition.cpp
@@ -396,6 +458,20 @@ if(VTEXTENSION_TESTING AND TARGET vtextension_wamr_helper_engine AND _process_so
         add_dependencies(vtextension_wamr_helper_test contour_bundled_extensions)
         target_compile_definitions(vtextension_wamr_helper_test PRIVATE
             VTEXTENSION_TEST_MODULE_DIR="${VTEXTENSION_TEST_MODULE_DIR}")
+    endif()
+    if(WIN32)
+        # The startup imports of this extension host and of the probe, and what this extension host loads as it
+        # starts, loaded contained (process/StartupImports_test.cpp, process/LoaderProbe_test.cpp).
+        target_sources(vtextension_wamr_helper_test PRIVATE
+            process/LoaderProbe_test.cpp
+            process/StartupImports_test.cpp
+            process/testing/PeImports_win32.cpp
+            process/testing/PeImports_win32.hpp
+        )
+        add_dependencies(vtextension_wamr_helper_test extension_host_probe extension_host_loader_probe)
+        target_compile_definitions(vtextension_wamr_helper_test PRIVATE
+            VTEXTENSION_PROBE_PATH="$<TARGET_FILE:extension_host_probe>"
+            VTEXTENSION_LOADER_PROBE_PATH="$<TARGET_FILE:extension_host_loader_probe>")
     endif()
     add_test(NAME vtextension_wamr_helper_test COMMAND vtextension_wamr_helper_test)
     if(NOT WIN32)

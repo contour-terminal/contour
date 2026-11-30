@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+#include <vtextension/ExtensionError.hpp>
 #include <vtextension/wasm/remote/HostRefusals.hpp>
 #include <vtextension/wasm/remote/process/ProcessLauncher.hpp>
 #include <vtextension/wasm/remote/proto/LockdownSteps.hpp>
@@ -24,9 +25,14 @@
 using vtextension::wasm::remote::HostRefusal;
 using vtextension::wasm::remote::HostRefusalLog;
 using vtextension::wasm::remote::LastHostRefusal;
+using vtextension::wasm::remote::LineSeverity;
+using vtextension::wasm::remote::lockdownFailureRefusal;
 using vtextension::wasm::remote::refusalLine;
+using vtextension::wasm::remote::refusalPersistence;
+using vtextension::wasm::remote::RefusalPersistence;
 using vtextension::wasm::remote::RefusalSource;
 using vtextension::wasm::remote::refusalSource;
+using vtextension::wasm::remote::unavailableStepLine;
 using vtextension::wasm::remote::process::LaunchError;
 using vtextension::wasm::remote::process::launchErrors;
 using vtextension::wasm::remote::process::launchErrorText;
@@ -41,13 +47,15 @@ struct Lines
 {
     std::mutex mutex;
     std::vector<std::string> written;
+    std::vector<LineSeverity> severities; ///< Each line's, in order.
 
     /// @return A writer appending to these lines.
     [[nodiscard]] HostRefusalLog::Writer writer()
     {
-        return [this](std::string_view line) {
+        return [this](LineSeverity severity, std::string_view line) {
             auto const lock = std::scoped_lock { mutex };
             written.emplace_back(line);
+            severities.push_back(severity);
         };
     }
 };
@@ -100,7 +108,8 @@ TEST_CASE("HostRefusals.lockdownLineNamesTheStep", "[vtextension]")
 {
     for (auto const& row: proto::lockdownSteps())
     {
-        auto const line = refusalLine(HostRefusal::LockdownFailed, row.step);
+        auto const line =
+            refusalLine(HostRefusal::LockdownFailed, proto::LockdownFailure { .step = row.step, .code = 0 });
         INFO(line);
         if (row.step == proto::LockdownStep::None)
         {
@@ -113,16 +122,45 @@ TEST_CASE("HostRefusals.lockdownLineNamesTheStep", "[vtextension]")
             CHECK_FALSE(lowered(line).contains(engine));
     }
     // Any other reason has no step to name.
-    CHECK(refusalLine(HostRefusal::Unsandboxed, proto::LockdownStep::SystemCalls)
+    CHECK(refusalLine(HostRefusal::Unsandboxed,
+                      proto::LockdownFailure { .step = proto::LockdownStep::SystemCalls, .code = 1 })
           == refusalLine(HostRefusal::Unsandboxed));
+
+    // What the step's code says follows the step: the system's word on an errno, read on this side, as a
+    // release build's host has nowhere else to say it.
+    auto const withCode =
+        refusalLine(HostRefusal::LockdownFailed,
+                    proto::LockdownFailure { .step = proto::LockdownStep::SystemCalls, .code = 1 });
+    CHECK(withCode.contains(std::string { proto::lockdownStepText(proto::LockdownStep::SystemCalls) } + " ("
+                            + proto::systemErrorText(1) + ")"));
 
     // The log names the step the first refusal for the reason named.
     auto lines = Lines {};
     auto log = HostRefusalLog { lines.writer() };
-    log.refused(HostRefusal::LockdownFailed, proto::LockdownStep::FileSystem);
-    log.refused(HostRefusal::LockdownFailed, proto::LockdownStep::SystemCalls);
-    CHECK(lines.written
-          == std::vector { refusalLine(HostRefusal::LockdownFailed, proto::LockdownStep::FileSystem) });
+    auto const fileSystem = proto::LockdownFailure { .step = proto::LockdownStep::FileSystem, .code = 13 };
+    log.refused(HostRefusal::LockdownFailed, fileSystem);
+    log.refused(HostRefusal::LockdownFailed,
+                proto::LockdownFailure { .step = proto::LockdownStep::SystemCalls, .code = 1 });
+    CHECK(lines.written == std::vector { refusalLine(HostRefusal::LockdownFailed, fileSystem) });
+}
+
+TEST_CASE("HostRefusals.unavailableStepIsLoggedOnce", "[vtextension]")
+{
+    auto lines = Lines {};
+    auto log = HostRefusalLog { lines.writer() };
+    log.unavailable(proto::LockdownStep::None);
+    log.unavailable(proto::LockdownStep::FileSystem);
+    log.unavailable(proto::LockdownStep::FileSystem);
+    CHECK(lines.written == std::vector { unavailableStepLine(proto::LockdownStep::FileSystem) });
+    // Extensions run: a warning, not an error.
+    CHECK(lines.severities == std::vector { LineSeverity::Warning });
+    auto const& line = lines.written.front();
+    CHECK(line.contains(proto::lockdownStepText(proto::LockdownStep::FileSystem)));
+    for (auto const engine: { "wasm", "wamr", "wasmtime", "webassembly" })
+        CHECK_FALSE(lowered(line).contains(engine));
+    // A value naming no step logs nothing.
+    log.unavailable(static_cast<proto::LockdownStep>(200));
+    CHECK(lines.written.size() == 1);
 }
 
 TEST_CASE("HostRefusals.eachReasonIsLoggedOnce", "[vtextension]")
@@ -160,4 +198,23 @@ TEST_CASE("HostRefusals.oneLineHoweverManyThreadsRefuse", "[vtextension][threadi
             });
     }
     CHECK(lines.written.size() == 1);
+}
+
+TEST_CASE("HostRefusals.primingOutOfMemoryDoesNotLast", "[vtextension]")
+{
+    // A host that could not prepare a thread for want of memory may well prepare it next time: refused for a
+    // reason that does not last. Any other priming failure, and every other step's, lasts.
+    using vtextension::ExtensionError;
+    auto const outOfMemory = lockdownFailureRefusal(
+        { .step = proto::LockdownStep::Priming, .code = std::to_underlying(ExtensionError::OutOfMemory) });
+    CHECK(outOfMemory == HostRefusal::OutOfResources);
+    CHECK(refusalPersistence(outOfMemory) == RefusalPersistence::Transient);
+    auto const unavailable =
+        lockdownFailureRefusal({ .step = proto::LockdownStep::Priming,
+                                 .code = std::to_underlying(ExtensionError::RuntimeUnavailable) });
+    CHECK(unavailable == HostRefusal::LockdownFailed);
+    CHECK(refusalPersistence(unavailable) == RefusalPersistence::Lasting);
+    CHECK(lockdownFailureRefusal({ .step = proto::LockdownStep::SystemCalls,
+                                   .code = std::to_underlying(ExtensionError::OutOfMemory) })
+          == HostRefusal::LockdownFailed);
 }

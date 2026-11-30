@@ -8,6 +8,7 @@
 //   extension_host_probe --receive-grant <helper arguments>
 //   extension_host_probe --receive-grant [--sandboxed] [--outer-filter=K] [--sandbox-op=OP] <helper
 //   arguments> extension_host_probe --mutate <helper arguments> --seed=N
+//   extension_host_probe --contained <helper arguments> --profile-file=PATH --port=N   (Windows)
 //
 // Before it reports, it does to itself what the extension host does: it binds itself to its parent (exiting
 // as the host does if that is not the process named), and caps its resources to its `--data-bytes`.
@@ -15,7 +16,10 @@
 // With --parent, it is a hosting process of its own instead: bound to its parent likewise, it starts a
 // supervisor and has it start the helper executable, as Contour does, and once the helper said Hello sends
 // `helper=<pid>` and `end` lines on its control channel, and then waits for that channel to end -- or to be
-// killed, which is what the tests of a helper outliving its parent do.
+// killed, which is what the tests of a helper outliving its parent do. If it cannot, it says on its stderr
+// which step failed, and whatever the launcher and the connector logged of why (on Windows, the step and the
+// Win32 error of a refused launch). Its parent must allow it children (ChildProcesses::Allowed): Windows'
+// job of one process holds the helper's nested job too.
 //
 // With --receive-grant, it is the helper side of a handle grant: bound to its parent likewise, it reads one
 // Instantiate off its control channel, claims the handle it names, maps it as the object it promises, and
@@ -25,6 +29,19 @@
 //
 // With any of --sandboxed, --outer-filter or --sandbox-op (Linux), it locks itself down as the host does and
 // tries one operation from a thread started before: SandboxProbe.hpp says what it reports.
+//
+// With --contained (Windows), it tries what the extension host's AppContainer must refuse it, bound to its
+// parent likewise, and reports on its control channel: `container=` `yes` or `no` (its token's word) or
+// `unknown`; `profile-file=`, opening PATH (a file of the user's that the parent made) for reading;
+// `connect=`, a TCP connection to 127.0.0.1:N (where the parent listens), given up on as
+// `refused:connect:timeout` after two seconds unanswered; `spawn=`, starting the system's cmd.exe. Each is
+// `ok`, or `refused:<what>:<error>` naming the call that failed and its Win32 error; `null-device=`, opening
+// `NUL` for reading and writing, likewise; `stdin=` what its standard input is (as --report says it), and
+// `stdin-access=` `read-write` where writing to it and reading from it succeed, else the refusal;
+// `channel-pair=`, making a channel pair and moving a byte across it, `ok` or `refused:<step>`. Then,
+// for each variable that names a container folder (ContainerVariables), `value-NAME=` its value; and
+// `window-station=` the name of its window station, asked only uncontained (`not-asked` contained). Then
+// `end`, and it waits for its control channel to end.
 //
 // With --mutate, it is a hostile extension host's memory: it takes the grant of one Instantiate as
 // --receive-grant does, and flips bytes of the whole object at random on a thread of its own while Contour
@@ -36,14 +53,15 @@
 // The report is one `key=value` line each: `cwd=` its working directory, `env=NAME` per environment variable,
 // `stdin=`, `stdout=` and `stderr=` each `null` if it is the null device, `terminal` if a terminal, else
 // `other`; (POSIX) `pid=` its process id and `sid=` its session's; `caps=` `apply` or `skip` as
-// the build caps, and (POSIX) `nproc=` and `data=` its limits, a number or `unlimited`; and `fd=N` per open
-// descriptor (POSIX) or `handle=H:valid|invalid` per --check-handle (Windows); then `end`.
+// the build caps, and (POSIX) `nproc=`, `data=` and `as=` its limits, a number or `unlimited`; and `fd=N` per
+// open descriptor (POSIX) or `handle=H:valid|invalid` per --check-handle (Windows); then `end`.
 #include <core/Clock.hpp>
 
 #include <algorithm>
 #include <array>
 #include <bit>
 #include <charconv>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -51,6 +69,7 @@
 #include <iterator>
 #include <memory>
 #include <optional>
+#include <print>
 #include <random>
 #include <span>
 #include <string>
@@ -62,8 +81,10 @@
 #include <variant>
 #include <vector>
 
+#include <vtextension/ExtensionError.hpp>
 #include <vtextension/wasm/host/HostBootstrap.hpp>
 #include <vtextension/wasm/host/HostProcess.hpp>
+#include <vtextension/wasm/remote/HostRefusals.hpp>
 #include <vtextension/wasm/remote/process/ExtensionHostSupervisor.hpp>
 #include <vtextension/wasm/remote/process/ProcessHostConnector.hpp>
 #include <vtextension/wasm/remote/process/ProcessLauncher.hpp>
@@ -77,7 +98,12 @@
 #include <vtextension/wasm/remote/transport/SharedObject.hpp>
 
 #ifdef _WIN32
+    #include <vtextension/wasm/remote/process/AppContainer_win32.hpp>
+    #include <vtextension/wasm/remote/process/LaunchSpelling_win32.hpp>
+    #include <vtextension/wasm/remote/process/Process_win32.hpp>
+
     #define WIN32_LEAN_AND_MEAN
+    #include <WinSock2.h>
     #include <Windows.h>
 #else
     #include <sys/resource.h>
@@ -217,7 +243,8 @@ enum class StandardStream : uint8_t
             return std::string { "unknown" };
         return limit.rlim_cur == RLIM_INFINITY ? std::string { "unlimited" } : std::to_string(limit.rlim_cur);
     };
-    lines += std::format("nproc={}\ndata={}\n", limitText(RLIMIT_NPROC), limitText(RLIMIT_DATA));
+    lines += std::format(
+        "nproc={}\ndata={}\nas={}\n", limitText(RLIMIT_NPROC), limitText(RLIMIT_DATA), limitText(RLIMIT_AS));
 #endif
     return lines;
 }
@@ -237,6 +264,9 @@ enum class StandardStream : uint8_t
         return ProbeExit::Usage;
     if (!vtextension::wasm::host::bindToParent(parsed->parentProcessId))
         return ProbeExit::ParentGone;
+    // Listed before the control channel is adopted: adopting it opens what its end needs beside the socket
+    // (a kqueue on macOS), which the child was not started with.
+    auto const handles = handleLines(checked);
     auto control = Channel::adopt(parsed->control);
     if (!control)
         return ProbeExit::NoControl;
@@ -251,7 +281,7 @@ enum class StandardStream : uint8_t
                                   sessionLines(),
                                   environmentLines(environment),
                                   capLines(),
-                                  handleLines(checked));
+                                  handles);
     auto const bytes = std::span { reinterpret_cast<uint8_t const*>(text.data()), text.size() };
     if (!control->send(bytes))
         return ProbeExit::ReportFailed;
@@ -264,6 +294,32 @@ enum class StandardStream : uint8_t
     return ProbeExit::Reported;
 }
 
+/// Says on stderr that the --parent mode failed at @p step, so that a test that only sees no helper reported
+/// can say why.
+/// @return @p exit.
+[[nodiscard]] ProbeExit parentFailed(ProbeExit exit, std::string_view step)
+{
+    std::println(stderr, "extension_host_probe --parent: {}", step);
+    return exit;
+}
+
+/// Says @p line on stderr: where the launcher and the connector log why no helper started.
+void sayOnStandardError(std::string_view line)
+{
+    std::println(stderr, "extension_host_probe --parent: {}", line);
+}
+
+/// @return The system's launcher, which says on stderr what it logs.
+[[nodiscard]] std::shared_ptr<vtextension::wasm::remote::process::IProcessLauncher> parentLauncher()
+{
+    namespace process = vtextension::wasm::remote::process;
+#ifdef _WIN32
+    return process::makeWin32ProcessLauncher(process::systemAppContainerApi(), &sayOnStandardError);
+#else
+    return process::makeSystemProcessLauncher();
+#endif
+}
+
 /// Starts a helper as Contour does, says which process it is, then waits for its control channel to end.
 [[nodiscard]] ProbeExit parent(std::span<std::string_view const> arguments)
 {
@@ -272,34 +328,42 @@ enum class StandardStream : uint8_t
     auto const firstOther = std::ranges::find_if(
         arguments, [](std::string_view argument) { return !argument.starts_with("--"); });
     if (firstOther == arguments.end())
-        return ProbeExit::Usage;
+        return parentFailed(ProbeExit::Usage, "no helper executable");
     auto const parsed = parseHelperArguments({ arguments.begin(), firstOther });
     if (!parsed)
-        return ProbeExit::Usage;
+        return parentFailed(ProbeExit::Usage, "its helper arguments do not parse");
     if (!vtextension::wasm::host::bindToParent(parsed->parentProcessId))
-        return ProbeExit::ParentGone;
+        return parentFailed(ProbeExit::ParentGone, "it could not bind itself to its parent");
     auto control = Channel::adopt(parsed->control);
     if (!control)
-        return ProbeExit::NoControl;
+        return parentFailed(ProbeExit::NoControl, "its control channel cannot be adopted");
 
-    auto const recording =
-        std::make_shared<process::testing::RecordingLauncher>(process::makeSystemProcessLauncher());
+    auto const recording = std::make_shared<process::testing::RecordingLauncher>(parentLauncher());
     auto supervisor = process::ExtensionHostSupervisor::start(process::SupervisorConfig {
         .launcher = recording, .clock = &core::defaultSteadyClock(), .teardownGrace = {} });
     if (!supervisor)
-        return ProbeExit::NoHelper;
+        return parentFailed(ProbeExit::NoHelper, "its supervisor did not start");
     auto connector = process::ProcessHostConnector {
         (*supervisor)->mailbox(),
         process::ProcessHostConfig { .helper = std::filesystem::path { *firstOther },
                                      .environment = process::defaultHelperEnvironment(),
                                      .extraArguments = { std::next(firstOther), arguments.end() },
                                      .caps = {},
-                                     .standardError = std::nullopt },
-        vtextension::wasm::remote::errorLogWriter()
+                                     .standardError = std::nullopt,
+                                     // What is proved here is the parent's end, not the helper's confinement;
+                                     // an uncontained helper starts under wine too.
+                                     .isolation = process::ProcessIsolation::None },
+        [](vtextension::wasm::remote::LineSeverity /*severity*/, std::string_view line) {
+            sayOnStandardError(line);
+        }
     };
     auto connection = connector.connect();
-    if (!connection || recording->processIds().empty())
-        return ProbeExit::NoHelper;
+    if (!connection)
+        return parentFailed(
+            ProbeExit::NoHelper,
+            std::format("no helper connected: {}", vtextension::errorText(connection.error())));
+    if (recording->processIds().empty())
+        return parentFailed(ProbeExit::NoHelper, "a helper connected, but none was launched");
     // Told only once the helper bound itself to this process: it says Hello after that, never before.
     auto helperControl = vtextension::wasm::remote::transport::PduStream {
         std::move(connection->control),
@@ -308,12 +372,14 @@ enum class StandardStream : uint8_t
         vtextension::wasm::remote::proto::PduLimits {}
     };
     auto const hello = helperControl.receive();
-    if (!hello || !std::holds_alternative<vtextension::wasm::remote::proto::Hello>(*hello))
-        return ProbeExit::NoHelper;
+    if (!hello)
+        return parentFailed(ProbeExit::NoHelper, "its helper's control channel ended before Hello");
+    if (!std::holds_alternative<vtextension::wasm::remote::proto::Hello>(*hello))
+        return parentFailed(ProbeExit::NoHelper, "its helper's first PDU is not Hello");
 
     auto const text = std::format("helper={}\nend\n", recording->processIds().front());
     if (!control->send(std::span { reinterpret_cast<uint8_t const*>(text.data()), text.size() }))
-        return ProbeExit::ReportFailed;
+        return parentFailed(ProbeExit::ReportFailed, "the helper's process id could not be sent");
     auto buffer = std::array<uint8_t, 64> {};
     while (control->receiveSome(buffer))
     {
@@ -480,6 +546,281 @@ constexpr auto Seed = std::string_view { "--seed=" };
                                                                           : ProbeExit::ReportFailed;
 }
 
+#ifdef _WIN32
+/// The prefix of the option naming the user's file --contained tries to open.
+constexpr auto ProfileFile = std::string_view { "--profile-file=" };
+
+/// The prefix of the option naming the loopback port --contained tries to connect to.
+constexpr auto Port = std::string_view { "--port=" };
+
+/// How long --contained waits for its loopback connection: one the container's filter drops is never
+/// answered.
+constexpr auto ConnectPatience = std::chrono::seconds { 2 };
+
+/// What --contained reports for a connection still unanswered after ConnectPatience.
+constexpr auto ConnectTimedOut = std::string_view { "refused:connect:timeout" };
+
+/// @return `refused:<what>:<error>`: the call @p what failed with the Win32 error @p error.
+[[nodiscard]] std::string refusedBy(std::string_view what, DWORD error)
+{
+    return std::format("refused:{}:{}", what, error);
+}
+
+/// @return Whether this process's token is an AppContainer's: `yes`, `no`, or `unknown`.
+[[nodiscard]] std::string_view containerOf()
+{
+    auto isAppContainer = DWORD { 0 };
+    auto length = DWORD { 0 };
+    if (!::GetTokenInformation(::GetCurrentProcessToken(),
+                               TokenIsAppContainer,
+                               &isAppContainer,
+                               sizeof(isAppContainer),
+                               &length))
+        return "unknown";
+    return isAppContainer != 0 ? "yes" : "no";
+}
+
+/// @return What opening @p path for reading came to.
+[[nodiscard]] std::string openFile(std::string_view path)
+{
+    auto const wide = std::filesystem::path { std::u8string { path.begin(), path.end() } };
+    auto* const file = ::CreateFileW(
+        wide.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+        return refusedBy("CreateFileW", ::GetLastError());
+    ::CloseHandle(file);
+    return "ok";
+}
+
+/// @return What opening the null device for reading and writing came to.
+[[nodiscard]] std::string openNullDevice()
+{
+    auto* const device = ::CreateFileW(L"NUL",
+                                       GENERIC_READ | GENERIC_WRITE,
+                                       FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                       nullptr,
+                                       OPEN_EXISTING,
+                                       0,
+                                       nullptr);
+    if (device == INVALID_HANDLE_VALUE)
+        return refusedBy("CreateFileW", ::GetLastError());
+    ::CloseHandle(device);
+    return "ok";
+}
+
+/// @return What writing a byte to its standard input, then reading one from it, came to: `read-write` where
+///         both succeed, as they do on the null device the launcher gives it.
+[[nodiscard]] std::string standardInputAccess()
+{
+    auto* const input = ::GetStdHandle(STD_INPUT_HANDLE);
+    auto written = DWORD { 0 };
+    if (::WriteFile(input, "x", 1, &written, nullptr) == FALSE)
+        return refusedBy("WriteFile", ::GetLastError());
+    auto buffer = std::array<char, 1> {};
+    auto read = DWORD { 0 };
+    if (::ReadFile(input, buffer.data(), static_cast<DWORD>(buffer.size()), &read, nullptr) == FALSE)
+        return refusedBy("ReadFile", ::GetLastError());
+    return "read-write";
+}
+
+/// @return What connecting to 127.0.0.1:@p port came to.
+[[nodiscard]] std::string connectLoopback(uint16_t port)
+{
+    auto data = WSADATA {};
+    if (auto const error = ::WSAStartup(MAKEWORD(2, 2), &data); error != 0)
+        return refusedBy("WSAStartup", static_cast<DWORD>(error));
+    auto const result = [port] {
+        auto const socket = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (std::cmp_equal(socket, INVALID_SOCKET))
+            return refusedBy("socket", static_cast<DWORD>(::WSAGetLastError()));
+        auto const connected = [&] {
+            // Not blocking, so that a connection the container's filter drops silently -- which a blocking
+            // connect waits out for some twenty seconds before WSAETIMEDOUT -- is given up on after
+            // ConnectPatience, and every row after it is still reported.
+            auto nonBlocking = u_long { 1 };
+            if (::ioctlsocket(socket, FIONBIO, &nonBlocking) != 0)
+                return refusedBy("ioctlsocket", static_cast<DWORD>(::WSAGetLastError()));
+            auto address = sockaddr_in {};
+            address.sin_family = AF_INET;
+            address.sin_port = ::htons(port);
+            address.sin_addr.s_addr = ::htonl(INADDR_LOOPBACK);
+            if (::connect(socket, reinterpret_cast<sockaddr const*>(&address), sizeof(address)) == 0)
+                return std::string { "ok" };
+            if (auto const error = ::WSAGetLastError(); error != WSAEWOULDBLOCK)
+                return refusedBy("connect", static_cast<DWORD>(error));
+            auto writable = fd_set {};
+            FD_ZERO(&writable);
+            FD_SET(socket, &writable);
+            auto failed = writable;
+            auto timeout = timeval { .tv_sec = static_cast<long>(ConnectPatience.count()), .tv_usec = 0 };
+            auto const ready = ::select(0, nullptr, &writable, &failed, &timeout);
+            if (ready == SOCKET_ERROR)
+                return refusedBy("select", static_cast<DWORD>(::WSAGetLastError()));
+            if (ready == 0)
+                return std::string { ConnectTimedOut };
+            if (FD_ISSET(socket, &writable))
+                return std::string { "ok" };
+            auto error = 0;
+            auto length = static_cast<int>(sizeof(error));
+            if (::getsockopt(socket, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&error), &length) != 0)
+                return refusedBy("getsockopt", static_cast<DWORD>(::WSAGetLastError()));
+            return refusedBy("connect", static_cast<DWORD>(error));
+        }();
+        ::closesocket(socket);
+        return connected;
+    }();
+    ::WSACleanup();
+    return result;
+}
+
+/// @return What starting the system's cmd.exe came to; a child that started is ended at once.
+[[nodiscard]] std::string spawnProcess()
+{
+    auto directory = std::wstring(MAX_PATH, L'\0');
+    auto const length = ::GetSystemDirectoryW(directory.data(), static_cast<UINT>(directory.size()));
+    if (length == 0 || length >= directory.size())
+        return refusedBy("GetSystemDirectoryW", ::GetLastError());
+    directory.resize(length);
+    auto const program = directory + L"\\cmd.exe";
+    auto commandLine = std::wstring { L"cmd.exe /c exit 0" };
+    auto startup = STARTUPINFOW {};
+    startup.cb = sizeof(startup);
+    auto info = PROCESS_INFORMATION {};
+    if (!::CreateProcessW(program.c_str(),
+                          commandLine.data(),
+                          nullptr,
+                          nullptr,
+                          FALSE,
+                          CREATE_NO_WINDOW,
+                          nullptr,
+                          nullptr,
+                          &startup,
+                          &info))
+        return refusedBy("CreateProcessW", ::GetLastError());
+    ::TerminateProcess(info.hProcess, 0);
+    ::CloseHandle(info.hThread);
+    ::CloseHandle(info.hProcess);
+    return "ok";
+}
+
+/// @return The name of this process's window station; `not-asked` contained, `unknown` where the system named
+///         none. user32 is loaded only here, at run time, and only uncontained: a contained process may be
+///         refused the window station, and user32 imported would end it before its main()
+///         (STATUS_DLL_INIT_FAILED) -- which is what this tells a CI run about.
+[[nodiscard]] std::string windowStationOf(std::string_view container)
+{
+    if (container != "no")
+        return "not-asked";
+    auto* const user32 = ::LoadLibraryExW(L"user32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (user32 == nullptr)
+        return refusedBy("LoadLibraryExW", ::GetLastError());
+    auto const getStation = reinterpret_cast<decltype(&::GetProcessWindowStation)>(
+        ::GetProcAddress(user32, "GetProcessWindowStation"));
+    auto const getInformation = reinterpret_cast<decltype(&::GetUserObjectInformationW)>(
+        ::GetProcAddress(user32, "GetUserObjectInformationW"));
+    if (getStation == nullptr || getInformation == nullptr)
+        return "unknown";
+    auto* const station = getStation();
+    auto name = std::wstring(256, L'\0');
+    auto length = DWORD { 0 };
+    if (station == nullptr
+        || !getInformation(
+            station, UOI_NAME, name.data(), static_cast<DWORD>(name.size() * sizeof(wchar_t)), &length))
+        return "unknown";
+    name.resize(::wcsnlen(name.c_str(), name.size()));
+    auto const utf8 = std::filesystem::path { name }.u8string();
+    return std::string { utf8.begin(), utf8.end() };
+}
+
+/// @return What making a channel pair in this process, and moving a byte from one end to the other, came
+///         to: `ok`, or `refused:<what>` naming the step that failed. The hostile test host relays through
+///         such a pair from inside the extension host's container.
+[[nodiscard]] std::string channelPairReport()
+{
+    auto pair = vtextension::wasm::remote::transport::makeChannelPair();
+    if (!pair)
+        return "refused:makeChannelPair";
+    auto const sent = std::array<uint8_t, 1> { 0x2A };
+    if (!pair->helper.send(sent))
+        return "refused:send";
+    auto received = std::array<uint8_t, 1> {};
+    auto const count = pair->parent.receiveSome(received);
+    if (!count || *count != received.size() || received != sent)
+        return "refused:receive";
+    return "ok";
+}
+
+/// @return One report line per ContainerVariables row: `value-NAME=` its value, empty if it has none. Where
+///         it should point is the parent's to know, not this process's to judge.
+[[nodiscard]] std::string containerVariablesReport()
+{
+    auto text = std::string {};
+    for (auto const& variable: vtextension::wasm::remote::process::ContainerVariables)
+    {
+        auto const name = std::wstring { variable.name.begin(), variable.name.end() };
+        auto value = std::wstring(::GetEnvironmentVariableW(name.c_str(), nullptr, 0), L'\0');
+        auto const length =
+            ::GetEnvironmentVariableW(name.c_str(), value.data(), static_cast<DWORD>(value.size()));
+        value.resize(length < value.size() ? length : 0);
+        auto const utf8 = std::filesystem::path { value }.u8string();
+        text += std::format("value-{}={}\n", variable.name, std::string { utf8.begin(), utf8.end() });
+    }
+    return text;
+}
+
+/// Tries what an AppContainer must refuse, reports how each went, then waits for its control channel to end.
+[[nodiscard]] ProbeExit contained(std::span<std::string_view const> arguments)
+{
+    auto helperArguments = std::vector<std::string_view> {};
+    auto profileFile = std::optional<std::string_view> {};
+    auto port = std::optional<uint16_t> {};
+    for (auto const argument: arguments)
+    {
+        if (argument.starts_with(ProfileFile))
+            profileFile = argument.substr(ProfileFile.size());
+        else if (argument.starts_with(Port))
+        {
+            auto const digits = argument.substr(Port.size());
+            auto value = uint16_t {};
+            if (std::from_chars(digits.data(), digits.data() + digits.size(), value).ec != std::errc {})
+                return ProbeExit::Usage;
+            port = value;
+        }
+        else
+            helperArguments.push_back(argument);
+    }
+    auto const parsed = parseHelperArguments(helperArguments);
+    if (!parsed || !profileFile || !port)
+        return ProbeExit::Usage;
+    if (!vtextension::wasm::host::bindToParent(parsed->parentProcessId))
+        return ProbeExit::ParentGone;
+    auto control = Channel::adopt(parsed->control);
+    if (!control)
+        return ProbeExit::NoControl;
+    auto const container = containerOf();
+    auto const text =
+        std::format("container={}\nprofile-file={}\nconnect={}\nspawn={}\nnull-device={}\nstdin={}\n"
+                    "stdin-access={}\nchannel-pair={}\n{}window-station={}\nend\n",
+                    container,
+                    openFile(*profileFile),
+                    connectLoopback(*port),
+                    spawnProcess(),
+                    openNullDevice(),
+                    deviceOf(StandardStream::Input),
+                    standardInputAccess(),
+                    channelPairReport(),
+                    containerVariablesReport(),
+                    windowStationOf(container));
+    if (!sendText(*control, text))
+        return ProbeExit::ReportFailed;
+    auto buffer = std::array<uint8_t, 64> {};
+    while (control->receiveSome(buffer))
+    {
+    }
+    return ProbeExit::Reported;
+}
+#endif
+
 } // namespace
 
 // The third parameter is what POSIX systems pass and Windows' C runtime passes too: the environment, read
@@ -497,8 +838,9 @@ int main(int argc, char const* argv[], char const* envp[])
             return parent(rest);
         if (arguments.front() == "--receive-grant")
         {
-// Where this build has the Linux sandbox (PlatformSandbox::Linux): what the sandboxed mode is made of.
-#if CONTOUR_PLATFORM_SANDBOX == 1
+// Where this build has the Linux, the FreeBSD or the macOS sandbox (PlatformSandbox::Linux, ::FreeBSD,
+// ::MacOS): what the sandboxed mode is made of.
+#if CONTOUR_PLATFORM_SANDBOX == 1 || CONTOUR_PLATFORM_SANDBOX == 2 || CONTOUR_PLATFORM_SANDBOX == 3
             namespace testing = vtextension::wasm::remote::process::testing;
             if (testing::asksForSandboxProbe(rest))
                 return static_cast<ProbeExit>(testing::runSandboxProbe(rest));
@@ -507,6 +849,10 @@ int main(int argc, char const* argv[], char const* envp[])
         }
         if (arguments.front() == "--mutate")
             return mutate(rest);
+#ifdef _WIN32
+        if (arguments.front() == "--contained")
+            return contained(rest);
+#endif
         return ProbeExit::Usage;
     }();
     if (exit == ProbeExit::ParentGone)

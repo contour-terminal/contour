@@ -45,6 +45,7 @@
 #include <vtextension/wasm/remote/transport/ControlPage.hpp>
 #include <vtextension/wasm/remote/transport/HelperArguments.hpp>
 #include <vtextension/wasm/remote/transport/WakeSignal.hpp>
+#include <vtextension/wasm/testing/Wine.hpp>
 
 #ifdef _WIN32
     #define WIN32_LEAN_AND_MEAN
@@ -139,6 +140,28 @@ struct ProbeOptions
 
 } // namespace
 
+TEST_CASE("ProcessLauncher.exitStatusSaysWhyWhereItKnows", "[vtextension]")
+{
+    struct Row
+    {
+        ExitStatus status;
+        std::string_view text;
+    };
+    auto const rows = std::to_array<Row>({
+        { .status = process::LostExitStatus, .text = "its exit status was lost" },
+        { .status = { .kind = ExitKind::Exited, .value = 3 }, .text = "exit code 3" },
+        { .status = { .kind = ExitKind::Signalled, .value = 9 }, .text = "signal 9" },
+        // A process that really exits with 0xFFFFFFFF is not one whose status was lost.
+        { .status = { .kind = ExitKind::Exited, .value = -1 }, .text = "exit code 0xFFFFFFFF" },
+        { .status = { .kind = ExitKind::Exited, .value = static_cast<int>(0xC0000005U) },
+          .text = "exit code 0xC0000005" },
+        { .status = { .kind = ExitKind::Exited, .value = static_cast<int>(0xC0000142U) },
+          .text = "exit code 0xC0000142: a library it loads failed to initialise (STATUS_DLL_INIT_FAILED)" },
+    });
+    for (auto const& row: rows)
+        CHECK(process::exitStatusText(row.status) == row.text);
+}
+
 TEST_CASE("ProcessLauncher.childGetsACleanEnvironment", "[vtextension]")
 {
     auto const leak = core::testing::ScopedEnv { "VTEXTENSION_LEAK", "1" };
@@ -150,7 +173,7 @@ TEST_CASE("ProcessLauncher.childGetsACleanEnvironment", "[vtextension]")
     auto names = valuesOf(*report, "env=");
 #ifdef _WIN32
     // Wine adds its own variables to every process it starts, whatever block it was given; Windows adds none.
-    if (::GetProcAddress(::GetModuleHandleW(L"ntdll.dll"), "wine_get_version") != nullptr)
+    if (vtextension::wasm::testing::runsOnWine())
         std::erase_if(names, [](std::string const& name) {
             return name.starts_with("WINE") || name == "SystemDrive" || name == "SystemRoot"
                    || name == "PROCESSOR_ARCHITECTURE";
@@ -619,7 +642,11 @@ TEST_CASE("HostBootstrap.capsHold", "[vtextension]")
     CHECK(valuesOf(*report, "nproc=") == std::vector<std::string> { "0" });
     CHECK(valuesOf(*report, "data=") == std::vector<std::string> { std::to_string(ProbeDataBytes) });
 #elifdef __FreeBSD__
-    CHECK(valuesOf(*report, "nproc=") == std::vector<std::string> { "0" });
+    // FreeBSD reads a process limit of 0 as none at all, so 1, which the user's count is at already.
+    CHECK(valuesOf(*report, "nproc=") == std::vector<std::string> { "1" });
+    CHECK(valuesOf(*report, "as=")
+          == std::vector<std::string> {
+              std::to_string(vtextension::wasm::host::addressSpaceCap(ProbeDataBytes)) });
 #endif
 }
 

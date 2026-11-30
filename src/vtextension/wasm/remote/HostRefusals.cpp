@@ -12,6 +12,8 @@
 #include <string_view>
 #include <utility>
 
+#include <vtextension/ExtensionError.hpp>
+#include <vtextension/wasm/remote/WarningLog.hpp>
 #include <vtextension/wasm/remote/process/ProcessLauncher.hpp>
 #include <vtextension/wasm/remote/proto/LockdownSteps.hpp>
 
@@ -48,10 +50,39 @@ namespace
                                   "requires, and was refused. Extensions do not run." },
     };
     static_assert(std::to_underlying(LastHostRefusal) < 32, "a bit per reason in HostRefusalLog's word");
+    static_assert(std::to_underlying(proto::LastLockdownStep) < 32,
+                  "a bit per step in HostRefusalLog's word of unavailable steps");
+
+    /// A confinement failure a host started again may not meet, and the reason it is refused for instead of
+    /// the lasting `LockdownFailed`.
+    struct TransientLockdownFailure
+    {
+        proto::LockdownStep step; ///< The step.
+        uint32_t code;            ///< Its code, as the step's row reads it.
+        HostRefusal refusal;      ///< The reason, one that is `Transient`.
+    };
+
+    /// The failures that do not last: preparing a thread while the system was out of memory.
+    constexpr auto TransientLockdownFailures = std::array {
+        TransientLockdownFailure { .step = proto::LockdownStep::Priming,
+                                   .code = std::to_underlying(ExtensionError::OutOfMemory),
+                                   .refusal = HostRefusal::OutOfResources },
+    };
+    static_assert(std::ranges::all_of(TransientLockdownFailures,
+                                      [](TransientLockdownFailure const& row) {
+                                          return refusalPersistence(row.refusal)
+                                                 == RefusalPersistence::Transient;
+                                      }),
+                  "a transient lockdown failure is refused for a transient reason");
 
     /// The line for a host that could not confine itself, around the step it named.
     constexpr auto LockdownStepLine = std::string_view {
         "The extension host could not confine itself, and was refused: {}. Extensions do not run."
+    };
+
+    /// The line for hosts that run confined without a step their system lacks, around that step.
+    constexpr auto UnavailableStepLine = std::string_view {
+        "The extension host runs confined, but this system lacks part of its sandbox: {}. Extensions run."
     };
 
     /// The line for a host that could not be started for a reason the launcher's table does not name.
@@ -93,11 +124,24 @@ std::string refusalLine(HostRefusal refusal)
     return std::string { UnnamedLaunchLine };
 }
 
-std::string refusalLine(HostRefusal refusal, proto::LockdownStep failedStep)
+std::string refusalLine(HostRefusal refusal, proto::LockdownFailure failure)
 {
-    if (refusal == HostRefusal::LockdownFailed && failedStep != proto::LockdownStep::None)
-        return std::format(LockdownStepLine, proto::lockdownStepText(failedStep));
+    if (refusal == HostRefusal::LockdownFailed && failure.step != proto::LockdownStep::None)
+        return std::format(LockdownStepLine, proto::lockdownFailureText(failure));
     return refusalLine(refusal);
+}
+
+HostRefusal lockdownFailureRefusal(proto::LockdownFailure failure) noexcept
+{
+    for (auto const& row: TransientLockdownFailures)
+        if (row.step == failure.step && row.code == failure.code)
+            return row.refusal;
+    return HostRefusal::LockdownFailed;
+}
+
+std::string unavailableStepLine(proto::LockdownStep step)
+{
+    return std::format(UnavailableStepLine, proto::lockdownStepText(step));
 }
 
 HostRefusalLog::HostRefusalLog(Writer writer): _writer { std::move(writer) }
@@ -106,21 +150,36 @@ HostRefusalLog::HostRefusalLog(Writer writer): _writer { std::move(writer) }
 
 void HostRefusalLog::refused(HostRefusal refusal)
 {
-    refused(refusal, proto::LockdownStep::None);
+    refused(refusal, proto::LockdownFailure { .step = proto::LockdownStep::None, .code = 0 });
 }
 
-void HostRefusalLog::refused(HostRefusal refusal, proto::LockdownStep failedStep)
+void HostRefusalLog::refused(HostRefusal refusal, proto::LockdownFailure failure)
 {
     auto const bit = uint32_t { 1 } << std::to_underlying(refusal);
     if ((_logged.fetch_or(bit) & bit) != 0)
         return;
-    _writer(refusalLine(refusal, failedStep));
+    _writer(LineSeverity::Error, refusalLine(refusal, failure));
 }
 
-HostRefusalLog::Writer errorLogWriter()
+void HostRefusalLog::unavailable(proto::LockdownStep step)
 {
-    return [](std::string_view line) {
-        errorLog()("{}", line);
+    if (step == proto::LockdownStep::None
+        || std::to_underlying(step) > std::to_underlying(proto::LastLockdownStep))
+        return;
+    auto const bit = uint32_t { 1 } << std::to_underlying(step);
+    if ((_unavailable.fetch_or(bit) & bit) != 0)
+        return;
+    _writer(LineSeverity::Warning, unavailableStepLine(step));
+}
+
+HostRefusalLog::Writer logWriter()
+{
+    return [](LineSeverity severity, std::string_view line) {
+        switch (severity)
+        {
+            case LineSeverity::Warning: warningLog()("{}", line); return;
+            case LineSeverity::Error: errorLog()("{}", line); return;
+        }
     };
 }
 

@@ -69,6 +69,10 @@ namespace
     {
         if (hello.version != proto::ProtocolVersion)
             return HostRefusal::ProtocolVersion;
+        // A failure the next host may not meet is refused for a reason that does not last.
+        if (hello.lockdown == proto::LockdownState::Failed)
+            return lockdownFailureRefusal(
+                proto::LockdownFailure { .step = hello.failedStep, .code = hello.failureCode });
         return lockdownRefusalOf(hello.lockdown, requirement);
     }
 
@@ -119,10 +123,13 @@ std::expected<std::shared_ptr<HelperIncarnation>, ExtensionError> HelperIncarnat
         auto const& said = std::get<proto::Hello>(*hello);
         if (auto const refusal = refusalOf(said, policy.lockdown))
         {
-            refusals.refused(*refusal, said.failedStep);
+            refusals.refused(*refusal,
+                             proto::LockdownFailure { .step = said.failedStep, .code = said.failureCode });
             connector.refused(*refusal);
             return false;
         }
+        // Confined, but by less than the sandbox could: said once, however many hosts say it.
+        refusals.unavailable(said.unavailableStep);
         incarnation->_memoryMode = said.memoryMode;
         auto request = runtime;
         request.runtimeId = RuntimeId;

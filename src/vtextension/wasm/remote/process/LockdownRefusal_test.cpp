@@ -119,7 +119,7 @@ TEST_CASE("HelperIncarnation.olderHostIsRefusedForItsVersion", "[vtextension][re
         .launcher = fake, .clock = &clock, .teardownGrace = std::chrono::milliseconds { 0 } });
     REQUIRE(supervisor.has_value());
     auto lines = std::make_shared<std::vector<std::string>>();
-    auto const writer = [lines](std::string_view line) {
+    auto const writer = [lines](vtextension::wasm::remote::LineSeverity /*severity*/, std::string_view line) {
         lines->emplace_back(line);
     };
     {
@@ -145,7 +145,7 @@ TEST_CASE("ProcessHostConnector.lockdownFailureIsNotRelaunched", "[vtextension][
     // Contour's error log, which the connector and the backend both write to; read once both are gone, as
     // they write on this thread.
     auto lines = std::make_shared<std::vector<std::string>>();
-    auto const writer = [lines](std::string_view line) {
+    auto const writer = [lines](vtextension::wasm::remote::LineSeverity /*severity*/, std::string_view line) {
         lines->emplace_back(line);
     };
     {
@@ -170,6 +170,9 @@ TEST_CASE("ProcessHostConnector.lockdownFailureIsNotRelaunched", "[vtextension][
         }
         CHECK(fake->launches().size() == 1);
     }
-    // Said once, naming the step the host failed at.
-    CHECK(*lines == std::vector<std::string> { refusalLine(HostRefusal::LockdownFailed, FailedStep) });
+    // Said once, naming the step the host failed at, and what the system said of it.
+    CHECK(*lines
+          == std::vector<std::string> {
+              refusalLine(HostRefusal::LockdownFailed,
+                          proto::LockdownFailure { .step = FailedStep, .code = FailureCode }) });
 }

@@ -53,7 +53,9 @@
     #include <vtextension/wasm/remote/transport/testing/HandleCopies.hpp>
 #endif
 #include <vtextension/wasm/testing/HostedEngine.hpp>
+#include <vtextension/wasm/testing/PreparationHookEngine.hpp>
 #include <vtextension/wasm/testing/RenderMeasurement.hpp>
+#include <vtextension/wasm/testing/Wine.hpp>
 
 #ifdef _WIN32
     #define WIN32_LEAN_AND_MEAN
@@ -97,6 +99,7 @@ using vtextension::wasm::remote::MaxLaneChannels;
 using vtextension::wasm::remote::refusalLine;
 using vtextension::wasm::remote::RemoteKindState;
 using vtextension::wasm::remote::StepWatch;
+using vtextension::wasm::remote::unavailableStepLine;
 using vtextension::wasm::remote::transport::Channel;
 using vtextension::wasm::remote::transport::makeChannelPair;
 using vtextension::wasm::remote::transport::PduStream;
@@ -911,9 +914,19 @@ TEST_CASE("RemoteBackend.refusedHelloIsLoggedOncePerReason", "[vtextension][remo
     failed.lockdown = proto::LockdownState::Failed;
     failed.failedStep = proto::LockdownStep::FileSystem;
     failed.failureCode = 13;
+    // A host that could not prepare a thread to run guests says so in a Hello of its own.
+    auto unprimed = HonestHello;
+    unprimed.lockdown = proto::LockdownState::Failed;
+    unprimed.failedStep = proto::LockdownStep::Priming;
+    unprimed.failureCode = std::to_underlying(ExtensionError::RuntimeUnavailable);
+    // One that could not for want of memory is refused for a reason the next host may not share.
+    auto starved = unprimed;
+    starved.failureCode = std::to_underlying(ExtensionError::OutOfMemory);
     auto const rows = std::array {
         RefusalRow { versioned, LockdownRequirement::AcceptUnsandboxed, HostRefusal::ProtocolVersion },
         RefusalRow { failed, LockdownRequirement::AcceptUnsandboxed, HostRefusal::LockdownFailed },
+        RefusalRow { unprimed, LockdownRequirement::AcceptUnsandboxed, HostRefusal::LockdownFailed },
+        RefusalRow { starved, LockdownRequirement::AcceptUnsandboxed, HostRefusal::OutOfResources },
         RefusalRow { HonestHello, LockdownRequirement::RequireLockedDown, HostRefusal::Unsandboxed },
     };
     auto const runtime = proto::CreateRuntime {
@@ -929,7 +942,8 @@ TEST_CASE("RemoteBackend.refusedHelloIsLoggedOncePerReason", "[vtextension][remo
             });
         auto lines = std::vector<std::string> {};
         // One log, as one backend has: the same host refused again says nothing new.
-        auto refusals = HostRefusalLog { [&lines](std::string_view line) { lines.emplace_back(line); } };
+        auto refusals = HostRefusalLog { [&lines](vtextension::wasm::remote::LineSeverity /*severity*/,
+                                                  std::string_view line) { lines.emplace_back(line); } };
         for ([[maybe_unused]] auto const attempt: { 1, 2 })
         {
             auto const connected = HelperIncarnation::connect(
@@ -937,11 +951,99 @@ TEST_CASE("RemoteBackend.refusedHelloIsLoggedOncePerReason", "[vtextension][remo
             REQUIRE_FALSE(connected.has_value());
             CHECK(connected.error() == ExtensionError::HostUnavailable);
         }
-        // A host that failed to confine itself is refused naming the step it failed at.
-        CHECK(lines == std::vector<std::string> { refusalLine(row.refusal, row.hello.failedStep) });
+        // A host that failed to confine itself is refused naming the step it failed at, and what its code
+        // says: what the system said, or what the engine did -- in release builds the only place it is seen.
+        CHECK(lines
+              == std::vector<std::string> { refusalLine(
+                  row.refusal,
+                  proto::LockdownFailure { .step = row.hello.failedStep, .code = row.hello.failureCode }) });
         // The connector hears of every refusal, and may keep one that every host it starts would share.
         CHECK(connector->refusals() == std::vector<HostRefusal> { row.refusal, row.refusal });
     }
+}
+
+TEST_CASE("RemoteBackend.unavailableStepIsLoggedOnceAndServed", "[vtextension][remote]")
+{
+    // A host confined without what its system lacks is driven, and the lack logged once, however many say it.
+    auto said = HonestHello;
+    said.unavailableStep = proto::LockdownStep::FileSystem;
+    auto const connector =
+        std::make_shared<ScriptedConnector>([said](HelperEnds& ends, std::size_t /*connection*/) {
+            if (!ends.send(said))
+                return;
+            if (auto const create = ends.receive<proto::CreateRuntime>())
+                std::ignore = ends.send(
+                    proto::RuntimeCreated { .runtimeId = create->runtimeId, .error = std::nullopt });
+            ends.drain();
+        });
+    auto const runtime = proto::CreateRuntime {
+        .runtimeId = HelperIncarnation::RuntimeId, .memoryBytes = 65536, .stackBytes = 65536, .functions = {}
+    };
+    auto lines = std::vector<std::string> {};
+    auto refusals = HostRefusalLog { [&lines](vtextension::wasm::remote::LineSeverity /*severity*/,
+                                              std::string_view line) { lines.emplace_back(line); } };
+    for ([[maybe_unused]] auto const attempt: { 1, 2 })
+    {
+        auto const connected = HelperIncarnation::connect(
+            *connector,
+            runtime,
+            HelperPolicy { .timeouts = {}, .lockdown = LockdownRequirement::AcceptUnsandboxed },
+            refusals);
+        CHECK(connected.has_value());
+    }
+    CHECK(lines == std::vector { unavailableStepLine(proto::LockdownStep::FileSystem) });
+    CHECK(lines.front().contains(proto::lockdownStepText(proto::LockdownStep::FileSystem)));
+    CHECK(connector->refusals().empty());
+}
+
+TEST_CASE("RemoteBackend.hostShortOfMemoryAsItPrimesIsRetried", "[vtextension][remote]")
+{
+    // A real host in this process whose engine runs out of memory preparing its threads (injected at the
+    // engine's own seam, prepareThread()): its server says so in a Failed Hello at Priming, and Contour
+    // refuses it for a reason that does not last -- so the next load starts a host again.
+    struct RecordingConnector final: IHostConnector
+    {
+        InProcessHostConnector hosts;
+        std::mutex mutex;
+        std::vector<HostRefusal> seen;
+
+        explicit RecordingConnector(vtextension::wasm::host::EngineFactory engines):
+            hosts { std::move(engines), HostServerConfig {} }
+        {
+        }
+        [[nodiscard]] std::expected<HostConnection, ExtensionError> connect() override
+        {
+            return hosts.connect();
+        }
+        void refused(HostRefusal refusal) override
+        {
+            auto const lock = std::scoped_lock { mutex };
+            seen.push_back(refusal);
+        }
+    };
+    auto const starved = [] {
+        return std::make_unique<vtextension::wasm::testing::PreparationHookEngine>(
+            vtextension::wasm::testing::makeHostedEngine(proto::MemoryMode::Copy),
+            []() -> std::expected<void, ExtensionError> {
+                return std::unexpected(ExtensionError::OutOfMemory);
+            });
+    };
+    auto const connector = std::make_shared<RecordingConnector>(starved);
+    auto const backend = makeRemoteBackend(
+        makeRemoteKindState(),
+        BackendConfig {
+            .timeouts = {}, .connector = connector, .lockdown = LockdownRequirement::AcceptUnsandboxed });
+    auto const runtime = contract::createRuntime(*backend);
+    for ([[maybe_unused]] auto const attempt: { 1, 2 })
+    {
+        auto const module = runtime->load(ModuleIdentity {}, toModule(PeekModule));
+        REQUIRE_FALSE(module.has_value());
+        CHECK(module.error() == ExtensionError::HostUnavailable);
+    }
+    auto const lock = std::scoped_lock { connector->mutex };
+    CHECK(connector->seen == std::vector { HostRefusal::OutOfResources, HostRefusal::OutOfResources });
+    CHECK(vtextension::wasm::remote::refusalPersistence(HostRefusal::OutOfResources)
+          == vtextension::wasm::remote::RefusalPersistence::Transient);
 }
 
 TEST_CASE("RemoteBackend.eachStepIsWatched", "[vtextension][remote]")
@@ -2277,6 +2379,8 @@ TEST_CASE("RemoteBackend.instancesHoldNoDescriptor", "[vtextension][remote]")
 {
     // Every object's handle is closed once granted, by the parent and by a host in this process alike: a
     // thousand live instances hold no handle, and once let go leave as many open as before.
+    if (vtextension::wasm::testing::runsOnWine())
+        SKIP("wine's GetProcessHandleCount() reads 0, whatever the process holds");
     constexpr auto Instances = 1000;
     auto const backend = makeBackend(makeConnector());
     auto const runtime = contract::createRuntime(*backend, OnePageLimits);
