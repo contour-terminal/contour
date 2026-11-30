@@ -13,6 +13,7 @@
 // ExtensionError::Trapped, as the Canonical ABI traps.
 #pragma once
 
+#include <core/Assert.hpp>
 #include <core/Flags.hpp>
 
 #include <algorithm>
@@ -235,6 +236,27 @@ namespace detail
             [&](uint32_t length) { return PointerAndLength { .pointer = *pointer, .length = length }; });
     }
 
+    /// Allocates the contents of a string or list in the guest, for every value lowered: a host function's
+    /// result, and an export call's arguments alike. Empty contents need no allocation, and get none: their
+    /// address is @p alignment, which is aligned, is not the guest's null, and through which nothing is read
+    /// or written -- the dangling pointer wit-bindgen's own `cabi_realloc` answers for zero bytes. Asking the
+    /// guest instead would be one more call into it for every empty string and list lowered, and out of
+    /// process one more round trip to the extension host.
+    /// @param memory The guest's memory, whose `cabi_realloc` allocates non-empty contents.
+    /// @param size How many bytes.
+    /// @param alignment Their alignment, a power of two, and so never 0: a zero alignment would give empty
+    ///                  contents the guest's null as their address.
+    /// @return The contents' address; or why the guest could not allocate.
+    [[nodiscard]] inline Result<Address> allocateContents(IGuestMemory& memory,
+                                                          uint32_t size,
+                                                          uint32_t alignment)
+    {
+        Require(std::has_single_bit(alignment));
+        if (size == 0)
+            return Address { alignment };
+        return memory.allocate(size, alignment);
+    }
+
     /// Copies @p bytes into a fresh guest allocation aligned to @p alignment.
     /// @return The allocation's address.
     [[nodiscard]] inline Result<Address> storeBytes(IGuestMemory& memory,
@@ -244,7 +266,7 @@ namespace detail
         if (bytes.size() > std::numeric_limits<uint32_t>::max())
             return std::unexpected(ExtensionError::OutOfMemory);
         auto const size = static_cast<uint32_t>(bytes.size());
-        auto const address = memory.allocate(size, alignment);
+        auto const address = allocateContents(memory, size, alignment);
         if (!address || size == 0)
             return address;
         return memory.view(*address, size).transform([&](std::span<std::byte> target) {
@@ -595,6 +617,8 @@ struct Codec<std::vector<T>>
     static constexpr std::size_t FlatCount = 2;
     static constexpr bool IsByteList = std::is_same_v<T, uint8_t>;
 
+    static_assert(std::has_single_bit(Codec<T>::Alignment), "an element's alignment is a power of two");
+
     /// Copies @p value into the guest.
     [[nodiscard]] static Result<detail::PointerAndLength> lowerContents(IGuestMemory& memory,
                                                                         std::vector<T> const& value)
@@ -612,7 +636,8 @@ struct Codec<std::vector<T>>
             auto const bytes = uint64_t { value.size() } * Codec<T>::Size;
             if (bytes > std::numeric_limits<uint32_t>::max())
                 return std::unexpected(ExtensionError::OutOfMemory);
-            auto const pointer = memory.allocate(static_cast<uint32_t>(bytes), Codec<T>::Alignment);
+            auto const pointer =
+                detail::allocateContents(memory, static_cast<uint32_t>(bytes), Codec<T>::Alignment);
             if (!pointer)
                 return std::unexpected(pointer.error());
             auto elementAddress = *pointer;

@@ -180,6 +180,35 @@ TEST_CASE("CanonicalAbi.roundTrip", "[vtextension]")
     }
 }
 
+TEST_CASE("CanonicalAbi.emptyContents", "[vtextension]")
+{
+    // Empty strings and lists are lowered without calling into the guest: an extension's `state` carries
+    // empty ones for every kind it does not subscribe to, and out of process each allocation would be a
+    // round trip to the extension host.
+    auto memory = FakeMemory {};
+    constexpr auto At = abi::Address { 1024 };
+    REQUIRE(abi::Codec<StateSnapshot>::store(memory, At, StateSnapshot {}).has_value());
+    CHECK(memory.allocations() == 0);
+    auto const loaded = abi::Codec<StateSnapshot>::load(memory, At);
+    REQUIRE(loaded.has_value());
+    CHECK(*loaded == StateSnapshot {});
+
+    // The address of empty contents is their alignment: aligned, and not the guest's null.
+    auto flat = abi::FlatValues {};
+    REQUIRE(abi::Codec<std::string>::lowerFlat(memory, std::string {}, flat).has_value());
+    REQUIRE(abi::Codec<std::vector<Tab>>::lowerFlat(memory, std::vector<Tab> {}, flat).has_value());
+    REQUIRE(abi::Codec<ByteList>::lowerFlat(memory, ByteList {}, flat).has_value());
+    CHECK(flat == abi::FlatValues { 1, 0, abi::Codec<Tab>::Alignment, 0, 1, 0 });
+    CHECK(memory.allocations() == 0);
+
+    // Contents that are not empty are still allocated, one allocation each.
+    REQUIRE(abi::Codec<std::string>::lowerFlat(memory, std::string { "a" }, flat).has_value());
+    REQUIRE(
+        abi::Codec<std::vector<std::string>>::lowerFlat(memory, std::vector<std::string> { "", "b" }, flat)
+            .has_value());
+    CHECK(memory.allocations() == 3);
+}
+
 TEST_CASE("CanonicalAbi.flatEvent", "[vtextension]")
 {
     // The discriminant comes first; a narrower payload leaves the rest of the five slots zero.
