@@ -11,18 +11,8 @@ endif()
 option(CONTOUR_PERF_STATS "Enables debug printing some performance stats." OFF)
 option(CONTOUR_WAYLAND "Enables Wayland specific code paths." ON)
 
-# Whether this build produces a macOS application bundle, as opposed to a plain executable.
-#
-# A .app exists to be double-clicked, and everything that assembles one -- the
-# @executable_path/../Frameworks rpath, macdeployqt, the Info.plist keys, the icon, code signing,
-# notarization and the DragNDrop disk image -- serves that window. A GUI-less build produces a
-# command-line binary instead: none of that applies to it, and all of it needs a Qt that renders,
-# which is the whole point of not building the frontend. So it installs like any other Unix CLI
-# tool. Every bundle-only block below is gated on this rather than on APPLE.
-set(CONTOUR_MACOS_APP_BUNDLE OFF)
-if(APPLE AND CONTOUR_FRONTEND_GUI)
-    set(CONTOUR_MACOS_APP_BUNDLE ON)
-endif()
+# CONTOUR_MACOS_APP_BUNDLE, whether this build produces a macOS application bundle, is decided in
+# ../CMakeLists.txt: contour-extension-host is placed into the bundle too.
 
 option(CONTOUR_MACOS_DEPLOY "Run macdeployqt + prune/verify/sign on the macOS app bundle" ON)
 
@@ -903,6 +893,30 @@ elseif(CONTOUR_MACOS_APP_BUNDLE)
         # show the generic executable icon.
         MACOSX_BUNDLE_ICON_FILE "contour.icns"
     )
+    # The extension host travels inside the bundle, in Contents/Helpers, where contour looks for it first
+    # (locateExtensionHost()). The copy is a command whose output is the bundled helper itself, so it reruns
+    # whenever the helper is rebuilt, even when contour is not; contour depends on the copy, never the helper
+    # on the GUI. An OUTPUT may not name a target's directory by generator expression, so the bundle's place
+    # is spelled out: beside this directory's binaries, per configuration in a multi-config generator.
+    if(TARGET contour-extension-host)
+        get_property(_contourIsMultiConfig GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+        if(_contourIsMultiConfig)
+            set(_contourBundleDir "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/contour.app")
+        else()
+            set(_contourBundleDir "${CMAKE_CURRENT_BINARY_DIR}/contour.app")
+        endif()
+        set(_bundledExtensionHost "${_contourBundleDir}/Contents/Helpers/contour-extension-host")
+        add_custom_command(
+            OUTPUT "${_bundledExtensionHost}"
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${_contourBundleDir}/Contents/Helpers"
+            COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:contour-extension-host>" "${_bundledExtensionHost}"
+            DEPENDS contour-extension-host "$<TARGET_FILE:contour-extension-host>"
+            COMMENT "Bundling contour-extension-host into Contents/Helpers"
+            VERBATIM
+        )
+        add_custom_target(contour_bundled_extension_host DEPENDS "${_bundledExtensionHost}")
+        add_dependencies(contour contour_bundled_extension_host)
+    endif()
 endif()
 # }}}
 
@@ -2477,7 +2491,8 @@ else()
     # build too. That one produces a plain command-line binary, so it installs like any other Unix
     # CLI tool: the executable and the data every platform wants, first.
     include(GNUInstallDirs)
-    install(TARGETS contour DESTINATION bin)
+    # CMAKE_INSTALL_BINDIR: where contour finds contour-extension-host is relative to it (../CMakeLists.txt).
+    install(TARGETS contour DESTINATION "${CMAKE_INSTALL_BINDIR}")
     install(DIRECTORY "cli/shell-integration" DESTINATION "${CMAKE_INSTALL_DATADIR}/contour")
     install(DIRECTORY "res/fonts/" DESTINATION "${CMAKE_INSTALL_DATADIR}/contour/fonts" PATTERN "README.md" EXCLUDE)
     if(CONTOUR_NERD_FONT_SYMBOLS_DIR)

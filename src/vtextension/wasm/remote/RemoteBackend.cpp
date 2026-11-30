@@ -28,6 +28,8 @@
 #include <vtextension/wasm/remote/CopyPathMemory.hpp>
 #include <vtextension/wasm/remote/HelperIncarnation.hpp>
 #include <vtextension/wasm/remote/HostConnector.hpp>
+#include <vtextension/wasm/remote/HostRefusals.hpp>
+#include <vtextension/wasm/remote/LaneWatch.hpp>
 #include <vtextension/wasm/remote/RemoteKindState.hpp>
 #include <vtextension/wasm/remote/proto/Pdu.hpp>
 #include <vtextension/wasm/remote/transport/PduStream.hpp>
@@ -69,6 +71,41 @@ namespace
         Interrupted, ///< Interrupted, for good: no call of it runs again.
     };
 
+    /// A frame of the parent's on a lane, as the backstop sees it (LaneWatch): from a call's or a memory
+    /// read's first byte sent until its last byte received.
+    class LaneFrame
+    {
+      public:
+        LaneFrame(LaneWatch& watch, uint32_t instanceId) noexcept: _watch { watch }
+        {
+            _watch.enter(instanceId);
+        }
+        LaneFrame(LaneFrame const&) = delete;
+        LaneFrame(LaneFrame&&) = delete;
+        LaneFrame& operator=(LaneFrame const&) = delete;
+        LaneFrame& operator=(LaneFrame&&) = delete;
+        ~LaneFrame() { _watch.leave(); }
+
+      private:
+        LaneWatch& _watch;
+    };
+
+    /// The innermost frame of a lane running a host call in the parent: time the backstop's grace does not
+    /// count, since the parent is the slow one then.
+    class HostCallFrame
+    {
+      public:
+        explicit HostCallFrame(LaneWatch& watch) noexcept: _watch { watch } { _watch.beginHostCall(); }
+        HostCallFrame(HostCallFrame const&) = delete;
+        HostCallFrame(HostCallFrame&&) = delete;
+        HostCallFrame& operator=(HostCallFrame const&) = delete;
+        HostCallFrame& operator=(HostCallFrame&&) = delete;
+        ~HostCallFrame() { _watch.endHostCall(); }
+
+      private:
+        LaneWatch& _watch;
+    };
+
     /// A module as one incarnation describes it, under the id it was loaded with there.
     struct LoadedModule
     {
@@ -88,7 +125,8 @@ namespace
         auto const moduleId = incarnation.nextModuleId();
         auto reply = incarnation.request(proto::Load { .runtimeId = HelperIncarnation::RuntimeId,
                                                        .moduleId = moduleId,
-                                                       .bytes = { bytes.begin(), bytes.end() } });
+                                                       .bytes = { bytes.begin(), bytes.end() } },
+                                         HostStep::Load);
         // A module too large to send is the extension's fault; anything else, an over-cap reply included, the
         // host's, which then is dead.
         if (!reply)
@@ -115,6 +153,65 @@ namespace
                               .exports = std::move(loaded->exports) };
     }
 
+    /// Whether a backend still starts hosts.
+    enum class RosterState : uint8_t
+    {
+        Closed, ///< Its backend went: its hosts were let go, and no more start.
+        Open,   ///< Hosts start, and are listed.
+    };
+
+    /// The incarnations one backend started, so that they go with it: a backend let go while a thread still
+    /// uses one of its runtimes -- one blocked on a host that stopped reading, say -- lets its hosts go
+    /// rather than wait for that thread. Thread-safe; nothing it does blocks.
+    class IncarnationRoster
+    {
+      public:
+        /// @return Whether hosts still start.
+        [[nodiscard]] bool isOpen() const
+        {
+            auto const lock = std::scoped_lock { _mutex };
+            return _state == RosterState::Open;
+        }
+
+        /// Lists @p incarnation, or lets it go at once if the backend went meanwhile.
+        /// @return Whether it was listed.
+        [[nodiscard]] bool enlist(std::shared_ptr<HelperIncarnation> const& incarnation)
+        {
+            {
+                auto const lock = std::scoped_lock { _mutex };
+                if (_state == RosterState::Open)
+                {
+                    std::erase_if(_listed, [](auto const& listed) { return listed.expired(); });
+                    _listed.push_back(incarnation);
+                    return true;
+                }
+            }
+            incarnation->letGo();
+            return false;
+        }
+
+        /// Lets every listed incarnation go, and starts none from now on.
+        void close() noexcept
+        {
+            auto listed = std::vector<std::weak_ptr<HelperIncarnation>> {};
+            {
+                auto const lock = std::scoped_lock { _mutex };
+                _state = RosterState::Closed;
+                // The whole list, expired entries with the rest: none stays behind, and nothing is listed
+                // again once closed (enlist()).
+                listed = std::exchange(_listed, {});
+            }
+            for (auto const& entry: listed)
+                if (auto const incarnation = entry.lock())
+                    incarnation->letGo();
+        }
+
+      private:
+        mutable std::mutex _mutex; ///< Guards what follows.
+        RosterState _state = RosterState::Open;
+        std::vector<std::weak_ptr<HelperIncarnation>> _listed;
+    };
+
     /// The host a runtime runs the modules of one identity in: its current incarnation, started anew when the
     /// last one died.
     class HelperSlot
@@ -122,21 +219,35 @@ namespace
       public:
         /// @param connector What starts each incarnation.
         /// @param runtime The runtime each incarnation is created with.
-        HelperSlot(std::shared_ptr<IHostConnector> connector, proto::CreateRuntime runtime) noexcept:
-            _connector { std::move(connector) }, _runtime { std::move(runtime) }
+        /// @param policy What each incarnation's host is held to.
+        /// @param roster Where each incarnation is listed, to go with the backend.
+        /// @param refusals Where why a host was refused is logged: the backend's.
+        HelperSlot(std::shared_ptr<IncarnationRoster> roster,
+                   std::shared_ptr<IHostConnector> connector,
+                   std::shared_ptr<HostRefusalLog> refusals,
+                   proto::CreateRuntime runtime,
+                   HelperPolicy policy) noexcept:
+            _roster { std::move(roster) },
+            _connector { std::move(connector) },
+            _refusals { std::move(refusals) },
+            _runtime { std::move(runtime) },
+            _policy { policy }
         {
         }
 
-        /// @return The incarnation serving; a new one if none is.
+        /// @return The incarnation serving; a new one if none is; `HostUnavailable` once the backend went.
         [[nodiscard]] std::expected<std::shared_ptr<HelperIncarnation>, ExtensionError> live()
         {
             auto const lock = std::scoped_lock { _mutex };
             if (_current && _current->isAlive())
                 return _current;
-            if (!_connector)
+            if (!_connector || !_roster->isOpen())
                 return std::unexpected(ExtensionError::HostUnavailable);
-            return HelperIncarnation::connect(*_connector, _runtime)
-                .transform([this](std::shared_ptr<HelperIncarnation> started) {
+            return HelperIncarnation::connect(*_connector, _runtime, _policy, *_refusals)
+                .and_then([this](std::shared_ptr<HelperIncarnation> started)
+                              -> std::expected<std::shared_ptr<HelperIncarnation>, ExtensionError> {
+                    if (!_roster->enlist(started))
+                        return std::unexpected(ExtensionError::HostUnavailable);
                     if (_current)
                         errorLog()("An extension host stopped; it was started anew ({} times so far).",
                                    ++_respawns);
@@ -146,8 +257,11 @@ namespace
         }
 
       private:
+        std::shared_ptr<IncarnationRoster> _roster;
         std::shared_ptr<IHostConnector> _connector;
+        std::shared_ptr<HostRefusalLog> _refusals;
         proto::CreateRuntime _runtime;
+        HelperPolicy _policy;
         std::mutex _mutex; ///< Guards what follows.
         std::shared_ptr<HelperIncarnation> _current;
         std::size_t _respawns = 0; ///< How often a dead incarnation was replaced.
@@ -159,11 +273,17 @@ namespace
       public:
         /// Counts the runtime alive in @p kind for as long as it lives.
         RemoteRuntime(std::shared_ptr<RemoteKindState> kind,
+                      std::shared_ptr<IncarnationRoster> roster,
                       std::shared_ptr<IHostConnector> connector,
+                      std::shared_ptr<HostRefusalLog> refusals,
+                      HelperPolicy policy,
                       RuntimeLimits limits,
                       proto::CreateRuntime create) noexcept:
             _kind { std::move(kind) },
+            _roster { std::move(roster) },
             _connector { std::move(connector) },
+            _refusals { std::move(refusals) },
+            _policy { policy },
             _limits { limits },
             _create { std::move(create) }
         {
@@ -196,7 +316,7 @@ namespace
         [[nodiscard]] std::shared_ptr<HelperSlot> slotFor(std::string const& key)
         {
             if (key.empty())
-                return std::make_shared<HelperSlot>(_connector, _create);
+                return std::make_shared<HelperSlot>(_roster, _connector, _refusals, _create, _policy);
             auto const lock = std::scoped_lock { _mutex };
             // The hosts of identities whose last module went are forgotten.
             std::erase_if(_slots, [](auto const& entry) { return entry.second.expired(); });
@@ -204,14 +324,17 @@ namespace
             auto slot = entry.lock();
             if (!slot)
             {
-                slot = std::make_shared<HelperSlot>(_connector, _create);
+                slot = std::make_shared<HelperSlot>(_roster, _connector, _refusals, _create, _policy);
                 entry = slot;
             }
             return slot;
         }
 
         std::shared_ptr<RemoteKindState> _kind;
+        std::shared_ptr<IncarnationRoster> _roster;
         std::shared_ptr<IHostConnector> _connector;
+        std::shared_ptr<HostRefusalLog> _refusals;
+        HelperPolicy _policy;
         RuntimeLimits _limits;
         proto::CreateRuntime _create; ///< What creates the runtime in each of its hosts.
         std::mutex _mutex;            ///< Guards _slots.
@@ -248,7 +371,7 @@ namespace
 
         ~RemoteModule() override
         {
-            _loadedIn->post(proto::Release { .target = proto::ReleaseTarget::Module, .id = _moduleId });
+            _loadedIn->release(proto::Release { .target = proto::ReleaseTarget::Module, .id = _moduleId });
         }
 
         [[nodiscard]] std::span<ImportDescription const> imports() const noexcept override
@@ -294,11 +417,13 @@ namespace
         RemoteInstance(std::shared_ptr<RemoteModule> module,
                        std::shared_ptr<HelperIncarnation> incarnation,
                        uint32_t instanceId,
+                       uint32_t interruptSlot,
                        std::vector<uint32_t> callableExports,
                        IHostContext& context):
             _module { std::move(module) },
             _incarnation { std::move(incarnation) },
             _instanceId { instanceId },
+            _interruptSlot { interruptSlot },
             _callableExports { std::move(callableExports) },
             _context { context },
             _memory { instanceId,
@@ -314,8 +439,13 @@ namespace
 
         ~RemoteInstance() override
         {
-            _incarnation->post(
+            // Lowered before it is released, and given back only once the release is queued: the next
+            // instance its slot is handed to is instantiated by a request, which sends every queued release
+            // before it, so after the host let this one go. Nothing here waits for the host.
+            _incarnation->clearInterrupt(_interruptSlot);
+            _incarnation->release(
                 proto::Release { .target = proto::ReleaseTarget::Instance, .id = _instanceId });
+            _incarnation->interruptSlots().release(_interruptSlot);
         }
 
         [[nodiscard]] std::optional<ExportFunction> function(std::string_view name) const override
@@ -343,18 +473,21 @@ namespace
             return _memory.view(address, size);
         }
 
+        /// Wait-free: stores the sticky flag, then arms the backstop and raises the slot
+        /// (HelperIncarnation::interrupt()). A call that enters its frame after the flag is stored sees it
+        /// (call()), and one that entered it before is armed.
         void interrupt() noexcept override
         {
             _interrupt.store(InterruptState::Interrupted);
-            _incarnation->interrupt(_instanceId);
+            _incarnation->interrupt(_instanceId, _interruptSlot);
         }
 
       private:
-        /// @return The calling thread's lane of the host; null if the thread has none.
-        [[nodiscard]] PduStream* laneOfCurrentThread()
+        /// @return The index of the calling thread's lane of the host; nothing if the thread has none.
+        [[nodiscard]] std::optional<std::size_t> laneOfCurrentThread()
         {
             auto const lane = _module->runtime().kind().laneOfCurrentThread();
-            return lane ? &_incarnation->lane(*lane) : nullptr;
+            return lane ? std::optional { *lane } : std::nullopt;
         }
 
         /// Kills the host: anything out of place on a channel means it can no longer be trusted.
@@ -375,13 +508,15 @@ namespace
         /// is about to run.
         [[nodiscard]] std::expected<void, CallFailure> flushTo(PduStream& lane);
 
-        /// Runs the host call @p request asks for, and answers it on @p lane.
+        /// Runs the host call @p request asks for, and answers it on @p lane, whose watch is @p watch.
         [[nodiscard]] std::expected<void, CallFailure> serveHostCall(PduStream& lane,
+                                                                     LaneWatch& watch,
                                                                      proto::CallHost const& request);
 
         std::shared_ptr<RemoteModule> _module;
         std::shared_ptr<HelperIncarnation> _incarnation;
         uint32_t _instanceId;
+        uint32_t _interruptSlot; ///< The slot of the host's interrupt page it is interrupted by.
         std::vector<uint32_t> _callableExports; ///< The export ordinals the host offers to call.
         IHostContext& _context;
         std::atomic<InterruptState> _interrupt { InterruptState::Running };
@@ -441,15 +576,28 @@ namespace
                 host.markDead();
                 return std::unexpected(ExtensionError::InvalidComponent);
             }
-            _loadedIn->post(proto::Release { .target = proto::ReleaseTarget::Module, .id = _moduleId });
+            _loadedIn->release(proto::Release { .target = proto::ReleaseTarget::Module, .id = _moduleId });
             _loadedIn = *incarnation;
             _moduleId = reloaded->moduleId;
         }
 
+        // Every live instance holds a slot of the host's interrupt page; with none left, the host takes no
+        // more instances, which is no fault of the host's.
+        auto const interruptSlot = host.interruptSlots().acquire();
+        if (!interruptSlot)
+            return std::unexpected(ExtensionError::RuntimeUnavailable);
+        auto const refused = [&](ExtensionError error) {
+            host.interruptSlots().release(*interruptSlot);
+            return std::unexpected(error);
+        };
+
         auto const instanceId = host.nextInstanceId();
-        auto reply = host.request(proto::Instantiate { .moduleId = _moduleId, .instanceId = instanceId });
+        auto reply = host.request(proto::Instantiate { .moduleId = _moduleId,
+                                                       .instanceId = instanceId,
+                                                       .interruptSlot = *interruptSlot },
+                                  HostStep::Instantiate);
         if (!reply)
-            return std::unexpected(ExtensionError::HostUnavailable);
+            return refused(ExtensionError::HostUnavailable);
         auto* const instantiated = std::get_if<proto::Instantiated>(&*reply);
         auto const callable = [&](uint32_t ordinal) {
             return ordinal < _exports.size() && _exports[ordinal].kind == ExternKind::Function
@@ -461,13 +609,14 @@ namespace
             || !std::ranges::all_of(instantiated->callableExports, callable))
         {
             host.markDead();
-            return std::unexpected(ExtensionError::HostUnavailable);
+            return refused(ExtensionError::HostUnavailable);
         }
         if (instantiated->error)
-            return std::unexpected(*instantiated->error);
+            return refused(*instantiated->error);
         return std::make_unique<RemoteInstance>(shared_from_this(),
                                                 std::move(*incarnation),
                                                 instanceId,
+                                                *interruptSlot,
                                                 std::move(instantiated->callableExports),
                                                 context);
     }
@@ -485,10 +634,17 @@ namespace
             return std::unexpected(CallFailure::Trap);
         // A thread past the lanes the host serves cannot call (RemoteKindState logged it), nor can one that
         // was never prepared.
-        auto* const lane = laneOfCurrentThread();
-        if (!lane)
+        auto const laneIndex = laneOfCurrentThread();
+        if (!laneIndex)
             return std::unexpected(CallFailure::Trap);
+        auto* const lane = &_incarnation->lane(*laneIndex);
+        auto& watch = _incarnation->laneWatch(*laneIndex);
 
+        // The frame is the backstop's to see before the flag is read again: an interrupt() racing this either
+        // stored the flag before, and the call does not start, or finds the frame, and arms it.
+        auto const frame = LaneFrame { watch, _instanceId };
+        if (_interrupt.load() == InterruptState::Interrupted)
+            return std::unexpected(CallFailure::Interrupted);
         if (auto const flushed = flushTo(*lane); !flushed)
             return flushed;
         auto const arguments = argv.first(signature.parameters.size());
@@ -503,15 +659,19 @@ namespace
                 return crashed();
             if (auto const* const hostCall = std::get_if<proto::CallHost>(&*reply))
             {
-                if (auto const served = serveHostCall(*lane, *hostCall); !served)
+                if (auto const served = serveHostCall(*lane, watch, *hostCall); !served)
                     return served;
                 continue;
             }
             auto* const result = std::get_if<proto::CallResult>(&*reply);
             if (!result)
                 return crashed();
+            // A call that failed once its instance was interrupted failed for the interrupt, whatever the
+            // host makes of a host call refused for it.
             if (result->failure)
-                return std::unexpected(reportedFailure(*result->failure));
+                return std::unexpected(_interrupt.load() == InterruptState::Interrupted
+                                           ? CallFailure::Interrupted
+                                           : reportedFailure(*result->failure));
             if (result->argv.size() != signature.results.size())
                 return crashed();
             std::ranges::copy(result->argv, argv.begin());
@@ -520,13 +680,27 @@ namespace
     }
 
     std::expected<void, CallFailure> RemoteInstance::serveHostCall(PduStream& lane,
+                                                                   LaneWatch& watch,
                                                                    proto::CallHost const& request)
     {
         auto const functions = _module->runtime().functions();
         if (request.functionIndex >= functions.size()
             || request.arguments.size() != functions[request.functionIndex].parameterCount)
             return crashed();
-        auto const result = _context.callHost(request.functionIndex, request.arguments);
+        // An interrupted instance's host calls are refused, not served: a host that runs on past an interrupt
+        // cannot keep its grace paused on the parent's time.
+        if (_interrupt.load() == InterruptState::Interrupted)
+        {
+            if (!lane.send(proto::HostResult { .error = ExtensionError::DeadlineExceeded }))
+                return crashed();
+            return {};
+        }
+        // The parent's own time: only the host function. Answering it is the host's again, as a host that
+        // stops reading must not hold the lane past the grace.
+        auto const result = [&] {
+            auto const parked = HostCallFrame { watch };
+            return _context.callHost(request.functionIndex, request.arguments);
+        }();
         // What the host function wrote reaches the guest before it runs on.
         if (auto const flushed = flushTo(lane); !flushed)
             return flushed;
@@ -550,9 +724,16 @@ namespace
                                                                                uint32_t size)
     {
         // A thread that cannot call cannot read either: as a call from it traps, its read is refused.
-        auto* const lane = laneOfCurrentThread();
-        if (!lane)
+        auto const laneIndex = laneOfCurrentThread();
+        if (!laneIndex)
             return std::unexpected(MemoryFailure::OutOfBounds);
+        auto* const lane = &_incarnation->lane(*laneIndex);
+        // A read is a frame of its own: a host that stalls in its answer is the backstop's, once interrupted.
+        // An instance interrupted before the read began -- a deadline that ran out while a call's results
+        // were lifted -- has its read armed here, as interrupt() found no frame of it then.
+        auto const frame = LaneFrame { _incarnation->laneWatch(*laneIndex), _instanceId };
+        if (_interrupt.load() == InterruptState::Interrupted)
+            _incarnation->interrupt(_instanceId, _interruptSlot);
         if (!lane->send(proto::MemoryRead { .instanceId = _instanceId, .address = address, .size = size }))
         {
             _incarnation->markDead();
@@ -574,10 +755,19 @@ namespace
     class RemoteBackend final: public IWasmBackend
     {
       public:
-        RemoteBackend(std::shared_ptr<RemoteKindState> kind, BackendConfig config) noexcept:
+        RemoteBackend(std::shared_ptr<RemoteKindState> kind, BackendConfig config):
             _kind { std::move(kind) }, _config { std::move(config) }
         {
         }
+
+        RemoteBackend(RemoteBackend const&) = delete;
+        RemoteBackend(RemoteBackend&&) = delete;
+        RemoteBackend& operator=(RemoteBackend const&) = delete;
+        RemoteBackend& operator=(RemoteBackend&&) = delete;
+
+        /// Lets every host it started go, and returns: a thread still using one fails `HostUnavailable`
+        /// rather than keep this waiting.
+        ~RemoteBackend() override { _roster->close(); }
 
         [[nodiscard]] std::expected<std::shared_ptr<IWasmRuntime>, ExtensionError> createRuntime(
             RuntimeLimits limits, std::span<HostFunction const> hostFunctions) override
@@ -601,7 +791,14 @@ namespace
                     proto::WireHostFunction { .module = std::string { function.module },
                                               .name = std::string { function.name },
                                               .parameterCount = function.parameterCount });
-            return std::make_shared<RemoteRuntime>(_kind, _config.connector, limits, std::move(create));
+            return std::make_shared<RemoteRuntime>(
+                _kind,
+                _roster,
+                _config.connector,
+                _refusals,
+                HelperPolicy { .timeouts = _config.timeouts, .lockdown = _config.lockdown },
+                limits,
+                std::move(create));
         }
 
         [[nodiscard]] std::expected<std::unique_ptr<IThreadGuard>, ExtensionError> enterThread() override
@@ -626,6 +823,9 @@ namespace
       private:
         std::shared_ptr<RemoteKindState> _kind;
         BackendConfig _config;
+        std::shared_ptr<IncarnationRoster> _roster = std::make_shared<IncarnationRoster>();
+        /// Why its hosts were refused, each reason logged once for the backend.
+        std::shared_ptr<HostRefusalLog> _refusals = std::make_shared<HostRefusalLog>(errorLogWriter());
     };
 } // namespace
 

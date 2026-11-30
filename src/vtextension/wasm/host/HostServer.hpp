@@ -43,11 +43,18 @@ using ExecutorStarter =
 struct HostServerConfig
 {
     remote::proto::PduLimits limits {}; ///< The caps of the PDUs it receives, and sends.
-    /// How far the host confined itself, as its Hello states.
+    /// How far the host confined itself, as its Hello states, when there is no confine.
     remote::proto::LockdownState lockdown = remote::proto::LockdownState::Unsandboxed;
+    /// Confines the host: called once every lane's thread started, before Hello, whose lockdown is what it
+    /// returns. Null: nothing is confined, and Hello states `lockdown`.
+    std::function<remote::proto::LockdownState()> confine {};
     /// How each lane's executor thread is started: the operating system's threads, but in a test that
     /// makes one fail.
     ExecutorStarter startExecutor = &ExecutorThread::start;
+    /// Whether an interrupt slot is raised on the interrupt page, as interruptSlot() asks before it
+    /// interrupts: what tells the instance a slot was raised for from one that holds the slot since. Null:
+    /// every interruptSlot() interrupts.
+    std::function<bool(uint32_t slot)> isInterruptRaised {};
 };
 
 /// Why a host server stopped serving.
@@ -77,20 +84,23 @@ class HostServer
     HostServer& operator=(HostServer const&) = delete;
     HostServer& operator=(HostServer&&) = delete;
 
-    /// Sends Hello, starts one executor thread per lane (of ExecutorStackBytes), serves control on the
-    /// calling thread until EOF, a violation or stop(); then stops, joins the executors, releases every
-    /// instance, module, runtime. Called once.
+    /// Starts one executor thread per lane (of ExecutorStackBytes), confines the host (HostServerConfig::
+    /// confine), sends Hello, serves control on the calling thread until EOF, a violation or stop(); then
+    /// stops, joins the executors, releases every instance, module, runtime. Called once.
     /// @return Why it stopped serving: the first of the reasons that came up, on any channel;
-    ///         `ExecutorUnavailable` if a lane's thread could not be started, serving nothing then.
+    ///         `ExecutorUnavailable` if a lane's thread could not be started, neither confining nor sending
+    ///         anything then.
     [[nodiscard]] ServerExit run();
 
     /// Thread-safe, idempotent: interrupts every live instance, shuts every channel down. Callable before,
     /// during and after run(); run() then returns `Stopped`, unless it had stopped for another reason first.
     void stop() noexcept;
 
-    /// Interrupts one instance; a brief mutex over the instance map, no I/O. Unknown id: ignored.
-    /// @param instanceId The parent-chosen id of the instance.
-    void interrupt(uint32_t instanceId) noexcept;
+    /// Interrupts the live instance instantiated with an interrupt slot, if the slot is still raised
+    /// (HostServerConfig::isInterruptRaised); a brief mutex over the instance map, no I/O. A slot no live
+    /// instance holds is ignored.
+    /// @param slot The slot, as Instantiate named it.
+    void interruptSlot(uint32_t slot) noexcept;
 
   private:
     class Impl;

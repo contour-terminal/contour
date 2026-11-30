@@ -4,9 +4,19 @@
 # the helper process link them, and both are always built. On Windows the channel's owner-only pipe DACL
 # needs advapi32.
 
-set(_channel_source transport/Channel_posix.cpp)
+# What both processes need of the operating system, one source per platform: the channel, the interrupt page and
+# the wake signal.
+set(_transport_sources
+    transport/Channel_posix.cpp
+    transport/ControlPage_posix.cpp
+    transport/WakeSignal_posix.cpp
+)
 if(WIN32)
-    set(_channel_source transport/Channel_win32.cpp)
+    set(_transport_sources
+        transport/Channel_win32.cpp
+        transport/ControlPage_win32.cpp
+        transport/WakeSignal_win32.cpp
+    )
 endif()
 
 # The codec's sources, compiled into the library and, with the fuzzer's flags, into the fuzz target below: one
@@ -21,10 +31,16 @@ set(_codec_sources
 
 add_library(vtextension_remote_wire STATIC
     ${_codec_sources}
+    ../BuildInstrumentation.hpp
     transport/Channel.hpp
-    ${_channel_source}
+    transport/ControlPage.hpp
+    transport/HelperArguments.cpp
+    transport/HelperArguments.hpp
     transport/PduStream.cpp
     transport/PduStream.hpp
+    transport/WakeSignal.hpp
+    transport/WouldBlock.hpp
+    ${_transport_sources}
 )
 # The codec names the runtime vocabulary (WasmRuntime.hpp, ExtensionError.hpp), which is header-only and
 # std-only: the include path is all it takes.
@@ -35,6 +51,96 @@ target_include_directories(vtextension_remote_wire PUBLIC
 
 if(WIN32)
     target_link_libraries(vtextension_remote_wire PRIVATE advapi32)
+endif()
+
+# How this build is instrumented: 0 not at all, 1 for coverage, 2 by a sanitizer (../BuildInstrumentation.hpp,
+# its only reader). Public, so that both processes and everything between them agree on what the extension host
+# caps, where its stderr goes and how its engine traps.
+target_compile_definitions(vtextension_remote_wire PUBLIC
+    CONTOUR_BUILD_INSTRUMENTATION=$<IF:$<BOOL:${CONTOUR_SANITIZE}>,2,$<IF:$<BOOL:${CONTOUR_COVERAGE}>,1,0>>)
+
+# vtextension_remote_process: starting extension host processes and knowing when they end, one source per
+# operating system. It stays std-only -- the wire library and core-cpp, no engine and no vtbackend -- so that it,
+# and its tests, cross-build for Windows and run under wine. Systems with none of the four have no launcher yet.
+set(_process_sources_Linux process/Process_linux.cpp process/Process_linux.hpp)
+set(_process_sources_FreeBSD process/Process_freebsd.cpp)
+set(_process_sources_Darwin process/Process_macos.cpp)
+set(_process_sources_Windows process/Process_win32.cpp)
+set(_process_source "${_process_sources_${CMAKE_SYSTEM_NAME}}")
+if(_process_source AND NOT WIN32)
+    # What the POSIX launchers share.
+    list(APPEND _process_source process/PosixLaunch.cpp process/PosixLaunch.hpp)
+endif()
+# What every system has of it: the lanes' watch, which the remote backend keeps and the supervisor reads, and the
+# log of why no host serves, which the backend and the process connector both write to (through core::log).
+add_library(vtextension_remote_process STATIC
+    HostRefusals.cpp
+    HostRefusals.hpp
+    LaneWatch.cpp
+    LaneWatch.hpp
+)
+target_link_libraries(vtextension_remote_process PUBLIC vtextension_remote_wire core::base core::log)
+if(_process_source)
+    # The supervisor and the process connector sit on the launcher: they name the connector's vocabulary
+    # (HostConnector.hpp), which is header-only and std-only.
+    target_sources(vtextension_remote_process PRIVATE
+        process/ExtensionHostSupervisor.cpp
+        process/ExtensionHostSupervisor.hpp
+        process/HelperLocation.cpp
+        process/HelperLocation.hpp
+        process/HostTimers.cpp
+        process/HostTimers.hpp
+        process/ProcessHostConnector.cpp
+        process/ProcessHostConnector.hpp
+        process/ProcessLauncher.hpp
+        ${_process_source}
+    )
+    target_link_libraries(vtextension_remote_process PUBLIC core::platform)
+    # Where the extension host is installed, from the directory contour is (../../../CMakeLists.txt).
+    target_compile_definitions(vtextension_remote_process PUBLIC
+        CONTOUR_EXTENSION_HOST_RELATIVE_DIR="${CONTOUR_EXTENSION_HOST_RELATIVE_DIR}")
+
+    if(VTEXTENSION_TESTING)
+        # The probe the launcher's tests start: it binds itself to its parent and caps itself as the host does,
+        # reports what it was started with -- working directory, environment, caps, open handles -- on its
+        # control channel, and exits once that channel ends. Never installed.
+        # With --parent it is a hosting process instead: it supervises a helper of its own, for the tests of a
+        # helper outliving its parent.
+        add_executable(extension_host_probe process/testing/LaunchProbe.cpp process/testing/RecordingLauncher.hpp)
+        target_link_libraries(extension_host_probe PRIVATE
+            vtextension_host vtextension_remote_process vtextension_remote_wire)
+
+        # The launcher against the probe, the transport's pieces the helper inherits, and the test launchers;
+        # no engine, so that it cross-builds and runs under wine.
+        add_executable(vtextension_process_test
+            ${PROJECT_SOURCE_DIR}/src/vtextension/test_main.cpp
+            HostRefusals_test.cpp
+            LaneWatch_test.cpp
+            process/ExtensionHostSupervisor_test.cpp
+            process/HelperLocation_test.cpp
+            process/HostTimers_test.cpp
+            process/ProcessHostConnector_test.cpp
+            process/ProcessLauncher_test.cpp
+            process/testing/FakeProcessLauncher.cpp
+            process/testing/FakeProcessLauncher.hpp
+            process/testing/LaunchedHelper.cpp
+            process/testing/LaunchedHelper.hpp
+            process/testing/RecordingLauncher.hpp
+            transport/ControlPage_test.cpp
+            transport/HelperArguments_test.cpp
+            transport/WakeSignal_test.cpp
+        )
+        target_link_libraries(vtextension_process_test PRIVATE
+            vtextension_remote_process vtextension_remote_wire core::testing Catch2::Catch2 contour_test_trace)
+        add_dependencies(vtextension_process_test extension_host_probe)
+        target_compile_definitions(vtextension_process_test PRIVATE
+            VTEXTENSION_PROBE_PATH="$<TARGET_FILE:extension_host_probe>")
+        add_test(NAME vtextension_process_test COMMAND vtextension_process_test)
+        if(NOT WIN32)
+            # Catch2's TEST_CASE expands __COUNTER__, which Clang flags as a C2y extension under -Werror.
+            target_compile_options(vtextension_process_test PRIVATE -Wno-c2y-extensions)
+        endif()
+    endif()
 endif()
 
 # vtextension_remote: the backend that runs extensions in a separate host, over the channels above. It links no
@@ -50,7 +156,7 @@ add_library(vtextension_remote STATIC
     RemoteKindState.cpp
     RemoteKindState.hpp
 )
-target_link_libraries(vtextension_remote PUBLIC vtextension vtextension_remote_wire)
+target_link_libraries(vtextension_remote PUBLIC vtextension vtextension_remote_wire vtextension_remote_process)
 
 option(VTEXTENSION_FUZZING "Builds the extension host protocol's libFuzzer target (Clang only) [default: OFF]" OFF)
 if(VTEXTENSION_FUZZING)
@@ -84,6 +190,7 @@ if(VTEXTENSION_TESTING AND TARGET vtextension_wasmtime_hosted_engine)
     add_executable(vtextension_remote_test
         ${PROJECT_SOURCE_DIR}/src/vtextension/test_main.cpp
         ../host/ExecutorThread_test.cpp
+        ../host/HostProcess_test.cpp
         ../host/HostServer_test.cpp
         RegistryRemote_test.cpp
         RemoteBackend_test.cpp
@@ -111,5 +218,57 @@ if(VTEXTENSION_TESTING AND TARGET vtextension_wasmtime_hosted_engine)
     if(NOT WIN32)
         # Catch2's TEST_CASE expands __COUNTER__, which Clang flags as a C2y extension under -Werror.
         target_compile_options(vtextension_remote_test PRIVATE -Wno-c2y-extensions)
+    endif()
+endif()
+
+if(VTEXTENSION_TESTING AND TARGET vtextension_wasmtime AND _process_source)
+    # The extension host executable itself (../../../contour-extension-host, built where Wasmtime is, as
+    # here), started as Contour starts it. Links no engine: the engine runs in the helper. vtextension_host
+    # only for the build's cap policy (HostBootstrap.hpp), which tells what the helper caps.
+    #
+    # Beside them, the contract and the suites vtextension_test runs on the default backend, here composed by
+    # testing/ProcessDefaultBackend.cpp as the remote backend over real helper processes: their real guests
+    # run through a process boundary.
+    add_executable(vtextension_helper_test
+        ${PROJECT_SOURCE_DIR}/src/vtextension/test_main.cpp
+        Helper_test.cpp
+        ProcessBackend_test.cpp
+        Hostility_test.cpp
+        ProcessMeasure_test.cpp
+        ReviewFocusProcess_test.cpp
+        Teardown_test.cpp
+        process/testing/HelperComposition.cpp
+        process/testing/HelperComposition.hpp
+        process/testing/LaunchedHelper.cpp
+        process/testing/LaunchedHelper.hpp
+        testing/ProcessDefaultBackend.cpp
+        ${PROJECT_SOURCE_DIR}/src/vtextension/Bundled_test.cpp
+        ${PROJECT_SOURCE_DIR}/src/vtextension/ControlImports_test.cpp
+        ${PROJECT_SOURCE_DIR}/src/vtextension/Engine_test.cpp
+        ${PROJECT_SOURCE_DIR}/src/vtextension/ExtensionHost_test.cpp
+        ${PROJECT_SOURCE_DIR}/src/vtextension/ExtensionWorkerPool_test.cpp
+        ${PROJECT_SOURCE_DIR}/src/vtextension/Instance_test.cpp
+    )
+    target_link_libraries(vtextension_helper_test PRIVATE
+        vtextension vtextension_host vtextension_remote vtextension_remote_process vtextension_remote_wire
+        glaze::glaze core::testing Catch2::Catch2 contour_test_trace)
+    add_dependencies(vtextension_helper_test contour-extension-host contour-extension-host-hostile extension_host_probe)
+    target_compile_definitions(vtextension_helper_test PRIVATE
+        VTEXTENSION_HELPER_PATH="$<TARGET_FILE:contour-extension-host>"
+        VTEXTENSION_HOSTILE_HELPER_PATH="$<TARGET_FILE:contour-extension-host-hostile>"
+        VTEXTENSION_PROBE_PATH="$<TARGET_FILE:extension_host_probe>")
+    if(CONTOUR_WASM_GUESTS)
+        # The guests vtextension_test reads, from where it reads them (../../CMakeLists.txt).
+        foreach(_guest IN ITEMS echo hostile sleeper spawner)
+            add_dependencies(vtextension_helper_test ${_guest}_wasm)
+        endforeach()
+        add_dependencies(vtextension_helper_test contour_bundled_extensions)
+        target_compile_definitions(vtextension_helper_test PRIVATE
+            VTEXTENSION_TEST_MODULE_DIR="${VTEXTENSION_TEST_MODULE_DIR}")
+    endif()
+    add_test(NAME vtextension_helper_test COMMAND vtextension_helper_test)
+    if(NOT WIN32)
+        # Catch2's TEST_CASE expands __COUNTER__, which Clang flags as a C2y extension under -Werror.
+        target_compile_options(vtextension_helper_test PRIVATE -Wno-c2y-extensions)
     endif()
 endif()

@@ -4,10 +4,13 @@
 // process does not inherit.
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <expected>
 #include <future>
 #include <optional>
@@ -17,6 +20,7 @@
 #include <vector>
 
 #include <vtextension/wasm/remote/transport/Channel.hpp>
+#include <vtextension/wasm/remote/transport/testing/HandleCopies.hpp>
 
 #ifdef _WIN32
     #define WIN32_LEAN_AND_MEAN
@@ -25,11 +29,14 @@
     #include <csignal>
 
     #include <fcntl.h>
+    #include <unistd.h>
 #endif
 
 using vtextension::wasm::remote::transport::Channel;
 using vtextension::wasm::remote::transport::ChannelError;
 using vtextension::wasm::remote::transport::makeChannelPair;
+using vtextension::wasm::remote::transport::testing::closeHandle;
+using vtextension::wasm::remote::transport::testing::duplicate;
 
 namespace
 {
@@ -167,3 +174,87 @@ TEST_CASE("Channel.endsAreNotInheritable", "[vtextension]")
     }
 }
 #endif
+
+TEST_CASE("Channel.adoptTakesAnInheritedEnd", "[vtextension]")
+{
+    auto pair = makeChannelPair();
+    REQUIRE(pair.has_value());
+    auto const copy = duplicate(pair->helper.nativeHandle());
+    REQUIRE(copy.has_value());
+    auto adopted = Channel::adopt(*copy);
+    REQUIRE(adopted.has_value());
+    {
+        // Only the adopted end is left on the helper's side.
+        auto const helper = std::move(pair->helper);
+    }
+
+    auto const request = std::vector<uint8_t> { 1, 2, 3 };
+    REQUIRE(pair->parent.send(request).has_value());
+    CHECK(receiveExactly(*adopted, request.size()) == request);
+    auto const reply = std::vector<uint8_t> { 4, 5 };
+    REQUIRE(adopted->send(reply).has_value());
+    CHECK(receiveExactly(pair->parent, reply.size()) == reply);
+#ifndef _WIN32
+    // An end handed over is not handed on: close-on-exec again, as dup() left it not.
+    auto const flags = ::fcntl(adopted->nativeHandle(), F_GETFD);
+    REQUIRE(flags != -1);
+    CHECK((flags & FD_CLOEXEC) != 0);
+#endif
+}
+
+TEST_CASE("Channel.adoptRefusesAClosedHandle", "[vtextension]")
+{
+    auto pair = makeChannelPair();
+    REQUIRE(pair.has_value());
+    auto const copy = duplicate(pair->helper.nativeHandle());
+    REQUIRE(copy.has_value());
+    closeHandle(*copy);
+    // Nothing else of this test opens a handle meanwhile, so the number names nothing.
+    CHECK(Channel::adopt(*copy) == std::unexpected(ChannelError::Io));
+}
+
+TEST_CASE("Channel.trySendNeverBlocks", "[vtextension]")
+{
+    using namespace std::chrono_literals;
+    auto pair = makeChannelPair();
+    REQUIRE(pair.has_value());
+
+    // Nobody reads: chunks go in until the channel takes no more, and then trySend() says so rather than
+    // wait. Bounded, so that a channel that took everything would end the loop too, and fail below.
+    constexpr auto MaxSentBytes = std::size_t { 64 } * 1024 * 1024;
+    auto const chunk = std::vector<uint8_t>(std::size_t { 4 } * 1024, uint8_t { 0x3c });
+    auto filling = std::async(std::launch::async, [&]() -> std::expected<std::size_t, ChannelError> {
+        auto total = std::size_t { 0 };
+        while (total < MaxSentBytes)
+        {
+            auto const sent = pair->parent.trySend(chunk);
+            if (!sent)
+                return sent;
+            if (*sent == 0)
+                break;
+            total += *sent;
+        }
+        return total;
+    });
+    if (filling.wait_for(5s) != std::future_status::ready)
+    {
+        // The future's destructor would wait for the blocked send forever: the run ends here, rather than
+        // hang.
+        FAIL_CHECK("trySend() blocked");
+        std::fputs("Channel.trySendNeverBlocks: trySend() blocked\n", stderr);
+        std::abort();
+    }
+    auto const filled = filling.get();
+    REQUIRE(filled.has_value());
+    CHECK(*filled > 0);
+    CHECK(*filled < MaxSentBytes);
+
+    // What it took arrives, all of it, and the channel takes more once drained.
+    auto const received = receiveExactly(pair->helper, *filled);
+    REQUIRE(received.has_value());
+    CHECK(std::ranges::all_of(*received, [](uint8_t byte) { return byte == 0x3c; }));
+    CHECK(pair->parent.trySend(chunk).value_or(0) > 0);
+
+    pair->helper.shutdown();
+    CHECK(pair->parent.trySend(chunk) == std::unexpected(ChannelError::Closed));
+}
