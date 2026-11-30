@@ -140,6 +140,7 @@ if(_process_source)
             LaneWatch_test.cpp
             process/ExtensionHostSupervisor_test.cpp
             process/HelperLocation_test.cpp
+            process/HostComposition_test.cpp
             process/HostTimers_test.cpp
             process/ProcessHostConnector_test.cpp
             process/ProcessLauncher_test.cpp
@@ -156,10 +157,11 @@ if(_process_source)
             transport/WakeSignal_test.cpp
         )
         # vtextension_host on every system: the launcher's tests read the host's cap policy (HostBootstrap.hpp),
-        # whose header needs the sandbox definition only that target carries.
+        # whose header needs the sandbox definition only that target carries. vtextension_out_of_process for the
+        # composition's tests, which create backends but load nothing through a helper.
         target_link_libraries(vtextension_process_test PRIVATE
-            vtextension_host vtextension_remote_process vtextension_remote_wire core::testing Catch2::Catch2
-            contour_test_trace)
+            vtextension_host vtextension_out_of_process vtextension_remote_process vtextension_remote_wire
+            core::testing Catch2::Catch2 contour_test_trace)
         if(VTEXTENSION_LINUX_SANDBOX)
             target_sources(vtextension_process_test PRIVATE
                 ../host/linux/Landlock_test.cpp
@@ -195,6 +197,22 @@ add_library(vtextension_remote STATIC
     SharedGuestMemory.hpp
 )
 target_link_libraries(vtextension_remote PUBLIC vtextension vtextension_remote_wire vtextension_remote_process)
+
+if(_process_source)
+    # vtextension_out_of_process: how a program runs its extensions out of process -- one supervisor, one
+    # kind and one connector for every backend (process/HostComposition.hpp) -- and the default backend
+    # composed of them (DefaultBackend.cpp), which a program links through vtextension_runtime
+    # (../../CMakeLists.txt). Links no engine: the engine runs in the helper.
+    add_library(vtextension_out_of_process STATIC
+        DefaultBackend.cpp
+        process/HostComposition.cpp
+        process/HostComposition.hpp
+    )
+    target_link_libraries(vtextension_out_of_process PUBLIC vtextension_remote vtextension_remote_process vtpty)
+elseif(CONTOUR_EXTENSIONS AND CONTOUR_EXTENSION_HOST STREQUAL "out-of-process")
+    message(FATAL_ERROR "CONTOUR_EXTENSION_HOST is out-of-process, but Contour cannot start processes on "
+                        "${CMAKE_SYSTEM_NAME} yet; choose in-process.")
+endif()
 
 option(VTEXTENSION_FUZZING "Builds the extension host protocol's libFuzzer target (Clang only) [default: OFF]" OFF)
 if(VTEXTENSION_FUZZING)
@@ -269,10 +287,29 @@ if(VTEXTENSION_TESTING AND TARGET vtextension_wasmtime_hosted_engine)
     endif()
 endif()
 
-if(VTEXTENSION_TESTING AND TARGET vtextension_wasmtime AND _process_source)
-    # The extension host executable itself (../../../contour-extension-host, built where Wasmtime is, as
-    # here), started as Contour starts it. Links no engine: the engine runs in the helper. vtextension_host
-    # only for the build's cap policy (HostBootstrap.hpp), which tells what the helper caps.
+if(VTEXTENSION_TESTING AND TARGET vtextension_wamr_engine)
+    # The contract through the protocol on WAMR's engine: the remote backend over hosts serving in this process.
+    # A binary of its own, apart from vtextension_remote_test, as one executable never links both engines: each
+    # defines the standard wasm.h C API, which MSVC's linker refuses twice (LNK2005) and an ELF linker silently
+    # resolves to whichever engine it meets first. scripts/check-wasm-runtime-containment.py keeps it that way.
+    add_executable(vtextension_remote_wamr_test
+        ${PROJECT_SOURCE_DIR}/src/vtextension/test_main.cpp
+        ../wamr/RemoteWamrEngine_test.cpp
+    )
+    target_link_libraries(vtextension_remote_wamr_test PRIVATE
+        vtextension vtextension_remote vtextension_remote_wire vtextension_host vtextension_wamr_engine
+        core::testing Catch2::Catch2 contour_test_trace)
+    add_test(NAME vtextension_remote_wamr_test COMMAND vtextension_remote_wamr_test)
+    if(NOT WIN32)
+        # Catch2's TEST_CASE expands __COUNTER__, which Clang flags as a C2y extension under -Werror.
+        target_compile_options(vtextension_remote_wamr_test PRIVATE -Wno-c2y-extensions)
+    endif()
+endif()
+
+if(VTEXTENSION_TESTING AND CONTOUR_WASM_RUNTIME STREQUAL "wasmtime" AND _process_source)
+    # The extension host executable itself (../../../contour-extension-host, on Wasmtime's engine, as here),
+    # started as Contour starts it. Links no engine: the engine runs in the helper. vtextension_host only for
+    # the build's cap policy (HostBootstrap.hpp), which tells what the helper caps.
     #
     # Beside them, the contract and the suites vtextension_test runs on the default backend, here composed by
     # testing/ProcessDefaultBackend.cpp as the remote backend over real helper processes: their real guests
@@ -319,5 +356,50 @@ if(VTEXTENSION_TESTING AND TARGET vtextension_wasmtime AND _process_source)
     if(NOT WIN32)
         # Catch2's TEST_CASE expands __COUNTER__, which Clang flags as a C2y extension under -Werror.
         target_compile_options(vtextension_helper_test PRIVATE -Wno-c2y-extensions)
+    endif()
+endif()
+
+if(VTEXTENSION_TESTING AND TARGET vtextension_wamr_helper_engine AND _process_source)
+    # The extension host on WAMR's engine, started as Contour starts it: contour-extension-host where the build
+    # runs WAMR's, its test-only twin contour-extension-host-wamr where it runs another
+    # (../../../contour-extension-host). The contract, the bundled extensions and the process cases of
+    # vtextension_helper_test, composed by testing/ProcessDefaultBackend.cpp over that helper, locked down where
+    # the build has a sandbox.
+    set(_wamr_helper contour-extension-host-wamr)
+    if(CONTOUR_WASM_RUNTIME STREQUAL "wamr")
+        set(_wamr_helper contour-extension-host)
+    endif()
+    add_executable(vtextension_wamr_helper_test
+        ${PROJECT_SOURCE_DIR}/src/vtextension/test_main.cpp
+        ProcessBackend_test.cpp
+        ReviewFocusProcess_test.cpp
+        WamrHelper_test.cpp
+        process/testing/HelperComposition.cpp
+        process/testing/HelperComposition.hpp
+        process/testing/LaunchedHelper.cpp
+        process/testing/LaunchedHelper.hpp
+        testing/ProcessDefaultBackend.cpp
+        ${PROJECT_SOURCE_DIR}/src/vtextension/Bundled_test.cpp
+    )
+    target_link_libraries(vtextension_wamr_helper_test PRIVATE
+        vtextension vtextension_host vtextension_remote vtextension_remote_process vtextension_remote_wire
+        glaze::glaze core::testing Catch2::Catch2 contour_test_trace)
+    add_dependencies(vtextension_wamr_helper_test ${_wamr_helper} contour-extension-host-hostile)
+    target_compile_definitions(vtextension_wamr_helper_test PRIVATE
+        VTEXTENSION_HELPER_PATH="$<TARGET_FILE:${_wamr_helper}>"
+        VTEXTENSION_HOSTILE_HELPER_PATH="$<TARGET_FILE:contour-extension-host-hostile>")
+    if(CONTOUR_WASM_GUESTS)
+        # The guests vtextension_test reads, from where it reads them (../../CMakeLists.txt).
+        foreach(_guest IN ITEMS echo hostile sleeper spawner)
+            add_dependencies(vtextension_wamr_helper_test ${_guest}_wasm)
+        endforeach()
+        add_dependencies(vtextension_wamr_helper_test contour_bundled_extensions)
+        target_compile_definitions(vtextension_wamr_helper_test PRIVATE
+            VTEXTENSION_TEST_MODULE_DIR="${VTEXTENSION_TEST_MODULE_DIR}")
+    endif()
+    add_test(NAME vtextension_wamr_helper_test COMMAND vtextension_wamr_helper_test)
+    if(NOT WIN32)
+        # Catch2's TEST_CASE expands __COUNTER__, which Clang flags as a C2y extension under -Werror.
+        target_compile_options(vtextension_wamr_helper_test PRIVATE -Wno-c2y-extensions)
     endif()
 endif()

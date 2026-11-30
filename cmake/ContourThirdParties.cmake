@@ -189,9 +189,10 @@ endif()
 # software instead. Waking blocked WASI calls is off as well: it installs a process-wide SIGUSR1
 # handler, and guests cannot block (poll_oneoff is refused). An installed WAMR does not say how it was
 # built, so a system package is accepted only once cmake/WamrTerminateProbe.cpp has shown that
-# terminating works, that initializing the runtime leaves SIGSEGV and SIGUSR1 alone, and that it accepts
-# exactly the WebAssembly features src/vtextension/wasm/EngineFeatures.hpp allows; otherwise WAMR is
-# built from source.
+# terminating works, that initializing the runtime leaves SIGSEGV and SIGUSR1 alone, that it has no JIT
+# (the extension host's system call filter lets an interpreter make no memory executable), and that it
+# accepts exactly the WebAssembly features src/vtextension/wasm/EngineFeatures.hpp allows; otherwise
+# WAMR is built from source.
 #
 # First-party code links contour::wamr, whichever WAMR it resolves to.
 
@@ -208,14 +209,15 @@ set(_WAMR_PROBE_REASONS
     "9|it installs a SIGUSR1 handler (built with wakeup of blocking operations)"
     "10|it loads a module using @FEATURE@, which extensions may not use"
     "11|it refuses a module using @FEATURE@, which extensions may use"
+    "12|it compiles guest code to native code (built with a JIT; the extension host interprets)"
 )
 
 # ContourThirdParties_WamrTerminates(<target> <result-variable>)
 #
 # Sets <result-variable> to TRUE if a program linked against <target> stops a looping guest call
-# when another thread calls wasm_runtime_terminate() and its runtime initialization installs no
-# SIGSEGV or SIGUSR1 handler and it loads exactly the WebAssembly features extensions may use, FALSE
-# otherwise (including when the probe cannot run, as when cross-compiling).
+# when another thread calls wasm_runtime_terminate(), its runtime initialization installs no SIGSEGV or
+# SIGUSR1 handler, it has no JIT running mode, and it loads exactly the WebAssembly features extensions
+# may use; FALSE otherwise (including when the probe cannot run, as when cross-compiling).
 # Sets <result-variable>_REASON to why a WAMR was rejected.
 function(ContourThirdParties_WamrTerminates target resultVar)
     set(${resultVar} FALSE PARENT_SCOPE)
@@ -297,7 +299,7 @@ if(CONTOUR_EXTENSIONS)
                 set(_wamr_found "None is installed.")
             endif()
             message(FATAL_ERROR "Could not find a usable WAMR >= ${WAMR_MINIMAL_VERSION}: one built with "
-                "WAMR_BUILD_THREAD_MGR=1, without hardware bounds checks or wakeup of blocking operations, "
+                "WAMR_BUILD_THREAD_MGR=1, without a JIT, hardware bounds checks or wakeup of blocking operations, "
                 "and with exactly the WebAssembly features src/vtextension/wasm/EngineFeatures.hpp allows. "
                 "${_wamr_found} "
                 "Install one, set CONTOUR_USE_CPM=ON, or configure with -DCONTOUR_EXTENSIONS=OFF.")
@@ -611,15 +613,14 @@ if(CONTOUR_EXTENSIONS)
         endif()
     endif()
 
-    # Nothing ships Wasmtime yet: extensions run on WAMR (CONTOUR_WASM_RUNTIME), and only the Wasmtime
-    # backend's own tests use it.
+    # Whether the extension host runs it is CONTOUR_WASM_RUNTIME's to say (../CMakeLists.txt).
     if(CONTOUR_HAVE_WASMTIME)
-        set(CONTOUR_WASMTIME_STRING "${_wasmtime_resolved} (available; only its own tests use it so far)")
+        set(CONTOUR_WASMTIME_STRING "${_wasmtime_resolved}")
     else()
         set(THIRDPARTY_BUILTIN_wasmtime "(not found: ${_wasmtime_reason})")
         set(CONTOUR_WASMTIME_STRING "not available (${_wasmtime_reason})")
     endif()
-    message(STATUS "Wasmtime for the extension host: ${CONTOUR_WASMTIME_STRING}")
+    message(STATUS "Wasmtime: ${CONTOUR_WASMTIME_STRING}")
 else()
     set(THIRDPARTY_BUILTIN_wasmtime "(extensions disabled)")
 endif()
