@@ -24,7 +24,7 @@ namespace vtextension::wasm::remote::proto
 {
 
 /// The protocol version both ends must speak; the helper states it in its Hello.
-inline constexpr uint32_t ProtocolVersion = 6;
+inline constexpr uint32_t ProtocolVersion = 7;
 
 /// The size of a guest's memory page: what guest memory grows by, and what its object is rounded up to.
 inline constexpr uint64_t WasmPageBytes = uint64_t { 64 } * 1024;
@@ -65,6 +65,22 @@ inline constexpr std::size_t MaxSignatureValues = 1'000;
 
 /// The most host functions a CreateRuntime provides.
 inline constexpr std::size_t MaxHostFunctions = 1'024;
+
+/// The most host calls a CallResult hands back as made but not run (HostDelivery::Deferred). A guest making
+/// one more in a call has the recorded ones sent first, in order, as CallHost -- each a round trip, as any
+/// other host call -- and the recording starts over with it, so the parent runs them all in the order they
+/// were made.
+inline constexpr std::size_t MaxDeferredHostCalls = 16;
+
+/// The most prepared results a Call carries: one per host function marked HostDelivery::Prepared.
+inline constexpr std::size_t MaxPreparedResults = 4;
+
+/// The most blocks one prepared result places, and separately the most addresses it patches in. A result
+/// lowered into more is not sent, and its host function is answered by a round trip instead.
+inline constexpr std::size_t MaxPreparedBlocks = 1'024;
+
+/// The most bytes the blocks of a Call's prepared results hold together; past it, as past MaxPreparedBlocks.
+inline constexpr uint64_t MaxPreparedBytes = uint64_t { 256 } * 1024;
 
 /// The most guest calls one lane runs at once: its outermost call, and those the parent makes back in while
 /// host calls wait. A Call past it is a protocol violation.
@@ -145,6 +161,29 @@ enum class LockdownStep : uint8_t
 /// The last step: what lockdownSteps() ends at, checked there, and so what bounds every table and mask over
 /// the steps at compile time.
 inline constexpr auto LastLockdownStep = LockdownStep::WriteXorExecute;
+
+/// Whether a Call copies out the bytes its export returned, before the export's post-return frees them.
+enum class ResultCopy : uint8_t
+{
+    None,  ///< It does not: the CallResult carries the export's results only.
+    Bytes, ///< The export returns a `list<u8>` or `string` through memory: the CallResult carries its bytes.
+};
+
+/// Whether a Call runs the export's post-return function once its result was copied out.
+enum class PostReturn : uint8_t
+{
+    None,   ///< It does not.
+    Called, ///< It does, with the export's first result, once the bytes were copied.
+};
+
+/// What became of the bytes a Call asked to be copied out (ResultCopy::Bytes).
+enum class CopyStatus : uint8_t
+{
+    None,        ///< None were asked for, or the call failed before.
+    Copied,      ///< They follow.
+    OutOfBounds, ///< The (pointer, length) pair, or the bytes it spans, lie outside the memory.
+    TooLarge,    ///< They are more than the Call allows.
+};
 
 /// Which way a PDU travels.
 enum class Direction : uint8_t
@@ -227,6 +266,9 @@ struct WireHostFunction
     std::string module;          ///< The import module name it is provided under.
     std::string name;            ///< The import field name it is provided under.
     uint32_t parameterCount = 0; ///< How many i32 parameters it takes.
+    /// When the host may run it: forwarded as a CallHost, recorded for the CallResult, or answered from a
+    /// result the Call carries. A Prepared function takes at least one parameter.
+    HostDelivery delivery = HostDelivery::Synchronous;
 
     bool operator==(WireHostFunction const&) const = default;
 };
@@ -353,12 +395,37 @@ struct Release
     bool operator==(Release const&) const = default;
 };
 
+/// A host function's result, lowered before the Call that may ask for it (wasm::PreparedResult): the helper
+/// answers the function from it, without a CallHost, until the parent next runs (a CallHost it answers).
+struct PreparedHostResult
+{
+    uint32_t functionIndex = 0;    ///< Which host function, by index; its delivery is HostDelivery::Prepared.
+    uint32_t allocatorOrdinal = 0; ///< The export that allocates the blocks: the guest's `cabi_realloc`.
+    /// The blocks, the one stored at the function's last argument first; at least one, at most
+    /// MaxPreparedBlocks.
+    std::vector<PreparedBlock> blocks;
+    std::vector<PreparedAddress> addresses; ///< The addresses patched in; at most MaxPreparedBlocks.
+
+    bool operator==(PreparedHostResult const&) const = default;
+};
+
 /// Calls an export of an instance.
 struct Call
 {
     uint32_t instanceId = 0;    ///< The instance called.
     uint32_t exportOrdinal = 0; ///< Which of its exports, by ordinal.
     std::vector<uint32_t> argv; ///< The i32 arguments; at most MaxCallValues.
+    /// Whether the export's returned bytes are copied out: only of an export with a result.
+    ResultCopy copy = ResultCopy::None;
+    /// The most bytes copied out; at most the stream's PduLimits::maxMemoryBytes. 0 unless `copy` is Bytes.
+    uint64_t maxBytes = 0;
+    /// Whether the export's post-return runs once its bytes were copied: only with ResultCopy::Bytes.
+    PostReturn postReturn = PostReturn::None;
+    /// The post-return's export ordinal: it takes one i32 and returns nothing. 0 unless `postReturn` is
+    /// Called.
+    uint32_t postReturnOrdinal = 0;
+    /// The results prepared for the call's host functions; at most MaxPreparedResults, one per function.
+    std::vector<PreparedHostResult> prepared {};
 
     bool operator==(Call const&) const = default;
 };
@@ -385,6 +452,11 @@ struct CallResult
 {
     std::optional<CallFailure> failure; ///< Why the call failed; nothing if it returned.
     std::vector<uint32_t> argv;         ///< The i32 results; at most MaxCallValues.
+    /// The host calls the guest made of HostDelivery::Deferred functions, in order, for the parent to run
+    /// now; at most MaxDeferredHostCalls. Made by the outermost call on the lane only.
+    std::vector<CallHost> deferred {};
+    CopyStatus copied = CopyStatus::None; ///< What became of the bytes the Call asked to be copied out.
+    std::vector<std::byte> bytes {};      ///< Those bytes, when Copied; at most the Call's maxBytes.
 
     bool operator==(CallResult const&) const = default;
 };

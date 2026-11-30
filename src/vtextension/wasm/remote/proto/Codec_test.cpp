@@ -31,8 +31,11 @@ using vtextension::ExtensionError;
 using vtextension::wasm::CallFailure;
 using vtextension::wasm::ExportDescription;
 using vtextension::wasm::ExternKind;
+using vtextension::wasm::HostDelivery;
 using vtextension::wasm::ImportDescription;
 using vtextension::wasm::Linkage;
+using vtextension::wasm::PreparedAddress;
+using vtextension::wasm::PreparedBlock;
 using vtextension::wasm::ValueType;
 
 namespace
@@ -67,7 +70,15 @@ namespace
             .tableElements = 64,
             .functions = { WireHostFunction {
                                .module = "contour:ext/host@0", .name = "log", .parameterCount = 3 },
-                           WireHostFunction { .module = "wasi", .name = "x", .parameterCount = 0 } },
+                           WireHostFunction { .module = "wasi", .name = "x", .parameterCount = 0 },
+                           WireHostFunction { .module = "m",
+                                              .name = "frame",
+                                              .parameterCount = 1,
+                                              .delivery = HostDelivery::Deferred },
+                           WireHostFunction { .module = "m",
+                                              .name = "state",
+                                              .parameterCount = 1,
+                                              .delivery = HostDelivery::Prepared } },
         },
         RuntimeCreated { .runtimeId = 7, .error = ExtensionError::RuntimeUnavailable },
         RuntimeCreated { .runtimeId = 7,
@@ -125,10 +136,29 @@ namespace
         Instantiated { .instanceId = 11, .error = std::nullopt, .callableExports = { 0, 3, 70000 } },
         Release { .target = ReleaseTarget::Runtime, .id = 7 },
         Call { .instanceId = 11, .exportOrdinal = 2, .argv = { 1, 0xFFFFFFFF, 300 } },
+        Call { .instanceId = 11,
+               .exportOrdinal = 3,
+               .argv = { 80, 1 },
+               .copy = ResultCopy::Bytes,
+               .maxBytes = uint64_t { 1 } * 1024 * 1024,
+               .postReturn = PostReturn::Called,
+               .postReturnOrdinal = 4,
+               .prepared = { PreparedHostResult {
+                   .functionIndex = 2,
+                   .allocatorOrdinal = 5,
+                   .blocks = { PreparedBlock { .alignment = 8, .bytes = raw({ 0, 0, 0, 0, 3, 0, 0, 0 }) },
+                               PreparedBlock { .alignment = 1, .bytes = raw({ 'a', 'b', 'c' }) } },
+                   .addresses = { PreparedAddress { .block = 0, .offset = 0, .target = 1 } } } } },
         CallHost { .functionIndex = 4, .arguments = { 1, 2, 3 } },
         HostResult { .error = ExtensionError::PermissionDenied },
         CallResult { .failure = CallFailure::HostFailure, .argv = { 42 } },
         CallResult { .failure = CallFailure::HostCrashed, .argv = {} },
+        CallResult { .failure = std::nullopt,
+                     .argv = { 16 },
+                     .deferred = { CallHost { .functionIndex = 0, .arguments = { 59991 } } },
+                     .copied = CopyStatus::Copied,
+                     .bytes = raw({ '1', '2', ':', '0', '0' }) },
+        CallResult { .failure = std::nullopt, .argv = { 16 }, .copied = CopyStatus::TooLarge },
         HostResult { .error = ExtensionError::HostUnavailable },
         MemoryRead { .instanceId = 11, .address = 0x10000, .size = 256 },
         MemoryData { .status = MemoryStatus::Ok, .bytes = raw({ 1, 2, 3 }) },
@@ -497,10 +527,11 @@ TEST_CASE("PduCodec.lyingBodyIsMalformed", "[vtextension]")
 
     SECTION("more values than a call carries is OverCap")
     {
-        // instance 1, export 0, then the count and as many zero values.
+        // instance 1, export 0, then the count and as many zero values; then no copy, no byte limit, no
+        // post-return, its ordinal, and no prepared result.
         auto const callOf = [](std::size_t count) {
             auto body = std::vector<uint8_t> { 1, 0, static_cast<uint8_t>(count) };
-            body.resize(body.size() + count, 0);
+            body.resize(body.size() + count + 5, 0);
             return frameOf(std::to_underlying(PduKind::Call), body);
         };
         auto const& callRow = PduTable.at(std::to_underlying(PduKind::Call) - 1);
@@ -622,6 +653,22 @@ TEST_CASE("PduCodec.lyingCountsAreRefusedBeforeReading", "[vtextension]")
           .prefix = { 1 },
           .cap = MaxHostParameters },
         { .description = "call results", .kind = PduKind::CallResult, .prefix = { 0 }, .cap = MaxCallValues },
+        // A failure status, no results, then the deferred host calls' count.
+        { .description = "deferred host calls",
+          .kind = PduKind::CallResult,
+          .prefix = { 0, 0 },
+          .cap = MaxDeferredHostCalls },
+        // Ids, no arguments, no copy, no bytes, no post-return, its ordinal, then the prepared results'
+        // count.
+        { .description = "prepared results",
+          .kind = PduKind::Call,
+          .prefix = { 1, 2, 0, 0, 0, 0, 0 },
+          .cap = MaxPreparedResults },
+        // One prepared result, of function 0 and allocator 0, then its blocks' count.
+        { .description = "prepared blocks",
+          .kind = PduKind::Call,
+          .prefix = { 1, 2, 0, 0, 0, 0, 0, 1, 0, 0 },
+          .cap = MaxPreparedBlocks },
     };
     for (auto const& [description, kind, prefix, cap]: cases)
     {
@@ -671,9 +718,70 @@ TEST_CASE("PduCodec.directionAndChannelAreChecked", "[vtextension]")
     CHECK(PduTable.at(std::to_underlying(PduKind::Grown) - 1).direction == Direction::ToHelper);
 }
 
-TEST_CASE("PduCodec.protocolVersionIsSix", "[vtextension]")
+TEST_CASE("PduCodec.protocolVersionIsSeven", "[vtextension]")
 {
-    STATIC_CHECK(ProtocolVersion == 6);
+    STATIC_CHECK(ProtocolVersion == 7);
+}
+
+TEST_CASE("PduCodec.callFieldsHoldToTheirOwnCaps", "[vtextension]")
+{
+    // A Call's prepared blocks hold MaxPreparedBytes together, however they are split; the bytes it asks to
+    // be copied out, and those a CallResult carries, the stream's memory cap.
+    auto const limits = PduLimits { .maxModuleBytes = 100, .maxMemoryBytes = 200, .maxArtifactBytes = 1000 };
+    auto const blockOf = [](uint64_t bytes) {
+        return PreparedBlock { .alignment = 1, .bytes = std::vector<std::byte>(bytes) };
+    };
+    auto const preparedOf = [&](uint64_t first, uint64_t second) {
+        return Pdu { Call { .instanceId = 1,
+                            .exportOrdinal = 0,
+                            .argv = {},
+                            .prepared = { PreparedHostResult { .functionIndex = 0,
+                                                               .allocatorOrdinal = 0,
+                                                               .blocks = { blockOf(first) },
+                                                               .addresses = {} },
+                                          PreparedHostResult { .functionIndex = 1,
+                                                               .allocatorOrdinal = 0,
+                                                               .blocks = { blockOf(second) },
+                                                               .addresses = {} } } } };
+    };
+    auto const copyingOf = [](uint64_t maxBytes) {
+        return Pdu { Call { .instanceId = 1,
+                            .exportOrdinal = 0,
+                            .argv = {},
+                            .copy = ResultCopy::Bytes,
+                            .maxBytes = maxBytes } };
+    };
+    auto const copiedOf = [](uint64_t bytes) {
+        return Pdu { CallResult { .failure = std::nullopt,
+                                  .argv = { 1 },
+                                  .copied = CopyStatus::Copied,
+                                  .bytes = std::vector<std::byte>(bytes) } };
+    };
+    struct Case
+    {
+        std::string_view description;
+        Pdu pdu;
+        bool taken; ///< Whether a reader takes it.
+    };
+    auto const half = MaxPreparedBytes / 2;
+    auto const cases = std::vector<Case> {
+        { .description = "prepared bytes at their cap", .pdu = preparedOf(half, half), .taken = true },
+        { .description = "prepared bytes past their cap, split",
+          .pdu = preparedOf(half, half + 1),
+          .taken = false },
+        { .description = "a copy at the memory cap", .pdu = copyingOf(200), .taken = true },
+        { .description = "a copy past the memory cap", .pdu = copyingOf(201), .taken = false },
+        { .description = "copied bytes at the memory cap", .pdu = copiedOf(200), .taken = true },
+        { .description = "copied bytes past the memory cap", .pdu = copiedOf(201), .taken = false },
+    };
+    for (auto const& [description, pdu, taken]: cases)
+    {
+        INFO(description);
+        auto const frame = encoded(pdu);
+        auto const& row = rowOf(pdu);
+        CHECK(withinLimits(pdu, bodyBytesOf(frame), limits) == taken);
+        CHECK(errorOf(frame, row, limits) == (taken ? std::nullopt : std::optional { DecodeError::OverCap }));
+    }
 }
 
 TEST_CASE("PduCodec.helloAtItsLargestFitsItsCap", "[vtextension]")

@@ -2,12 +2,15 @@
 #include <vtextension/Instance.hpp>
 
 #include <core/Assert.hpp>
+#include <core/Utils.hpp>
 #include <core/platform/Clock.hpp>
 
 #include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
@@ -19,6 +22,7 @@
 #include <vtextension/ControlImports.hpp>
 #include <vtextension/GuestMemoryReads.hpp>
 #include <vtextension/HostBindings.hpp>
+#include <vtextension/PreparedLowering.hpp>
 #include <vtextension/StatuslineWorld.hpp>
 
 namespace vtextension
@@ -38,12 +42,21 @@ namespace
         return static_cast<uint32_t>(std::max(extent, 0));
     }
 
-    /// The statusline world's host functions: the first rows of the table every runtime is created with.
+    /// The statusline world's host functions: the first rows of the table every runtime is created with. Each
+    /// row says when a backend may run it: `request-frame` only records a wish, so it may run once the call
+    /// returned; `state` stores a snapshot the call cannot change, so it may be answered from one taken as
+    /// the call begins (Instance::prepareResult()); `log` reads its message from guest memory the guest may
+    /// reuse at once, and `run-command` answers what only the host can, so both run when called.
     constexpr auto StatuslineHostFunctions = std::array {
-        wasm::HostFunction {
-            .module = detail::HostImportModule, .name = "request-frame", .parameterCount = 1 },
+        wasm::HostFunction { .module = detail::HostImportModule,
+                             .name = "request-frame",
+                             .parameterCount = 1,
+                             .delivery = wasm::HostDelivery::Deferred },
         wasm::HostFunction { .module = detail::HostImportModule, .name = "log", .parameterCount = 3 },
-        wasm::HostFunction { .module = detail::HostImportModule, .name = "state", .parameterCount = 1 },
+        wasm::HostFunction { .module = detail::HostImportModule,
+                             .name = "state",
+                             .parameterCount = 1,
+                             .delivery = wasm::HostDelivery::Prepared },
         wasm::HostFunction { .module = detail::HostImportModule, .name = "run-command", .parameterCount = 5 },
     };
 
@@ -157,6 +170,15 @@ struct Instance::HostCalls
         return abi::Codec<StateSnapshot>::store(*instance._memory, arguments[0], instance._services.state());
     }
 
+    /// What prepares the result of a host function its row marks HostDelivery::Prepared.
+    using Preparer = abi::Result<wasm::PreparedResult> (*)(Instance& instance);
+
+    /// `state`'s snapshot, lowered as state() would store it.
+    static abi::Result<wasm::PreparedResult> prepareState(Instance& instance)
+    {
+        return abi::prepareStore(instance._exports.realloc, instance._services.state());
+    }
+
     /// `run-command: func(name: string, args: list<tuple<string, string>>) ->
     /// result<command-output, command-error>`, whose result the guest receives at the address it passes
     /// last.
@@ -234,6 +256,23 @@ struct Instance::HostCalls
         };
     }(std::make_index_sequence<ControlImportCount> {});
     static_assert(StatuslineHostFunctions.size() == 4, "a handler for every statusline host function");
+
+    /// What prepares each host function's result, by its index in the host function table; null where its
+    /// row is not HostDelivery::Prepared. The control verbs are all synchronous.
+    static constexpr auto Preparers = [] {
+        auto preparers = std::array<Preparer, HostFunctionCount> {};
+        preparers[2] = &prepareState;
+        return preparers;
+    }();
+    static_assert(
+        [] {
+            for (auto const index: std::views::iota(std::size_t { 0 }, StatuslineHostFunctions.size()))
+                if ((StatuslineHostFunctions[index].delivery == wasm::HostDelivery::Prepared)
+                    != (Preparers[index] != nullptr))
+                    return false;
+            return true;
+        }(),
+        "a preparer for every prepared host function, and only for those");
 };
 
 Instance::Instance(PrivateTag /*unused*/,
@@ -449,13 +488,39 @@ std::expected<void, ExtensionError> Instance::callHost(std::size_t functionIndex
     return {};
 }
 
+std::optional<wasm::PreparedResult> Instance::prepareResult(std::size_t functionIndex) noexcept
+{
+    if (_entryCall != EntryCall::Running || _hostCall == HostCallState::InProgress
+        || functionIndex >= HostCalls::Preparers.size() || HostCalls::Preparers[functionIndex] == nullptr)
+        return std::nullopt;
+    // Nothing prepared is no fault: the host function then runs when the guest calls it, and fails there if
+    // it must.
+    try
+    {
+        auto prepared = HostCalls::Preparers[functionIndex](*this);
+        return prepared ? std::optional { *std::move(prepared) } : std::nullopt;
+    }
+    catch (...)
+    {
+        return std::nullopt;
+    }
+}
+
+template <typename Call>
+auto Instance::entryCall(Call const& call) -> decltype(call())
+{
+    _entryCall = EntryCall::Running;
+    auto const idle = core::Finally { [this] { _entryCall = EntryCall::Idle; } };
+    return call();
+}
+
 std::expected<EventKinds, ExtensionError> Instance::load(ConfigMap const& config)
 {
     return guarded(_limits.loadDeadline, [&]() -> std::expected<EventKinds, ExtensionError> {
         auto argv = abi::FlatValues {};
         if (auto lowered = abi::Codec<ConfigMap>::lowerFlat(*_memory, config, argv); !lowered)
             return std::unexpected(lowered.error());
-        if (auto called = callExport(_exports.load, argv); !called)
+        if (auto called = entryCall([&] { return callExport(_exports.load, argv); }); !called)
             return std::unexpected(called.error());
         auto reader = abi::FlatReader(std::span { argv }.first(1));
         auto const kinds = abi::Codec<EventKinds>::liftFlat(*_memory, reader);
@@ -473,7 +538,7 @@ std::expected<RenderRequest, ExtensionError> Instance::update(Event const& event
         auto argv = abi::FlatValues {};
         if (auto lowered = abi::Codec<Event>::lowerFlat(*_memory, event, argv); !lowered)
             return std::unexpected(lowered.error());
-        if (auto called = callExport(_exports.update, argv); !called)
+        if (auto called = entryCall([&] { return callExport(_exports.update, argv); }); !called)
             return std::unexpected(called.error());
         auto reader = abi::FlatReader(std::span { argv }.first(1));
         auto const request = abi::Codec<RenderRequest>::liftFlat(*_memory, reader);
@@ -487,15 +552,19 @@ std::expected<std::string, ExtensionError> Instance::render(vtpty::PageSize size
 {
     return guarded(_limits.callDeadline, [&]() -> std::expected<std::string, ExtensionError> {
         auto argv = std::array { cellCount(unbox(size.columns)), cellCount(unbox(size.lines)) };
-        if (auto called = callExport(_exports.render, argv); !called)
-            return std::unexpected(called.error());
-        auto const resultAddress = argv.front();
-        auto bytes = abi::loadByteString(*_memory, resultAddress, _limits.maxRenderBytes);
-        if (!bytes)
-            return std::unexpected(bytes.error());
-        return callPostReturn(_exports.postRender, resultAddress).transform([&] {
-            return std::move(*bytes);
+        // The bytes are copied out, and the post-return frees them, in the one call: out of process, one
+        // round trip for what were three steps.
+        auto returned = entryCall([&] {
+            return _instance->callReturningBytes(
+                _exports.render, argv, _exports.postRender, _limits.maxRenderBytes);
         });
+        if (!returned)
+            return std::unexpected(guestFailure(returned.error()));
+        if (!*returned)
+            return std::unexpected(returned->error() == wasm::ReturnedBytesFailure::TooLarge
+                                       ? ExtensionError::OutputTooLarge
+                                       : ExtensionError::Trapped);
+        return std::move(**returned);
     });
 }
 

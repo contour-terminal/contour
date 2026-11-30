@@ -565,6 +565,37 @@ namespace
                 "than a message can carry; it was discarded.");
     }
 
+    /// Waits until @p descriptor has a byte to read, or an end or an error to report.
+    ///
+    /// Why a receive waits here rather than in the system's receive: a Unix stream socket has one wait queue,
+    /// which the system wakes for its write space too -- every time the peer reads what this end sent. A
+    /// thread blocked in recv() is woken by that as well, finds nothing, and sleeps again: one wake-up more
+    /// per message, for both ends of every round trip. poll() waits for what it asked for alone.
+    /// @return Nothing once readable; `Io` (or what the error maps to) if the wait failed.
+    [[nodiscard]] std::expected<void, ChannelError> awaitReadable(int descriptor) noexcept
+    {
+        auto readable = ::pollfd { .fd = descriptor, .events = POLLIN, .revents = 0 };
+        auto polled = 0;
+        do
+            polled = ::poll(&readable, 1, -1);
+        while (polled == -1 && errno == EINTR);
+        if (polled == -1)
+            return std::unexpected(channelErrorOf(errno));
+        return {};
+    }
+
+    /// @return Whether a receive that failed with @p error found nothing to read yet. POSIX lets EAGAIN
+    ///         and EWOULDBLOCK differ; on Linux they are one value, and comparing against both trips
+    ///         GCC's -Wlogical-op.
+    [[nodiscard]] constexpr bool foundNothing(int error) noexcept
+    {
+#if EAGAIN == EWOULDBLOCK
+        return error == EAGAIN;
+#else
+        return error == EAGAIN || error == EWOULDBLOCK;
+#endif
+    }
+
     /// Receives at least one byte from @p descriptor into @p buffer, blocking until one arrives, with what
     /// came beside them.
     /// @param control Where the control data goes, aligned for a cmsghdr: its size is how much is taken in.
@@ -583,11 +614,20 @@ namespace
         message.msg_control = control.data();
         message.msg_controllen = static_cast<ControlLength>(control.size());
         auto received = ssize_t { 0 };
-        do
-            received = ::recvmsg(descriptor, &message, ReceiveFlags);
-        while (received == -1 && errno == EINTR);
-        if (received == -1)
-            return std::unexpected(channelErrorOf(errno));
+        while (true)
+        {
+            // Without waiting first: when the bytes are there already, as at a busy end, one system call.
+            message.msg_controllen = static_cast<ControlLength>(control.size());
+            received = ::recvmsg(descriptor, &message, ReceiveFlags | MSG_DONTWAIT);
+            if (received != -1)
+                break;
+            if (errno == EINTR)
+                continue;
+            if (!foundNothing(errno))
+                return std::unexpected(channelErrorOf(errno));
+            if (auto const awaited = awaitReadable(descriptor); !awaited)
+                return std::unexpected(awaited.error());
+        }
 
         auto foreign = false;
         auto unconfigured = false;
@@ -668,13 +708,18 @@ std::expected<std::size_t, ChannelError> Channel::receiveSome(std::span<uint8_t>
     {
         while (true)
         {
-            auto const received = ::recv(_native->descriptor, buffer.data(), buffer.size(), 0);
+            // Without waiting first; then waiting in awaitReadable(), never in recv() itself.
+            auto const received = ::recv(_native->descriptor, buffer.data(), buffer.size(), MSG_DONTWAIT);
             if (received > 0)
                 return static_cast<std::size_t>(received);
             if (received == 0)
                 return std::unexpected(ChannelError::Closed);
-            if (errno != EINTR)
+            if (errno == EINTR)
+                continue;
+            if (!foundNothing(errno))
                 return std::unexpected(channelErrorOf(errno));
+            if (auto const awaited = awaitReadable(_native->descriptor); !awaited)
+                return std::unexpected(awaited.error());
         }
     }
 }

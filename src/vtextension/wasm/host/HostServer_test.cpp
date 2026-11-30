@@ -202,14 +202,18 @@ class ScriptedParent
     /// Receives the Hello the server opens with.
     void skipHello() { REQUIRE(std::holds_alternative<proto::Hello>(receiveControl())); }
 
-    /// Creates runtime @p id with the contract's host functions and limits, which must succeed.
-    void createRuntime(uint32_t id)
+    /// Creates runtime @p id with the contract's host functions and limits, which must succeed; `ping` is
+    /// delivered as @p pingDelivery says.
+    void createRuntime(
+        uint32_t id,
+        vtextension::wasm::HostDelivery pingDelivery = vtextension::wasm::HostDelivery::Synchronous)
     {
         auto functions = std::vector<proto::WireHostFunction> {};
         for (auto const& function: contract::HostFunctions)
             functions.push_back(proto::WireHostFunction { .module = std::string { function.module },
                                                           .name = std::string { function.name },
                                                           .parameterCount = function.parameterCount });
+        functions.front().delivery = pingDelivery;
         sendControl(proto::CreateRuntime { .runtimeId = id,
                                            .memoryBytes = contract::Limits.memoryBytes,
                                            .stackBytes = contract::Limits.stackBytes,
@@ -487,6 +491,77 @@ constexpr auto WideSignatureParameters = uint32_t { 1000 };
     }
     return module;
 }
+
+/// Asks for a result of `ping` (index 0), and hands back what it got; returns a byte list through memory,
+/// with a post-return that marks it freed; calls `ping` n times; calls `pair` (index 1), then asks as `ask`.
+///
+///     (module
+///       (import "contract:test/host@0" "ping" (func $ping (param i32)))
+///       (import "contract:test/host@0" "pair" (func $pair (param i32 i32)))
+///       (memory (export "memory") 1)
+///       (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32) (i32.const 256))
+///       (func (export "ask") (result i32) (call $ping (i32.const 16)) (i32.load (i32.const 16)))
+///       (func (export "text") (result i32)
+///         (i32.store (i32.const 16) (i32.const 32)) (i32.store (i32.const 20) (i32.const 2))
+///         (i32.store16 (i32.const 32) (i32.const 0x6b6f)) (i32.const 16))
+///       (func (export "post") (param i32) (i32.store (i32.const 40) (i32.const 1)))
+///       (func (export "pings") (param $n i32)
+///         (loop $again (call $ping (local.get $n))
+///           (br_if $again (local.tee $n (i32.sub (local.get $n) (i32.const 1))))))
+///       (func (export "pair-then-ask") (result i32)
+///         (call $pair (i32.const 0) (i32.const 0)) (call $ping (i32.const 16)) (i32.load (i32.const 16))))
+constexpr auto ResultModule = std::to_array<uint8_t>({
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x16, 0x04, 0x60, 0x01, 0x7f, 0x00, 0x60, 0x04,
+    0x7f, 0x7f, 0x7f, 0x7f, 0x01, 0x7f, 0x60, 0x00, 0x01, 0x7f, 0x60, 0x02, 0x7f, 0x7f, 0x00, 0x02, 0x39,
+    0x02, 0x14, 0x63, 0x6f, 0x6e, 0x74, 0x72, 0x61, 0x63, 0x74, 0x3a, 0x74, 0x65, 0x73, 0x74, 0x2f, 0x68,
+    0x6f, 0x73, 0x74, 0x40, 0x30, 0x04, 0x70, 0x69, 0x6e, 0x67, 0x00, 0x00, 0x14, 0x63, 0x6f, 0x6e, 0x74,
+    0x72, 0x61, 0x63, 0x74, 0x3a, 0x74, 0x65, 0x73, 0x74, 0x2f, 0x68, 0x6f, 0x73, 0x74, 0x40, 0x30, 0x04,
+    0x70, 0x61, 0x69, 0x72, 0x00, 0x03, 0x03, 0x07, 0x06, 0x01, 0x02, 0x02, 0x00, 0x00, 0x02, 0x05, 0x03,
+    0x01, 0x00, 0x01, 0x07, 0x45, 0x07, 0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00, 0x0c, 0x63,
+    0x61, 0x62, 0x69, 0x5f, 0x72, 0x65, 0x61, 0x6c, 0x6c, 0x6f, 0x63, 0x00, 0x02, 0x03, 0x61, 0x73, 0x6b,
+    0x00, 0x03, 0x04, 0x74, 0x65, 0x78, 0x74, 0x00, 0x04, 0x04, 0x70, 0x6f, 0x73, 0x74, 0x00, 0x05, 0x05,
+    0x70, 0x69, 0x6e, 0x67, 0x73, 0x00, 0x06, 0x0d, 0x70, 0x61, 0x69, 0x72, 0x2d, 0x74, 0x68, 0x65, 0x6e,
+    0x2d, 0x61, 0x73, 0x6b, 0x00, 0x07, 0x0a, 0x5e, 0x06, 0x05, 0x00, 0x41, 0x80, 0x02, 0x0b, 0x0b, 0x00,
+    0x41, 0x10, 0x10, 0x00, 0x41, 0x10, 0x28, 0x02, 0x00, 0x0b, 0x1b, 0x00, 0x41, 0x10, 0x41, 0x20, 0x36,
+    0x02, 0x00, 0x41, 0x14, 0x41, 0x02, 0x36, 0x02, 0x00, 0x41, 0x20, 0x41, 0xef, 0xd6, 0x01, 0x3b, 0x01,
+    0x00, 0x41, 0x10, 0x0b, 0x09, 0x00, 0x41, 0x28, 0x41, 0x01, 0x36, 0x02, 0x00, 0x0b, 0x12, 0x00, 0x03,
+    0x40, 0x20, 0x00, 0x10, 0x00, 0x20, 0x00, 0x41, 0x01, 0x6b, 0x22, 0x00, 0x0d, 0x00, 0x0b, 0x0b, 0x11,
+    0x00, 0x41, 0x00, 0x41, 0x00, 0x10, 0x01, 0x41, 0x10, 0x10, 0x00, 0x41, 0x10, 0x28, 0x02, 0x00, 0x0b,
+});
+
+/// @return @p text as bytes.
+[[nodiscard]] std::vector<std::byte> bytesOf(std::string_view text)
+{
+    auto out = std::vector<std::byte> {};
+    for (auto const c: text)
+        out.push_back(static_cast<std::byte>(c));
+    return out;
+}
+
+/// A parent with ResultModule loaded on runtime 1 and instantiated as instance 1; `ping` delivered as it
+/// says.
+struct ResultParent
+{
+    explicit ResultParent(vtextension::wasm::HostDelivery pingDelivery)
+    {
+        parent.skipHello();
+        parent.createRuntime(1, pingDelivery);
+        loaded = parent.loadOk(1, 1, toModule(ResultModule));
+        parent.instantiateOk(1, 1);
+    }
+
+    /// @return The bytes at [@p address, @p address + @p size) of instance 1, read on lane 0.
+    [[nodiscard]] std::vector<std::byte> read(uint32_t address, uint32_t size)
+    {
+        parent.send(0, proto::MemoryRead { .instanceId = 1, .address = address, .size = size });
+        auto data = parent.receive(0);
+        REQUIRE(std::holds_alternative<proto::MemoryData>(data));
+        return std::get<proto::MemoryData>(data).bytes;
+    }
+
+    ScriptedParent parent {};
+    proto::Loaded loaded {};
+};
 
 } // namespace
 
@@ -1915,4 +1990,204 @@ TEST_CASE("InProcessHost.noEngineIsHostUnavailable", "[vtextension][host]")
                                  HostServerConfig {} };
     CHECK(connector.connect().error() == ExtensionError::HostUnavailable);
     CHECK(connector.connects() == 0);
+}
+
+TEST_CASE("HostServer.deferredHostCallTravelsWithTheCallResult", "[vtextension][host]")
+{
+    // A Deferred host call is recorded, not sent: the guest goes on, and the parent runs it once the call
+    // answered.
+    auto rig = ResultParent { vtextension::wasm::HostDelivery::Deferred };
+    rig.parent.send(
+        0, proto::Call { .instanceId = 1, .exportOrdinal = ordinalOf(rig.loaded, "ask"), .argv = {} });
+    CHECK(rig.parent.receive(0)
+          == proto::Pdu { proto::CallResult {
+              .failure = std::nullopt,
+              .argv = { 0 },
+              .deferred = { proto::CallHost { .functionIndex = 0, .arguments = { 16 } } } } });
+}
+
+TEST_CASE("HostServer.preparedResultAnswersTheHostCall", "[vtextension][host]")
+{
+    auto rig = ResultParent { vtextension::wasm::HostDelivery::Prepared };
+    auto const ask = ordinalOf(rig.loaded, "ask");
+    // Stored at the guest's address: the address of three allocated bytes, and their count.
+    auto const prepared = proto::PreparedHostResult {
+        .functionIndex = 0,
+        .allocatorOrdinal = ordinalOf(rig.loaded, "cabi_realloc"),
+        .blocks = { vtextension::wasm::PreparedBlock { .alignment = 4,
+                                                       .bytes = { std::byte { 0 },
+                                                                  std::byte { 0 },
+                                                                  std::byte { 0 },
+                                                                  std::byte { 0 },
+                                                                  std::byte { 3 },
+                                                                  std::byte { 0 },
+                                                                  std::byte { 0 },
+                                                                  std::byte { 0 } } },
+                    vtextension::wasm::PreparedBlock { .alignment = 1, .bytes = bytesOf("abc") } },
+        .addresses = { vtextension::wasm::PreparedAddress { .block = 0, .offset = 0, .target = 1 } }
+    };
+
+    SECTION("carried: answered in the host")
+    {
+        rig.parent.send(
+            0, proto::Call { .instanceId = 1, .exportOrdinal = ask, .argv = {}, .prepared = { prepared } });
+        CHECK(rig.parent.receive(0)
+              == proto::Pdu { proto::CallResult { .failure = std::nullopt, .argv = { 256 } } });
+        CHECK(rig.read(256, 3) == bytesOf("abc"));
+        CHECK(rig.read(20, 4)
+              == std::vector { std::byte { 3 }, std::byte { 0 }, std::byte { 0 }, std::byte { 0 } });
+    }
+
+    SECTION("not carried: asked of the parent")
+    {
+        rig.parent.send(0, proto::Call { .instanceId = 1, .exportOrdinal = ask, .argv = {} });
+        CHECK(rig.parent.receive(0)
+              == proto::Pdu { proto::CallHost { .functionIndex = 0, .arguments = { 16 } } });
+        rig.parent.send(0, proto::HostResult { .error = std::nullopt });
+        CHECK(rig.parent.receive(0)
+              == proto::Pdu { proto::CallResult { .failure = std::nullopt, .argv = { 0 } } });
+    }
+}
+
+TEST_CASE("HostServer.callCopiesItsBytesThenRunsThePostReturn", "[vtextension][host]")
+{
+    auto rig = ResultParent { vtextension::wasm::HostDelivery::Synchronous };
+    auto const callText = [&](uint64_t maxBytes) {
+        return proto::Call { .instanceId = 1,
+                             .exportOrdinal = ordinalOf(rig.loaded, "text"),
+                             .argv = {},
+                             .copy = proto::ResultCopy::Bytes,
+                             .maxBytes = maxBytes,
+                             .postReturn = proto::PostReturn::Called,
+                             .postReturnOrdinal = ordinalOf(rig.loaded, "post") };
+    };
+    auto const freed = [&] {
+        return rig.read(40, 1) == std::vector { std::byte { 1 } };
+    };
+
+    SECTION("copied, then freed")
+    {
+        rig.parent.send(0, callText(2));
+        CHECK(rig.parent.receive(0)
+              == proto::Pdu { proto::CallResult { .failure = std::nullopt,
+                                                  .argv = { 16 },
+                                                  .copied = proto::CopyStatus::Copied,
+                                                  .bytes = bytesOf("ok") } });
+        CHECK(freed());
+    }
+
+    SECTION("too large: neither copied nor freed")
+    {
+        rig.parent.send(0, callText(1));
+        CHECK(rig.parent.receive(0)
+              == proto::Pdu { proto::CallResult {
+                  .failure = std::nullopt, .argv = { 16 }, .copied = proto::CopyStatus::TooLarge } });
+        CHECK_FALSE(freed());
+    }
+}
+
+TEST_CASE("HostServer.malformedResultRequestIsAViolation", "[vtextension][host]")
+{
+    auto rig = ResultParent { vtextension::wasm::HostDelivery::Synchronous };
+    auto const ask = ordinalOf(rig.loaded, "ask");
+    auto call = proto::Call { .instanceId = 1, .exportOrdinal = ask, .argv = {} };
+    SECTION("a byte limit without a copy")
+    {
+        call.maxBytes = 2;
+    }
+    SECTION("a post-return without a copy")
+    {
+        call.postReturn = proto::PostReturn::Called;
+        call.postReturnOrdinal = ordinalOf(rig.loaded, "post");
+    }
+    SECTION("a post-return of another signature")
+    {
+        call.copy = proto::ResultCopy::Bytes;
+        call.postReturn = proto::PostReturn::Called;
+        call.postReturnOrdinal = ask;
+    }
+    SECTION("a result prepared for a function that is not Prepared")
+    {
+        call.prepared = { proto::PreparedHostResult {
+            .functionIndex = 0,
+            .allocatorOrdinal = ordinalOf(rig.loaded, "cabi_realloc"),
+            .blocks = { vtextension::wasm::PreparedBlock { .alignment = 1, .bytes = bytesOf("x") } },
+            .addresses = {} } };
+    }
+    rig.parent.send(0, call);
+    CHECK(rig.parent.exitWithinDeadline() == ServerExit::ProtocolViolation);
+}
+
+TEST_CASE("HostServer.forwardedHostCallEndsThePreparedResult", "[vtextension][host]")
+{
+    // What the parent runs may change what `state` was prepared from: once a host call went to it, the
+    // prepared result is not answered from any more, and the next prepared function goes to the parent too.
+    auto rig = ResultParent { vtextension::wasm::HostDelivery::Prepared };
+    auto const prepared = proto::PreparedHostResult {
+        .functionIndex = 0,
+        .allocatorOrdinal = ordinalOf(rig.loaded, "cabi_realloc"),
+        .blocks = { vtextension::wasm::PreparedBlock { .alignment = 1, .bytes = bytesOf("abcdefgh") } },
+        .addresses = {}
+    };
+    rig.parent.send(0,
+                    proto::Call { .instanceId = 1,
+                                  .exportOrdinal = ordinalOf(rig.loaded, "pair-then-ask"),
+                                  .argv = {},
+                                  .prepared = { prepared } });
+    CHECK(rig.parent.receive(0)
+          == proto::Pdu { proto::CallHost { .functionIndex = 1, .arguments = { 0, 0 } } });
+    rig.parent.send(0, proto::HostResult { .error = std::nullopt });
+    CHECK(rig.parent.receive(0)
+          == proto::Pdu { proto::CallHost { .functionIndex = 0, .arguments = { 16 } } });
+    rig.parent.send(0, proto::HostResult { .error = std::nullopt });
+    CHECK(rig.parent.receive(0)
+          == proto::Pdu { proto::CallResult { .failure = std::nullopt, .argv = { 0 } } });
+}
+
+TEST_CASE("HostServer.deferredCallsPastTheCapKeepTheirOrder", "[vtextension][host]")
+{
+    // `pings(n)` calls `ping(n)`, `ping(n - 1)`, ..., `ping(1)`. One past the record's cap sends what it
+    // holds first, in order, and recording starts over: the parent sees every call in the order the guest
+    // made it.
+    constexpr auto Calls = static_cast<uint32_t>(proto::MaxDeferredHostCalls) + 2;
+    auto rig = ResultParent { vtextension::wasm::HostDelivery::Deferred };
+    rig.parent.send(
+        0,
+        proto::Call { .instanceId = 1, .exportOrdinal = ordinalOf(rig.loaded, "pings"), .argv = { Calls } });
+    for (auto const argument: std::views::iota(uint32_t { 3 }, Calls + 1) | std::views::reverse)
+    {
+        INFO("ping(" << argument << ")");
+        CHECK(rig.parent.receive(0)
+              == proto::Pdu { proto::CallHost { .functionIndex = 0, .arguments = { argument } } });
+        rig.parent.send(0, proto::HostResult { .error = std::nullopt });
+    }
+    CHECK(rig.parent.receive(0)
+          == proto::Pdu { proto::CallResult {
+              .failure = std::nullopt,
+              .argv = {},
+              .deferred = { proto::CallHost { .functionIndex = 0, .arguments = { 2 } },
+                            proto::CallHost { .functionIndex = 0, .arguments = { 1 } } } } });
+}
+
+TEST_CASE("HostServer.aFailingFlushedDeferredCallFailsTheCallAfterTheRest", "[vtextension][host]")
+{
+    // Past the cap, every recorded call still goes to the parent, the first failure included; the call then
+    // fails, as one whose deferred host calls the parent ran fails after them all.
+    constexpr auto Calls = static_cast<uint32_t>(proto::MaxDeferredHostCalls) + 2;
+    auto rig = ResultParent { vtextension::wasm::HostDelivery::Deferred };
+    rig.parent.send(
+        0,
+        proto::Call { .instanceId = 1, .exportOrdinal = ordinalOf(rig.loaded, "pings"), .argv = { Calls } });
+    for (auto const argument: std::views::iota(uint32_t { 3 }, Calls + 1) | std::views::reverse)
+    {
+        INFO("ping(" << argument << ")");
+        CHECK(rig.parent.receive(0)
+              == proto::Pdu { proto::CallHost { .functionIndex = 0, .arguments = { argument } } });
+        rig.parent.send(0,
+                        proto::HostResult { .error = argument == Calls
+                                                         ? std::optional { ExtensionError::PermissionDenied }
+                                                         : std::nullopt });
+    }
+    CHECK(rig.parent.receive(0)
+          == proto::Pdu { proto::CallResult { .failure = CallFailure::HostFailure, .argv = {} } });
 }

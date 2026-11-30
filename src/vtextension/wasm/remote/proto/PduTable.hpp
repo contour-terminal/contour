@@ -51,6 +51,35 @@ enum class ChannelSet : uint8_t
     return (4 * limits.maxModuleBytes) + 64;
 }
 
+/// @return The most bytes a Call's body may span beside its prepared results' block bytes: its arguments,
+///         what it asks of the result, and every prepared result's lists at their largest.
+[[nodiscard]] constexpr uint64_t callBytesCap() noexcept
+{
+    constexpr auto PerBlock = uint64_t { MaxVarint32Bytes + MaxVarint64Bytes };
+    constexpr auto PerAddress = uint64_t { 3 * MaxVarint32Bytes };
+    constexpr auto PerResult = uint64_t { (2 * MaxVarint32Bytes) + (2 * MaxVarint64Bytes) }
+                               + (MaxPreparedBlocks * (PerBlock + PerAddress));
+    return 64 + (MaxVarint32Bytes * MaxCallValues) + (MaxPreparedResults * PerResult);
+}
+
+/// @return The most bytes a CallResult's body may span beside the bytes it copied out: its results and its
+///         deferred host calls at their largest.
+[[nodiscard]] constexpr uint64_t callResultBytesCap() noexcept
+{
+    constexpr auto PerHostCall = uint64_t { MaxVarint32Bytes * (2 + MaxHostParameters) };
+    return 64 + (MaxVarint32Bytes * MaxCallValues) + (MaxDeferredHostCalls * PerHostCall);
+}
+
+/// @return How many bytes the blocks of @p call's prepared results hold together.
+[[nodiscard]] constexpr uint64_t preparedBytesOf(Call const& call) noexcept
+{
+    auto total = uint64_t { 0 };
+    for (auto const& result: call.prepared)
+        for (auto const& block: result.blocks)
+            total += block.bytes.size();
+    return total;
+}
+
 /// Whether a PDU's fields hold to their caps under a stream's limits, beside its body's: the caps a field
 /// shares its frame with another under, which the frame's cap alone does not keep apart.
 using FieldCaps = bool (*)(Pdu const& pdu, uint64_t bodyBytes, PduLimits const& limits);
@@ -136,8 +165,16 @@ inline constexpr auto PduTable = std::array {
     PduRow { .kind = PduKind::Call,
              .channels = ChannelSet::Lane,
              .direction = Direction::ToHelper,
-             .sizeCap = [](PduLimits const&) -> uint64_t { return 16 + (5 * MaxCallValues); },
-             .decode = &decodeBody<Call> },
+             .sizeCap = [](PduLimits const&) -> uint64_t { return callBytesCap() + MaxPreparedBytes; },
+             .decode = &decodeBody<Call>,
+             // The prepared results' blocks, together, and the bytes it asks to be copied out, each to its
+             // own cap.
+             .fieldCaps =
+                 [](Pdu const& pdu, uint64_t /*bodyBytes*/, PduLimits const& limits) {
+                     auto const& call = std::get<Call>(pdu);
+                     return preparedBytesOf(call) <= MaxPreparedBytes
+                            && call.maxBytes <= limits.maxMemoryBytes;
+                 } },
     PduRow { .kind = PduKind::CallHost,
              .channels = ChannelSet::Lane,
              .direction = Direction::ToParent,
@@ -151,8 +188,17 @@ inline constexpr auto PduTable = std::array {
     PduRow { .kind = PduKind::CallResult,
              .channels = ChannelSet::Lane,
              .direction = Direction::ToParent,
-             .sizeCap = [](PduLimits const&) -> uint64_t { return 16 + (5 * MaxCallValues); },
-             .decode = &decodeBody<CallResult> },
+             .sizeCap = [](PduLimits const& limits) -> uint64_t {
+                 return callResultBytesCap() + MaxVarint64Bytes + limits.maxMemoryBytes;
+             },
+             .decode = &decodeBody<CallResult>,
+             // The bytes it copied out, and the rest beside them, each to its own cap.
+             .fieldCaps =
+                 [](Pdu const& pdu, uint64_t bodyBytes, PduLimits const& limits) {
+                     auto const& result = std::get<CallResult>(pdu);
+                     return result.bytes.size() <= limits.maxMemoryBytes
+                            && bodyBytes - result.bytes.size() <= callResultBytesCap() + MaxVarint64Bytes;
+                 } },
     PduRow { .kind = PduKind::MemoryRead,
              .channels = ChannelSet::Lane,
              .direction = Direction::ToHelper,

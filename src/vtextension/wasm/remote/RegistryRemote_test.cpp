@@ -7,19 +7,24 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <ranges>
 #include <span>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 #include <vtextension/CompiledExtension.hpp>
 #include <vtextension/Engine.hpp>
+#include <vtextension/Event.hpp>
 #include <vtextension/ExtensionError.hpp>
 #include <vtextension/ExtensionHost.hpp>
 #include <vtextension/ExtensionLimits.hpp>
@@ -262,3 +267,76 @@ TEST_CASE("host death during a memory read counts as the host's", "[vtextension]
     CHECK(compiled->breaker()->faultCount() == 1);
     CHECK(rig.connector->liveHosts() == 0);
 }
+
+#ifdef VTEXTENSION_TEST_MODULE_DIR
+
+namespace
+{
+
+/// How many PDUs of each kind the lanes of every host a connector started received.
+class LaneTally
+{
+  public:
+    /// Counts one PDU of @p kind.
+    void note(vtextension::wasm::remote::proto::PduKind kind)
+    {
+        auto const lock = std::scoped_lock { _mutex };
+        ++_counts[kind];
+    }
+
+    /// @return What was counted since the last take, by kind; the tally starts over.
+    [[nodiscard]] std::map<vtextension::wasm::remote::proto::PduKind, int> take()
+    {
+        auto const lock = std::scoped_lock { _mutex };
+        return std::exchange(_counts, {});
+    }
+
+  private:
+    std::mutex _mutex;
+    std::map<vtextension::wasm::remote::proto::PduKind, int> _counts;
+};
+
+} // namespace
+
+TEST_CASE("RegistryRemote.oneRoundTripPerEntryPoint", "[vtextension][remote]")
+{
+    // The bundled clock reads `state` and asks for a frame in `load` and in `update`, and returns its text
+    // from `render`: each of them is one Call, answered by one CallResult, with no host call, memory read
+    // or second Call in between -- `state` travels with the Call, `request-frame` with the CallResult, and
+    // `render`'s bytes and post-return are the host's to handle.
+    using vtextension::wasm::remote::proto::PduKind;
+    auto tally = std::make_shared<LaneTally>();
+    auto rig = RemoteRig { std::make_shared<InProcessHostConnector>(
+        [] { return wasm::testing::makeHostedEngine(); },
+        HostServerConfig { .onLaneReceived = [tally](PduKind kind) { tally->note(kind); } }) };
+    auto const spec = ExtensionSpec { .name = "clock",
+                                      .hostId = "clock@/ext/clock.wasm",
+                                      .module = vtextension::testing::readTestModule("clock.wasm"),
+                                      .config = {},
+                                      .placement = Placement::Segment,
+                                      .runCommand = CommandPermission::Deny };
+    auto compiled =
+        rig.registry.acquire(*rig.engine, registryKeyOf(spec, ExtensionWorld::StatusLine), spec.module);
+    REQUIRE(compiled.has_value());
+    rig.services.snapshot.now =
+        std::chrono::sys_time<std::chrono::milliseconds> { std::chrono::hours { 25 } };
+    rig.services.snapshot.title = "a title the clock does not read";
+    auto instance = rig.instantiate(**compiled);
+    REQUIRE(instance.has_value());
+    std::ignore = tally->take(); // instantiation, and the guest's `_initialize`
+
+    auto const oneCall = std::map<PduKind, int> { { PduKind::Call, 1 } };
+    REQUIRE((*instance)->load({}).has_value());
+    CHECK(tally->take() == oneCall);
+    CHECK(rig.services.frameRequests.size() == 1);
+
+    rig.services.snapshot.now += std::chrono::minutes { 1 };
+    CHECK((*instance)->update(TimerFired {}) == RenderRequest::Render);
+    CHECK(tally->take() == oneCall);
+    CHECK(rig.services.frameRequests.size() == 2);
+
+    CHECK((*instance)->render(surface(20, 1)) == "01:01");
+    CHECK(tally->take() == oneCall);
+}
+
+#endif

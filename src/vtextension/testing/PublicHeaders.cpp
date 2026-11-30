@@ -30,6 +30,7 @@
 #include <vtextension/Instance.hpp>
 #include <vtextension/Manifest.hpp>
 #include <vtextension/Placement.hpp>
+#include <vtextension/PreparedLowering.hpp>
 #include <vtextension/Runner.hpp>
 #include <vtextension/SessionExtensions.hpp>
 #include <vtextension/StatusLineAdapter.hpp>

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <vtextension/wasm/remote/RemoteBackend.hpp>
 
+#include <core/Utils.hpp>
 #include <core/log/LogStore.hpp>
 
 #include <algorithm>
@@ -549,6 +550,7 @@ namespace
             _interruptSlot { interruptSlot },
             _callableExports { std::move(callableExports) },
             _context { context },
+            _preparedFunctions { preparedImportsOf(*_module) },
             _memory { memoryOf(std::move(shared)) }
         {
         }
@@ -583,6 +585,14 @@ namespace
 
         [[nodiscard]] std::expected<void, CallFailure> call(ExportFunction function,
                                                             std::span<uint32_t> argv) override;
+
+        /// One Call for the three steps: the host copies the bytes out and runs the post-return itself. Past
+        /// what the lane carries, the three steps of the default.
+        [[nodiscard]] std::expected<ReturnedBytes, CallFailure> callReturningBytes(
+            ExportFunction function,
+            std::span<uint32_t> argv,
+            std::optional<ExportFunction> postReturn,
+            std::size_t maxBytes) override;
 
         [[nodiscard]] std::expected<std::span<std::byte>, MemoryFailure> memory(uint32_t address,
                                                                                 uint32_t size) override
@@ -660,6 +670,52 @@ namespace
         [[nodiscard]] std::expected<void, CallFailure> answerGrow(PduStream& lane,
                                                                   proto::Grow const& request);
 
+        /// Whether a Call carries the results the context prepares.
+        enum class PreparedOffer : uint8_t
+        {
+            Withheld, ///< It does not: a post-return's call, which no host function of the guest's reads.
+            Offered,  ///< It does.
+        };
+
+        /// What a Call asks of the export's result beside its values (proto::Call's `copy` and after).
+        struct ResultRequest
+        {
+            proto::ResultCopy copy = proto::ResultCopy::None;
+            uint64_t maxBytes = 0;
+            std::optional<ExportFunction> postReturn {};
+            PreparedOffer prepared = PreparedOffer::Offered;
+        };
+
+        /// @return The indexes of the runtime's HostDelivery::Prepared functions that @p module imports: the
+        ///         only ones a call into its instances can make, and so the only ones worth preparing.
+        [[nodiscard]] static std::vector<uint32_t> preparedImportsOf(RemoteModule const& module);
+
+        /// @return Whether @p result is what the host may answer the Call @p request asked of
+        ///         @p signature's export with: bytes only where asked for and never beside a failure, as many
+        ///         results as the export has, and each deferred host call naming a HostDelivery::Deferred
+        ///         function with its arity. Checked whole, before anything of it is acted on.
+        [[nodiscard]] bool isValidAnswer(proto::CallResult const& result,
+                                         ResultRequest const& request,
+                                         FunctionSignature const& signature) const;
+
+        /// Calls @p function on the calling thread's lane with what @p request asks of its result, carrying
+        /// the results the context prepared, serving the host's host calls and growth meanwhile, and running
+        /// the host calls the host deferred once it answered.
+        /// @return The CallResult, its values copied into @p argv; why the call failed.
+        [[nodiscard]] std::expected<proto::CallResult, CallFailure> exchange(ExportFunction function,
+                                                                             std::span<uint32_t> argv,
+                                                                             ResultRequest const& request);
+
+        /// @return The results the context prepares for the runtime's HostDelivery::Prepared functions, as
+        /// far
+        ///         as a Call carries them: one past a cap is left out, and its function asked for.
+        [[nodiscard]] std::vector<proto::PreparedHostResult> preparedResults();
+
+        /// Runs the host calls a CallResult hands back as deferred, in order, which isValidAnswer() checked;
+        /// none once the instance was interrupted, as no host call of it is served then.
+        /// @return Nothing once run; `HostFailure` if one failed, after the rest ran.
+        [[nodiscard]] std::expected<void, CallFailure> runDeferred(std::span<proto::CallHost const> deferred);
+
         /// Runs the host call @p request asks for, and answers it on @p lane, whose watch is @p watch.
         [[nodiscard]] std::expected<void, CallFailure> serveHostCall(PduStream& lane,
                                                                      LaneWatch& watch,
@@ -671,6 +727,7 @@ namespace
         uint32_t _interruptSlot; ///< The slot of the host's interrupt page it is interrupted by.
         std::vector<uint32_t> _callableExports; ///< The export ordinals the host offers to call.
         IHostContext& _context;
+        std::vector<uint32_t> _preparedFunctions; ///< preparedImportsOf() the module.
         std::atomic<InterruptState> _interrupt { InterruptState::Running };
         // After the incarnation, so that its share of the host's cap goes back before it does.
         InstanceMemory _memory;
@@ -832,6 +889,146 @@ namespace
 
     std::expected<void, CallFailure> RemoteInstance::call(ExportFunction function, std::span<uint32_t> argv)
     {
+        return exchange(function, argv, ResultRequest {}).transform([](proto::CallResult const&) {});
+    }
+
+    std::expected<ReturnedBytes, CallFailure> RemoteInstance::callReturningBytes(
+        ExportFunction function,
+        std::span<uint32_t> argv,
+        std::optional<ExportFunction> postReturn,
+        std::size_t maxBytes)
+    {
+        // What the lane cannot carry, or a call that will not get as far as the host, takes the three steps.
+        auto const laneIndex = laneOfCurrentThread();
+        auto const exports = _module->exports();
+        if (!laneIndex || function.index >= exports.size()
+            || exports[function.index].signature.results.empty()
+            || maxBytes > _incarnation->lane(*laneIndex).limits().maxMemoryBytes)
+        {
+            // The three steps of the default, but for the post-return's call, which carries nothing prepared:
+            // no host function of the guest's reads it.
+            auto const called = call(function, argv);
+            if (!called)
+                return std::unexpected(called.error());
+            auto copied = copyReturnedBytes(argv[0], maxBytes);
+            if (!copied || !*copied || !postReturn)
+                return copied;
+            auto postArgv = std::array { argv[0] };
+            auto const released =
+                exchange(*postReturn, postArgv, ResultRequest { .prepared = PreparedOffer::Withheld });
+            if (!released)
+                return std::unexpected(released.error());
+            return copied;
+        }
+        auto result =
+            exchange(function,
+                     argv,
+                     ResultRequest {
+                         .copy = proto::ResultCopy::Bytes, .maxBytes = maxBytes, .postReturn = postReturn });
+        if (!result)
+            return std::unexpected(result.error());
+        switch (result->copied)
+        {
+            case proto::CopyStatus::Copied: {
+                auto text = std::string(result->bytes.size(), '\0');
+                std::ranges::transform(
+                    result->bytes, text.begin(), [](std::byte value) { return static_cast<char>(value); });
+                return ReturnedBytes { std::move(text) };
+            }
+            case proto::CopyStatus::OutOfBounds:
+                return ReturnedBytes { std::unexpected(ReturnedBytesFailure::OutOfBounds) };
+            case proto::CopyStatus::TooLarge:
+                return ReturnedBytes { std::unexpected(ReturnedBytesFailure::TooLarge) };
+            case proto::CopyStatus::None: break;
+        }
+        // isValidAnswer() refused a returned call without them.
+        return crashed();
+    }
+
+    std::vector<proto::PreparedHostResult> RemoteInstance::preparedResults()
+    {
+        auto prepared = std::vector<proto::PreparedHostResult> {};
+        auto bytes = uint64_t { 0 };
+        for (auto const index: _preparedFunctions)
+        {
+            if (prepared.size() == proto::MaxPreparedResults)
+                break;
+            auto result = _context.prepareResult(index);
+            if (!result)
+                continue;
+            auto resultBytes = uint64_t { 0 };
+            for (auto const& block: result->blocks)
+                resultBytes += block.bytes.size();
+            if (result->blocks.empty() || result->blocks.size() > proto::MaxPreparedBlocks
+                || result->addresses.size() > proto::MaxPreparedBlocks
+                || bytes + resultBytes > proto::MaxPreparedBytes)
+                continue;
+            bytes += resultBytes;
+            prepared.push_back(proto::PreparedHostResult { .functionIndex = index,
+                                                           .allocatorOrdinal = result->allocator.index,
+                                                           .blocks = std::move(result->blocks),
+                                                           .addresses = std::move(result->addresses) });
+        }
+        return prepared;
+    }
+
+    std::vector<uint32_t> RemoteInstance::preparedImportsOf(RemoteModule const& module)
+    {
+        auto const imports = module.imports();
+        auto indexes = std::vector<uint32_t> {};
+        for (auto const [index, function]: core::views::enumerate(module.runtime().functions()))
+        {
+            auto const isImport = [&](ImportDescription const& import) {
+                return import.kind == ExternKind::Function && import.linkage == Linkage::Satisfied
+                       && import.module == function.module && import.name == function.name;
+            };
+            if (function.delivery == HostDelivery::Prepared && std::ranges::any_of(imports, isImport))
+                indexes.push_back(static_cast<uint32_t>(index));
+        }
+        return indexes;
+    }
+
+    bool RemoteInstance::isValidAnswer(proto::CallResult const& result,
+                                       ResultRequest const& request,
+                                       FunctionSignature const& signature) const
+    {
+        auto const functions = _module->runtime().functions();
+        auto const isDeferrable = [&](proto::CallHost const& hostCall) {
+            return hostCall.functionIndex < functions.size()
+                   && functions[hostCall.functionIndex].delivery == HostDelivery::Deferred
+                   && hostCall.arguments.size() == functions[hostCall.functionIndex].parameterCount;
+        };
+        // Bytes only where they were asked for, never from a call that failed, and never past the limit.
+        auto const copiedFits = result.copied == proto::CopyStatus::None
+                                || (request.copy == proto::ResultCopy::Bytes && !result.failure);
+        auto const bytesFit = result.copied == proto::CopyStatus::Copied
+                                  ? result.bytes.size() <= request.maxBytes
+                                  : result.bytes.empty();
+        // A call that returned owes its results, and the bytes asked for.
+        auto const answered =
+            result.failure
+            || (result.argv.size() == signature.results.size()
+                && (request.copy != proto::ResultCopy::Bytes || result.copied != proto::CopyStatus::None));
+        return copiedFits && bytesFit && answered && std::ranges::all_of(result.deferred, isDeferrable);
+    }
+
+    std::expected<void, CallFailure> RemoteInstance::runDeferred(std::span<proto::CallHost const> deferred)
+    {
+        auto outcome = std::expected<void, CallFailure> {};
+        for (auto const& hostCall: deferred)
+        {
+            if (_interrupt.load() == InterruptState::Interrupted)
+                continue;
+            if (!_context.callHost(hostCall.functionIndex, hostCall.arguments) && outcome)
+                outcome = std::unexpected(CallFailure::HostFailure);
+        }
+        return outcome;
+    }
+
+    std::expected<proto::CallResult, CallFailure> RemoteInstance::exchange(ExportFunction function,
+                                                                           std::span<uint32_t> argv,
+                                                                           ResultRequest const& request)
+    {
         if (_interrupt.load() == InterruptState::Interrupted)
             return std::unexpected(CallFailure::Interrupted);
         if (!_incarnation->isAlive())
@@ -841,6 +1038,9 @@ namespace
         auto const& signature = _module->exports()[function.index].signature;
         if (argv.size() < std::max(signature.parameters.size(), signature.results.size()))
             return std::unexpected(CallFailure::Trap);
+        if (request.postReturn
+            && std::ranges::find(_callableExports, request.postReturn->index) == _callableExports.end())
+            return std::unexpected(CallFailure::Trap);
         // A thread past the lanes the host serves cannot call (RemoteKindState logged it), nor can one that
         // was never prepared.
         auto const laneIndex = laneOfCurrentThread();
@@ -849,17 +1049,29 @@ namespace
         auto* const lane = &_incarnation->lane(*laneIndex);
         auto& watch = _incarnation->laneWatch(*laneIndex);
 
+        // Prepared before the frame: what the context does here is the parent's own time, as a host call's
+        // is.
+        auto prepared = request.prepared == PreparedOffer::Offered
+                            ? preparedResults()
+                            : std::vector<proto::PreparedHostResult> {};
+
         // The frame is the backstop's to see before the flag is read again: an interrupt() racing this either
         // stored the flag before, and the call does not start, or finds the frame, and arms it.
         auto const frame = LaneFrame { watch, _instanceId };
         if (_interrupt.load() == InterruptState::Interrupted)
             return std::unexpected(CallFailure::Interrupted);
         if (auto const flushed = flushTo(*lane); !flushed)
-            return flushed;
+            return std::unexpected(flushed.error());
         auto const arguments = argv.first(signature.parameters.size());
         if (!lane->send(proto::Call { .instanceId = _instanceId,
                                       .exportOrdinal = function.index,
-                                      .argv = { arguments.begin(), arguments.end() } }))
+                                      .argv = { arguments.begin(), arguments.end() },
+                                      .copy = request.copy,
+                                      .maxBytes = request.maxBytes,
+                                      .postReturn = request.postReturn ? proto::PostReturn::Called
+                                                                       : proto::PostReturn::None,
+                                      .postReturnOrdinal = request.postReturn ? request.postReturn->index : 0,
+                                      .prepared = std::move(prepared) }))
             return crashed();
         while (true)
         {
@@ -869,28 +1081,37 @@ namespace
             if (auto const* const hostCall = std::get_if<proto::CallHost>(&*reply))
             {
                 if (auto const served = serveHostCall(*lane, watch, *hostCall); !served)
-                    return served;
+                    return std::unexpected(served.error());
                 continue;
             }
             if (auto const* const grow = std::get_if<proto::Grow>(&*reply))
             {
                 if (auto const answered = answerGrow(*lane, *grow); !answered)
-                    return answered;
+                    return std::unexpected(answered.error());
                 continue;
             }
             auto* const result = std::get_if<proto::CallResult>(&*reply);
             if (!result)
                 return crashed();
+            if (!isValidAnswer(*result, request, signature))
+                return crashed();
+            // What the guest asked for while it ran is done before anything else of the call: it was, in
+            // the guest's eyes, done already.
+            auto const deferred = [&] {
+                // The parent's own time, as a host call it serves mid-call: not the host's for the backstop.
+                auto const parked = HostCallFrame { watch };
+                return runDeferred(result->deferred);
+            }();
             // A call that failed once its instance was interrupted failed for the interrupt, whatever the
             // host makes of a host call refused for it.
             if (result->failure)
                 return std::unexpected(_interrupt.load() == InterruptState::Interrupted
                                            ? CallFailure::Interrupted
                                            : reportedFailure(*result->failure));
-            if (result->argv.size() != signature.results.size())
-                return crashed();
+            if (!deferred)
+                return std::unexpected(deferred.error());
             std::ranges::copy(result->argv, argv.begin());
-            return {};
+            return std::move(*result);
         }
     }
 
@@ -1014,7 +1235,9 @@ namespace
             if (limits.stackBytes > proto::MaxRuntimeStackBytes || limits.tableElements > MaxTableElements
                 || hostFunctions.size() > proto::MaxHostFunctions
                 || std::ranges::any_of(hostFunctions, [](HostFunction const& function) {
-                       return function.parameterCount > MaxHostParameters;
+                       return function.parameterCount > MaxHostParameters
+                              || (function.delivery == HostDelivery::Prepared
+                                  && function.parameterCount == 0);
                    }))
                 return std::unexpected(ExtensionError::RuntimeUnavailable);
             auto create = proto::CreateRuntime { .runtimeId = HelperIncarnation::RuntimeId,
@@ -1027,7 +1250,8 @@ namespace
                 create.functions.push_back(
                     proto::WireHostFunction { .module = std::string { function.module },
                                               .name = std::string { function.name },
-                                              .parameterCount = function.parameterCount });
+                                              .parameterCount = function.parameterCount,
+                                              .delivery = function.delivery });
             return std::make_shared<RemoteRuntime>(
                 _kind,
                 _roster,

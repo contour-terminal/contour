@@ -22,6 +22,7 @@ set(vtextension_SOURCES
     HostState.cpp
     Instance.cpp
     Manifest.cpp
+    PreparedLowering.cpp
     Runner.cpp
     SessionExtensions.cpp
     StatusLineAdapter.cpp
@@ -59,6 +60,7 @@ set(vtextension_HEADERS
     IHostServices.hpp
     Instance.hpp
     Manifest.hpp
+    PreparedLowering.hpp
     Placement.hpp
     Runner.hpp
     SessionExtensions.hpp

@@ -31,6 +31,7 @@
 #include <vtextension/Event.hpp>
 #include <vtextension/IHostServices.hpp>
 #include <vtextension/Instance.hpp>
+#include <vtextension/PreparedLowering.hpp>
 #include <vtextension/StatuslineWorld.hpp>
 #include <vtextension/testing/FakeGuestMemory.hpp>
 #include <vtextension/testing/Harness.hpp>
@@ -217,6 +218,70 @@ TEST_CASE("CanonicalAbi.emptyContents", "[vtextension]")
         abi::Codec<std::vector<std::string>>::lowerFlat(memory, std::vector<std::string> { "", "b" }, flat)
             .has_value());
     CHECK(memory.allocations() == 3);
+}
+
+TEST_CASE("CanonicalAbi.preparedStoreMatchesTheStore", "[vtextension]")
+{
+    // A result lowered ahead of the call, then placed as its host places it -- the stored block where the
+    // guest asked, every other block allocated in order, every address patched in -- is what storing it
+    // directly makes, byte for byte, with the same allocations in the same order.
+    auto const snapshot = StateSnapshot { .title = "title",
+                                          .cwd = {},
+                                          .foregroundProcess = "vim",
+                                          .inputMode = InputMode::Insert,
+                                          .tabs = { Tab { .title = "one", .activity = TabActivity::Active },
+                                                    Tab { .title = {}, .activity = TabActivity::Inactive } },
+                                          .userVars = { { "k", "v" } },
+                                          .progress = {},
+                                          .focus = FocusState::Focused,
+                                          .size = {},
+                                          .now = {},
+                                          .utcOffset = std::chrono::minutes { 60 },
+                                          .font = {} };
+    constexpr auto At = abi::Address { 1024 };
+    auto direct = FakeMemory {};
+    REQUIRE(abi::Codec<StateSnapshot>::store(direct, At, snapshot).has_value());
+
+    auto const prepared = abi::prepareStore(wasm::ExportFunction { .index = 7 }, snapshot);
+    REQUIRE(prepared.has_value());
+    CHECK(prepared->allocator.index == 7);
+    REQUIRE(prepared->blocks.size() == direct.allocations() + 1);
+    CHECK(prepared->blocks.front().bytes.size() == abi::Codec<StateSnapshot>::Size);
+
+    auto placed = FakeMemory {};
+    auto addresses = std::vector<abi::Address> { At };
+    for (auto const& block: prepared->blocks | std::views::drop(1))
+    {
+        auto const address = placed.allocate(static_cast<uint32_t>(block.bytes.size()), block.alignment);
+        REQUIRE(address.has_value());
+        addresses.push_back(*address);
+    }
+    for (auto const& [index, block]: std::views::zip(std::views::iota(std::size_t { 0 }), prepared->blocks))
+    {
+        auto const target = placed.writable(addresses[index], static_cast<uint32_t>(block.bytes.size()));
+        REQUIRE(target.has_value());
+        std::ranges::copy(block.bytes, target->begin());
+    }
+    for (auto const& patch: prepared->addresses)
+    {
+        CHECK(patch.target != 0);
+        placed.poke(addresses[patch.block] + patch.offset, addresses[patch.target]);
+    }
+    auto directBytes = std::vector<std::byte>(FakeMemory::Size);
+    auto placedBytes = std::vector<std::byte>(FakeMemory::Size);
+    REQUIRE(direct.read(0, directBytes).has_value());
+    REQUIRE(placed.read(0, placedBytes).has_value());
+    CHECK(directBytes == placedBytes);
+    CHECK(abi::Codec<StateSnapshot>::load(placed, At) == snapshot);
+}
+
+TEST_CASE("CanonicalAbi.preparedStoreOfEmptyContentsAllocatesNothing", "[vtextension]")
+{
+    // Empty contents keep their alignment as their address, a plain number: no block, nothing to patch.
+    auto const prepared = abi::prepareStore(wasm::ExportFunction { .index = 0 }, StateSnapshot {});
+    REQUIRE(prepared.has_value());
+    CHECK(prepared->blocks.size() == 1);
+    CHECK(prepared->addresses.empty());
 }
 
 TEST_CASE("CanonicalAbi.flatEvent", "[vtextension]")

@@ -4,7 +4,9 @@
 #include <core/Utils.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <bit>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -13,6 +15,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <tuple>
@@ -26,6 +29,7 @@
 #include <vtextension/wasm/WasmRuntime.hpp>
 #include <vtextension/wasm/host/ExecutorThread.hpp>
 #include <vtextension/wasm/host/MemoryProvision.hpp>
+#include <vtextension/wasm/remote/proto/Codec.hpp>
 #include <vtextension/wasm/remote/proto/Pdu.hpp>
 #include <vtextension/wasm/remote/proto/PduTable.hpp>
 #include <vtextension/wasm/remote/transport/ControlPage.hpp>
@@ -221,6 +225,120 @@ namespace
         InstanceSlot* _slot;
         HoldRole _role;
     };
+
+    /// One guest call a lane runs, and what its Call carried for its host functions.
+    struct LaneCall
+    {
+        InstanceSlot* instance; ///< The instance it runs in.
+        /// The results prepared for its host functions: answered from until the parent runs again (a host
+        /// call forwarded to it), as what the parent runs may change what they were prepared from.
+        std::span<proto::PreparedHostResult const> prepared;
+    };
+
+    /// Whether a lane's thread answers a host function itself, from a prepared result.
+    enum class LocalAnswer : uint8_t
+    {
+        None,      ///< It does not.
+        Answering, ///< It does: any host call the guest makes meanwhile (from its allocator) fails.
+    };
+
+    /// @return The 32-bit little-endian value at the front of @p bytes, which holds four at least.
+    [[nodiscard]] uint32_t loadWord(std::span<std::byte const> bytes) noexcept
+    {
+        auto value = uint32_t { 0 };
+        for (auto const index: { 3, 2, 1, 0 })
+            value = (value << 8) | std::to_integer<uint32_t>(bytes[static_cast<std::size_t>(index)]);
+        return value;
+    }
+
+    /// Stores @p value at the front of @p bytes, which holds four at least, little-endian.
+    void storeWord(std::span<std::byte> bytes, uint32_t value) noexcept
+    {
+        for (auto const index: std::views::iota(std::size_t { 0 }, std::size_t { 4 }))
+            bytes[index] = static_cast<std::byte>(value >> (8 * index));
+    }
+
+    /// @return Whether @p ordinal names a callable export of @p slot taking @p parameters i32s and returning
+    ///         @p results.
+    [[nodiscard]] bool hasExport(InstanceSlot const& slot,
+                                 uint32_t ordinal,
+                                 std::size_t parameters,
+                                 std::size_t results) noexcept
+    {
+        auto const found = slot.exports.find(ordinal);
+        return found != slot.exports.end() && found->second.parameters == parameters
+               && found->second.results == results;
+    }
+
+    /// @return Whether @p prepared is a result the parent may hand @p slot's calls: for a host function its
+    ///         runtime marks Prepared, at most one per function, allocated by an export of `cabi_realloc`'s
+    ///         signature, with a block to store, every block's alignment a power of two, and every address
+    ///         inside its block and naming an allocated one.
+    [[nodiscard]] bool isPreparable(InstanceSlot const& slot,
+                                    std::span<proto::PreparedHostResult const> prepared) noexcept
+    {
+        auto const& functions = slot.module->runtime->functions;
+        for (auto const [index, result]: core::views::enumerate(prepared))
+        {
+            auto const& blocks = result.blocks;
+            auto const addressFits = [&](PreparedAddress const& address) {
+                return address.block < blocks.size() && address.target > 0 && address.target < blocks.size()
+                       && blocks[address.block].bytes.size() >= 4
+                       && address.offset <= blocks[address.block].bytes.size() - 4;
+            };
+            auto const sameFunction = [&](proto::PreparedHostResult const& other) {
+                return other.functionIndex == result.functionIndex;
+            };
+            if (result.functionIndex >= functions.size()
+                || functions[result.functionIndex].delivery != HostDelivery::Prepared
+                || std::ranges::any_of(prepared.first(index), sameFunction)
+                || !hasExport(slot, result.allocatorOrdinal, 4, 1) || blocks.empty()
+                || !std::ranges::all_of(
+                    blocks, [](PreparedBlock const& block) { return std::has_single_bit(block.alignment); })
+                || !std::ranges::all_of(result.addresses, addressFits))
+                return false;
+        }
+        return true;
+    }
+
+    /// @return Whether what @p request asks of its result besides its values fits the export it calls,
+    ///         @p callable, on @p slot: bytes copied out only of an export with a result, a post-return only
+    ///         after them and only of the post-return's signature, nothing set that is not asked for, and
+    ///         every prepared result one the slot may be handed.
+    [[nodiscard]] bool isWellFormed(InstanceSlot const& slot,
+                                    CallableExport const& callable,
+                                    proto::Call const& request) noexcept
+    {
+        auto const copies = request.copy == proto::ResultCopy::Bytes;
+        auto const postReturns = request.postReturn == proto::PostReturn::Called;
+        return (copies ? callable.results > 0 : request.maxBytes == 0)
+               && (postReturns ? copies && hasExport(slot, request.postReturnOrdinal, 1, 0)
+                               : request.postReturnOrdinal == 0)
+               && isPreparable(slot, request.prepared);
+    }
+
+    /// Copies out the bytes of the (pointer, length) pair at @p address in @p instance into @p bytes, if they
+    /// number at most @p maxBytes.
+    /// @return `Copied` once they are in @p bytes; `TooLarge` or `OutOfBounds`, and @p bytes untouched, if
+    /// not.
+    [[nodiscard]] proto::CopyStatus copyReturned(IWasmInstance& instance,
+                                                 uint32_t address,
+                                                 uint64_t maxBytes,
+                                                 std::vector<std::byte>& bytes)
+    {
+        auto const pair = instance.memory(address, 8);
+        if (!pair)
+            return proto::CopyStatus::OutOfBounds;
+        auto const pointer = loadWord(*pair);
+        auto const length = loadWord(pair->subspan(4));
+        if (length > maxBytes)
+            return proto::CopyStatus::TooLarge;
+        auto const contents = instance.memory(pointer, length);
+        if (!contents)
+            return proto::CopyStatus::OutOfBounds;
+        bytes.assign(contents->begin(), contents->end());
+        return proto::CopyStatus::Copied;
+    }
 } // namespace
 
 class HostServer::Impl
@@ -240,8 +358,11 @@ class HostServer::Impl
         PduStream stream;                ///< The helper's end.
         uint32_t tag;                    ///< Its index + 1: what it holds instances with.
         std::optional<ServerExit> ended; ///< Why it stopped serving; nothing while it serves.
-        /// The instances whose calls run on the lane, outermost first: one per guest call on its stack.
-        std::vector<InstanceSlot*> calls;
+        /// The guest calls on the lane's stack, outermost first.
+        std::vector<LaneCall> calls;
+        /// The host calls of HostDelivery::Deferred functions the outermost call made, for its CallResult.
+        std::vector<proto::CallHost> deferred;
+        LocalAnswer answering = LocalAnswer::None; ///< Whether the thread answers a host function itself.
         /// The executor thread's preparation: entered at its first call, renewed for a later generation.
         std::unique_ptr<IThreadGuard> guard;
     };
@@ -329,10 +450,30 @@ class HostServer::Impl
     {
         return std::unexpected(ServerExit::ProtocolViolation);
     }
+    /// Answers the host call of @p functionIndex the guest made with @p arguments, as its row says
+    /// (HostDelivery): recorded for the CallResult, answered from a prepared result, or sent to the parent.
+    [[nodiscard]] std::expected<void, ExtensionError> hostCall(Lane& lane,
+                                                               std::size_t functionIndex,
+                                                               std::span<uint32_t const> arguments);
+
+    /// Places @p prepared in the innermost call's instance on @p lane, its first block at @p address, as
+    /// wasm::PreparedResult says.
+    /// @return Nothing once placed; `Trapped` where the instance's memory or allocator refused, or the
+    ///         allocator failed.
+    [[nodiscard]] static std::expected<void, ExtensionError> answerPrepared(
+        Lane& lane, proto::PreparedHostResult const& prepared, uint32_t address);
+
     /// Sends a host call on @p lane and serves the lane until its HostResult arrives.
     [[nodiscard]] std::expected<void, ExtensionError> awaitHost(Lane& lane,
                                                                 std::size_t functionIndex,
                                                                 std::span<uint32_t const> arguments);
+
+    /// Tells HostServerConfig::onLaneReceived of @p pdu, if anyone listens.
+    void noteLaneReceived(proto::Pdu const& pdu) const
+    {
+        if (_config.onLaneReceived)
+            _config.onLaneReceived(proto::kindOf(pdu));
+    }
 
     /// @return The live instance @p id; null if there is none.
     [[nodiscard]] std::shared_ptr<InstanceSlot> instanceOf(uint32_t id);
@@ -382,6 +523,8 @@ HostServer::Impl::Impl(IHostedEngine& engine,
                                 .tag = static_cast<uint32_t>(index) + 1,
                                 .ended = std::nullopt,
                                 .calls = {},
+                                .deferred = {},
+                                .answering = LocalAnswer::None,
                                 .guard = nullptr });
 }
 
@@ -574,15 +717,21 @@ Served HostServer::Impl::serve(proto::CreateRuntime const& request)
         .functions = request.functions, .runtime = nullptr, .memoryBytes = request.memoryBytes });
     // A stack the executors cannot hold MaxCallDepth of is refused, before the engine sees it.
     // So is a table cap no engine accepts, before it is narrowed to RuntimeLimits' width.
-    if (request.stackBytes > proto::MaxRuntimeStackBytes || request.tableElements > MaxTableElements)
+    auto const unanswerable = [](proto::WireHostFunction const& function) {
+        return function.delivery == HostDelivery::Prepared && function.parameterCount == 0;
+    };
+    if (request.stackBytes > proto::MaxRuntimeStackBytes || request.tableElements > MaxTableElements
+        || std::ranges::any_of(request.functions, unanswerable))
         return send(_control,
                     proto::RuntimeCreated { .runtimeId = request.runtimeId,
                                             .error = ExtensionError::RuntimeUnavailable });
     auto table = std::vector<HostFunction> {};
     table.reserve(slot->functions.size());
     for (auto const& function: slot->functions)
-        table.push_back(HostFunction {
-            .module = function.module, .name = function.name, .parameterCount = function.parameterCount });
+        table.push_back(HostFunction { .module = function.module,
+                                       .name = function.name,
+                                       .parameterCount = function.parameterCount,
+                                       .delivery = function.delivery });
     auto created =
         _engine.createRuntime(RuntimeLimits { .memoryBytes = static_cast<std::size_t>(request.memoryBytes),
                                               .stackBytes = static_cast<std::size_t>(request.stackBytes),
@@ -902,6 +1051,7 @@ void HostServer::Impl::runLane(Lane& lane)
             lane.ended = exitOf(request.error());
             break;
         }
+        noteLaneReceived(*request);
         auto const served = std::visit([&](auto const& pdu) { return serve(lane, pdu); }, *request);
         if (!served)
             lane.ended = served.error();
@@ -917,7 +1067,8 @@ Served HostServer::Impl::serve(Lane& lane, proto::Call const& request)
     if (!slot)
         return std::unexpected(ServerExit::ProtocolViolation);
     auto const callable = slot->exports.find(request.exportOrdinal);
-    if (callable == slot->exports.end() || request.argv.size() != callable->second.parameters)
+    if (callable == slot->exports.end() || request.argv.size() != callable->second.parameters
+        || !isWellFormed(*slot, callable->second, request))
         return std::unexpected(ServerExit::ProtocolViolation);
 
     // Each guest call on the lane runs on its executor's stack, with a stack limit of its own: the depth
@@ -937,17 +1088,36 @@ Served HostServer::Impl::serve(Lane& lane, proto::Call const& request)
             auto argv = request.argv;
             argv.resize(std::max(callable->second.parameters, callable->second.results));
             auto const outer = std::exchange(CurrentLane, &lane);
-            lane.calls.push_back(slot.get());
-            auto const called = slot->instance->call(callable->second.function, argv);
+            auto const outermost = lane.calls.empty();
+            if (outermost)
+                lane.deferred.clear();
+            lane.calls.push_back(LaneCall { .instance = slot.get(), .prepared = request.prepared });
+            auto called = slot->instance->call(callable->second.function, argv);
+            // The result is copied out, and the post-return frees it, in the guest's own call: under its
+            // deadline, and before any other call into the instance.
+            if (called && request.copy == proto::ResultCopy::Bytes)
+                result.copied = copyReturned(*slot->instance, argv.front(), request.maxBytes, result.bytes);
+            if (called && result.copied == proto::CopyStatus::Copied
+                && request.postReturn == proto::PostReturn::Called)
+            {
+                auto postArgv = std::array { argv.front() };
+                called = slot->instance->call(slot->exports.at(request.postReturnOrdinal).function, postArgv);
+            }
             lane.calls.pop_back();
             CurrentLane = outer;
+            if (outermost)
+                result.deferred = std::exchange(lane.deferred, {});
             if (called)
             {
                 argv.resize(callable->second.results);
                 result.argv = std::move(argv);
             }
             else
+            {
                 result.failure = called.error();
+                result.copied = proto::CopyStatus::None;
+                result.bytes.clear();
+            }
         }
     }
     // A lane that ended inside the call (its host call's stream failed, or the parent broke the protocol
@@ -1015,10 +1185,11 @@ std::expected<void, ExtensionError> HostServer::Impl::awaitHost(Lane& lane,
             lane.ended = exitOf(request.error());
             break;
         }
+        noteLaneReceived(*request);
         if (auto const* result = std::get_if<proto::HostResult>(&*request))
         {
             // A write into the parked call's instance that failed fails that call.
-            if (std::exchange(lane.calls.back()->write, WriteState::Clean) == WriteState::Failed)
+            if (std::exchange(lane.calls.back().instance->write, WriteState::Clean) == WriteState::Failed)
                 return std::unexpected(ExtensionError::Trapped);
             if (result->error)
                 return std::unexpected(*result->error);
@@ -1039,7 +1210,108 @@ std::expected<void, ExtensionError> HostServer::Impl::LaneHostContext::callHost(
     auto* const lane = CurrentLane;
     if (!lane)
         return std::unexpected(ExtensionError::RuntimeUnavailable);
-    return lane->server->awaitHost(*lane, functionIndex, arguments);
+    return lane->server->hostCall(*lane, functionIndex, arguments);
+}
+
+std::expected<void, ExtensionError> HostServer::Impl::hostCall(Lane& lane,
+                                                               std::size_t functionIndex,
+                                                               std::span<uint32_t const> arguments)
+{
+    // Host calls do not nest: the guest's allocator, called to place a prepared result, makes none, as the
+    // parent fails one made while it stores a result.
+    if (lane.answering == LocalAnswer::Answering)
+        return std::unexpected(ExtensionError::Trapped);
+    auto& call = lane.calls.back();
+    auto const& functions = call.instance->module->runtime->functions;
+    auto const delivery =
+        functionIndex < functions.size() ? functions[functionIndex].delivery : HostDelivery::Synchronous;
+    switch (delivery)
+    {
+        case HostDelivery::Deferred:
+            // Only the outermost call's: a deeper one runs inside a host call the parent serves, which the
+            // parent must see it nest in.
+            if (lane.calls.size() == 1)
+            {
+                // The record full, what it holds goes to the parent first, in order, and recording starts
+                // over: the parent runs them in the order the guest made them, as it does those it is handed.
+                if (lane.deferred.size() == proto::MaxDeferredHostCalls)
+                {
+                    // Every one runs, as the parent runs those a CallResult hands back; the first failure
+                    // then fails the call, after them all. A lane that ended fails each at once.
+                    auto flushed = std::expected<void, ExtensionError> {};
+                    for (auto const& recorded: std::exchange(lane.deferred, {}))
+                        if (auto const ran = awaitHost(lane, recorded.functionIndex, recorded.arguments);
+                            !ran && flushed)
+                            flushed = ran;
+                    lane.calls.back().prepared = {};
+                    if (!flushed)
+                        return flushed;
+                }
+                lane.deferred.push_back(
+                    proto::CallHost { .functionIndex = static_cast<uint32_t>(functionIndex),
+                                      .arguments = { arguments.begin(), arguments.end() } });
+                return {};
+            }
+            break;
+        case HostDelivery::Prepared:
+            if (auto const prepared = std::ranges::find(call.prepared,
+                                                        static_cast<uint32_t>(functionIndex),
+                                                        &proto::PreparedHostResult::functionIndex);
+                prepared != call.prepared.end() && !arguments.empty())
+                return answerPrepared(lane, *prepared, arguments.back());
+            break;
+        case HostDelivery::Synchronous: break;
+    }
+    auto answered = awaitHost(lane, functionIndex, arguments);
+    // The parent ran: what was prepared before may no longer be what it would answer.
+    lane.calls.back().prepared = {};
+    return answered;
+}
+
+std::expected<void, ExtensionError> HostServer::Impl::answerPrepared(
+    Lane& lane, proto::PreparedHostResult const& prepared, uint32_t address)
+{
+    auto& slot = *lane.calls.back().instance;
+    auto& instance = *slot.instance;
+    auto const& blocks = prepared.blocks;
+    // In the order a host function storing it would go: the stored block's range first, then each allocation,
+    // checked as the parent checks what the guest's allocator answers.
+    if (!instance.memory(address, static_cast<uint32_t>(blocks.front().bytes.size())))
+        return std::unexpected(ExtensionError::Trapped);
+    lane.answering = LocalAnswer::Answering;
+    auto const answered = core::Finally { [&lane] { lane.answering = LocalAnswer::None; } };
+    auto const allocator = slot.exports.at(prepared.allocatorOrdinal).function;
+    auto addresses = std::vector<uint32_t> { address };
+    addresses.reserve(blocks.size());
+    for (auto const& block: blocks | std::views::drop(1))
+    {
+        auto const size = static_cast<uint32_t>(block.bytes.size());
+        auto argv = std::array<uint32_t, 4> { 0, 0, block.alignment, size };
+        // A refused growth is labelled as the parent labels it when its own store allocates: OutOfMemory.
+        if (auto const allocated = instance.call(allocator, argv); !allocated)
+            return std::unexpected(allocated.error() == CallFailure::MemoryGrowthRefused
+                                       ? ExtensionError::OutOfMemory
+                                       : ExtensionError::Trapped);
+        if (argv[0] % block.alignment != 0 || !instance.memory(argv[0], size))
+            return std::unexpected(ExtensionError::Trapped);
+        addresses.push_back(argv[0]);
+    }
+    // The allocations done, the memory moves no more: every block is patched and written in place.
+    for (auto const [index, block]: core::views::enumerate(blocks))
+    {
+        auto const target = instance.memory(addresses[index], static_cast<uint32_t>(block.bytes.size()));
+        if (!target)
+            return std::unexpected(ExtensionError::Trapped);
+        std::ranges::copy(block.bytes, target->begin());
+    }
+    for (auto const& patch: prepared.addresses)
+    {
+        auto const target = instance.memory(addresses[patch.block] + patch.offset, 4);
+        if (!target)
+            return std::unexpected(ExtensionError::Trapped);
+        storeWord(*target, addresses[patch.target]);
+    }
+    return {};
 }
 
 HostServer::HostServer(IHostedEngine& engine,

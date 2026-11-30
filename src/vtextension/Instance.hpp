@@ -153,12 +153,32 @@ class Instance final: private wasm::IHostContext
         InProgress,
     };
 
+    /// Whether an entry point's export call is in flight: the only calls whose host functions are prepared
+    /// for (prepareResult()), not those lowering its arguments or the guest's `_initialize`.
+    enum class EntryCall : uint8_t
+    {
+        Idle,
+        Running,
+    };
+
     /// Runs the host function at @p functionIndex of the table every runtime is created with
     /// (detail::hostFunctions()): the world's, or a control verb's. Called by the runtime, synchronously,
     /// from inside a call into the guest.
     /// @return Nothing on success; otherwise the error that faults the call, which makes the guest trap.
     [[nodiscard]] std::expected<void, ExtensionError> callHost(
         std::size_t functionIndex, std::span<uint32_t const> arguments) noexcept override;
+
+    /// Lowers the result of the host function at @p functionIndex ahead of the entry point's export call
+    /// running (HostDelivery::Prepared): `state`'s snapshot, taken as the call begins.
+    /// @return The result; nothing outside an entry point's export call, inside a host call (which no
+    ///         other may enter), for a function that is not prepared, or where it could not be lowered.
+    [[nodiscard]] std::optional<wasm::PreparedResult> prepareResult(
+        std::size_t functionIndex) noexcept override;
+
+    /// Calls an entry point's export, during which its host functions may be prepared for.
+    /// @param call Makes the call.
+    template <typename Call>
+    [[nodiscard]] auto entryCall(Call const& call) -> decltype(call());
 
     /// Instantiates the module and looks its exports up. Called once, by create().
     [[nodiscard]] std::expected<void, ExtensionError> instantiate();
@@ -210,6 +230,7 @@ class Instance final: private wasm::IHostContext
     std::optional<HostAdmission> _admission;
     std::optional<ExtensionError> _hostCallError; ///< What a host function failed with, this call.
     HostCallState _hostCall = HostCallState::Idle;
+    EntryCall _entryCall = EntryCall::Idle;
     core::platform::SteadyTimePoint _deadline; ///< When the current call's deadline expires, by _clock.
 };
 

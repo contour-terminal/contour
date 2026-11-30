@@ -93,6 +93,9 @@ class PduStream
     ///         send() fails.
     [[nodiscard]] std::expected<SendOutcome, StreamError> trySend(proto::Pdu const& pdu);
 
+    /// @return The caps the stream holds the PDUs whose size follows its limits to, on both ends.
+    [[nodiscard]] proto::PduLimits const& limits() const noexcept { return _limits; }
+
     /// Receives the next PDU, blocking until all of it has arrived. A frame larger than its kind may be fails
     /// as soon as its header arrives, without waiting for its body.
     /// @return The PDU; why none could be received.

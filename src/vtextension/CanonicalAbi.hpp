@@ -87,6 +87,21 @@ class IGuestMemory
     ///         not allocate.
     [[nodiscard]] virtual Result<Address> allocate(uint32_t size, uint32_t alignment) = 0;
 
+    /// Stores the address of contents lowering placed (what allocate() returned, or the address of empty
+    /// contents) at @p at: lowering stores every such address through this, and nothing else, so that a
+    /// memory laying the lowered value out somewhere else first (PreparedLowering) tells an address from a
+    /// number.
+    /// @param at Where the four bytes go, little-endian.
+    /// @param address The address stored.
+    /// @return Nothing once stored; `Trapped` if any byte lies outside the memory.
+    [[nodiscard]] virtual Result<void> storeAddress(Address at, Address address)
+    {
+        return writable(at, 4).transform([&](std::span<std::byte> bytes) {
+            for (auto const index: std::views::iota(std::size_t { 0 }, bytes.size()))
+                bytes[index] = static_cast<std::byte>(address >> (8 * index));
+        });
+    }
+
     /// Accounts for host memory a lift is about to spend: the bytes of a string or list it copies
     /// out, and the host-side size of the elements of a list it builds. Charged before the
     /// allocation, so a forged length is refused before the host acts on it.
@@ -221,7 +236,7 @@ namespace detail
                                                             uint32_t length)
     {
         return checkRange(memory, address, 8)
-            .and_then([&] { return storeInteger<uint32_t>(memory, address, pointer); })
+            .and_then([&] { return memory.storeAddress(address, pointer); })
             .and_then([&] { return storeInteger<uint32_t>(memory, address + 4, length); });
     }
 

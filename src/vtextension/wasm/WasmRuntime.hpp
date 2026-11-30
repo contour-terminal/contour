@@ -12,6 +12,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -20,6 +21,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <vtextension/ExtensionError.hpp>
@@ -170,15 +172,35 @@ struct RuntimeLimits
 /// takes the result's address after them: 17.
 inline constexpr auto MaxHostParameters = uint32_t { 17 };
 
+/// When a backend may run a host function, against when the guest calls it. Every row allows running it
+/// synchronously, which is what a backend in the calling process does with all of them; the others let a
+/// backend in another process answer a guest without asking its parent mid-call.
+enum class HostDelivery : uint8_t
+{
+    /// Runs when the guest calls it, before the guest goes on.
+    Synchronous,
+    /// Returns nothing the guest reads, reads nothing of its memory, and fails only for a call that broke
+    /// the function's own contract: a backend may record the call and run it once the export call returned,
+    /// in the order the guest made it, before call() returns. Its failure then fails that call, as
+    /// `HostFailure`, as it would have when made.
+    Deferred,
+    /// Stores a result the export call it is made in cannot change, at the address its last argument names
+    /// (as the Canonical ABI has an import return what does not flatten): a backend may answer it from what
+    /// IHostContext::prepareResult() lowered before the call, until it next calls callHost() for another
+    /// function. Takes at least one parameter.
+    Prepared,
+};
+
 /// One host import. Every world host function takes only i32s and returns nothing.
 ///
 /// A host function may take no parameter at all, and at most MaxHostParameters; createRuntime() refuses a
-/// table holding one above that with `RuntimeUnavailable`.
+/// table holding one above that with `RuntimeUnavailable`, as it does a Prepared one taking none.
 struct HostFunction
 {
-    std::string_view module;     ///< The import module name it is provided under.
-    std::string_view name;       ///< The import field name it is provided under.
-    uint32_t parameterCount = 0; ///< How many i32 parameters it takes; zero is allowed.
+    std::string_view module;                           ///< The import module name it is provided under.
+    std::string_view name;                             ///< The import field name it is provided under.
+    uint32_t parameterCount = 0;                       ///< How many i32 parameters it takes; zero is allowed.
+    HostDelivery delivery = HostDelivery::Synchronous; ///< When a backend may run it.
 };
 
 /// A function export looked up on an instance, to be called through it.
@@ -186,6 +208,51 @@ struct ExportFunction
 {
     uint32_t index = 0; ///< A backend-defined handle, valid only for the instance that handed it out.
 };
+
+/// One block of bytes a prepared result places in guest memory.
+struct PreparedBlock
+{
+    uint32_t alignment = 1; ///< What the guest allocates it aligned to: a power of two.
+    std::vector<std::byte>
+        bytes; ///< Its contents, with every address (PreparedAddress) still to be patched in.
+
+    /// @return Whether both are alike in every field.
+    bool operator==(PreparedBlock const&) const = default;
+};
+
+/// Where a prepared result stores the guest address of one of its blocks.
+struct PreparedAddress
+{
+    uint32_t block = 0;  ///< The block holding the address.
+    uint32_t offset = 0; ///< Where in that block: four bytes, little-endian.
+    uint32_t target = 0; ///< The block whose address it is: never 0, which is not allocated.
+
+    /// @return Whether both are alike in every field.
+    bool operator==(PreparedAddress const&) const = default;
+};
+
+/// A host function's result lowered before the export call that may ask for it (HostDelivery::Prepared), to
+/// be placed by whoever answers the function: block 0 is stored at the address the function's last argument
+/// names; every other block is allocated, in order, by calling `allocator` as the Canonical ABI calls
+/// `cabi_realloc` (`(0, 0, alignment, size)`), and must come back aligned and inside the memory; then every
+/// address is patched in, and every block written. What fails there traps the guest's call, as lowering the
+/// result in the host function itself would have.
+struct PreparedResult
+{
+    ExportFunction allocator;               ///< The guest's allocator, on the instance called.
+    std::vector<PreparedBlock> blocks;      ///< The blocks, the stored one first.
+    std::vector<PreparedAddress> addresses; ///< The addresses to patch in.
+};
+
+/// Why the bytes an export returned could not be copied out (IWasmInstance::callReturningBytes()).
+enum class ReturnedBytesFailure : uint8_t
+{
+    OutOfBounds, ///< The (pointer, length) pair, or the bytes it spans, lie outside the memory.
+    TooLarge,    ///< They are more than were allowed.
+};
+
+/// The bytes an export returned, or why they could not be copied out.
+using ReturnedBytes = std::expected<std::string, ReturnedBytesFailure>;
 
 /// What a backend can do beyond what the contract requires of every backend.
 struct BackendCapabilities
@@ -216,6 +283,19 @@ class IHostContext
     ///         as CallFailure::HostFailure.
     [[nodiscard]] virtual std::expected<void, ExtensionError> callHost(
         std::size_t functionIndex, std::span<uint32_t const> arguments) noexcept = 0;
+
+    /// Lowers the result of a host function the runtime's table marks HostDelivery::Prepared, ahead of an
+    /// export call that may make it: asked on the calling thread, right before the call, by a backend that
+    /// answers such functions without calling back (one in another process, which saves a round trip per
+    /// answer). A backend that calls callHost() for every host function never asks. Must not throw.
+    /// @param functionIndex The host function's index in the table the runtime was created with.
+    /// @return The result; nothing where none is prepared for this call, and callHost() runs the function
+    ///         when the guest makes it. The default prepares none.
+    [[nodiscard]] virtual std::optional<PreparedResult> prepareResult(
+        [[maybe_unused]] std::size_t functionIndex) noexcept
+    {
+        return std::nullopt;
+    }
 };
 
 /// One instantiated module.
@@ -249,6 +329,38 @@ class IWasmInstance
     [[nodiscard]] virtual std::expected<void, CallFailure> call(ExportFunction function,
                                                                 std::span<uint32_t> argv) = 0;
 
+    /// Calls a function export returning a `list<u8>` or `string`, which the Canonical ABI returns as the
+    /// address of its (pointer, length) pair; copies the bytes out; then calls the export's post-return,
+    /// which may free them. One step for what are otherwise three, and for an instance in another process one
+    /// round trip. The default does the three in turn; a backend may do them in one.
+    /// @param function As call(); an export with at least one result.
+    /// @param argv As call(); on return, argv[0] is the pair's address.
+    /// @param postReturn The export's post-return function, called with argv[0] once the bytes were copied,
+    /// and
+    ///                   not called when they could not be; nothing for an export that has none.
+    /// @param maxBytes The most bytes copied out.
+    /// @return The bytes, or why they could not be copied out; why the call failed, its post-return's
+    ///         included.
+    [[nodiscard]] virtual std::expected<ReturnedBytes, CallFailure> callReturningBytes(
+        ExportFunction function,
+        std::span<uint32_t> argv,
+        std::optional<ExportFunction> postReturn,
+        std::size_t maxBytes)
+    {
+        if (auto const called = call(function, argv); !called)
+            return std::unexpected(called.error());
+        auto const copied = copyReturnedBytes(argv[0], maxBytes);
+        if (!copied)
+            return std::unexpected(copied.error());
+        if (*copied && postReturn)
+        {
+            auto postArgv = std::array { argv[0] };
+            if (auto const released = call(*postReturn, postArgv); !released)
+                return std::unexpected(released.error());
+        }
+        return *copied;
+    }
+
     /// A bounds-checked view of the instance's linear memory. Valid until the next call into the
     /// instance, which may grow (and so move) the memory.
     /// @param address The guest address the view starts at.
@@ -263,6 +375,41 @@ class IWasmInstance
     /// no call was running at the moment of the interrupt. A per-call check of a flag could not close
     /// the window between the check and the entry; a sticky interrupt does.
     virtual void interrupt() noexcept = 0;
+
+  protected:
+    /// Copies out the bytes of the (pointer, length) pair at @p address, if they number at most @p maxBytes:
+    /// the step of callReturningBytes() between its two calls, for a backend that makes those its own way.
+    /// @return The bytes, or why not; `HostCrashed` if the host running the instance died.
+    [[nodiscard]] std::expected<ReturnedBytes, CallFailure> copyReturnedBytes(uint32_t address,
+                                                                              std::size_t maxBytes)
+    {
+        auto const outOfBounds = [](MemoryFailure failure) -> std::expected<ReturnedBytes, CallFailure> {
+            if (failure == MemoryFailure::HostCrashed)
+                return std::unexpected(CallFailure::HostCrashed);
+            return ReturnedBytes { std::unexpected(ReturnedBytesFailure::OutOfBounds) };
+        };
+        auto const pair = memory(address, 8);
+        if (!pair)
+            return outOfBounds(pair.error());
+        auto const word = [&](std::size_t offset) {
+            auto value = uint32_t { 0 };
+            for (auto const index: { 3, 2, 1, 0 })
+                value = (value << 8)
+                        | std::to_integer<uint32_t>((*pair)[offset + static_cast<std::size_t>(index)]);
+            return value;
+        };
+        auto const pointer = word(0);
+        auto const length = word(4);
+        if (length > maxBytes)
+            return ReturnedBytes { std::unexpected(ReturnedBytesFailure::TooLarge) };
+        auto const bytes = memory(pointer, length);
+        if (!bytes)
+            return outOfBounds(bytes.error());
+        auto text = std::string(length, '\0');
+        std::ranges::transform(
+            *bytes, text.begin(), [](std::byte value) { return static_cast<char>(value); });
+        return ReturnedBytes { std::move(text) };
+    }
 };
 
 /// A loaded, uninstantiated module. Describing it runs none of its code.

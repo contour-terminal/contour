@@ -19,6 +19,7 @@
 #include <expected>
 #include <functional>
 #include <future>
+#include <initializer_list>
 #include <latch>
 #include <memory>
 #include <mutex>
@@ -29,6 +30,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -94,7 +96,9 @@ using vtextension::wasm::remote::HostStep;
 using vtextension::wasm::remote::IHostConnector;
 using vtextension::wasm::remote::IHostHandle;
 using vtextension::wasm::remote::LaneArming;
+using vtextension::wasm::remote::LanePlace;
 using vtextension::wasm::remote::LaneWatch;
+using vtextension::wasm::remote::LaneWatchSet;
 using vtextension::wasm::remote::makeRemoteBackend;
 using vtextension::wasm::remote::makeRemoteKindState;
 using vtextension::wasm::remote::MaxLaneChannels;
@@ -327,6 +331,15 @@ class WritingHostContext final: public IHostContext
 [[nodiscard]] std::vector<uint8_t> frameOf(proto::Pdu const& pdu)
 {
     return proto::encodeFrame(pdu).value_or(std::vector<uint8_t> {});
+}
+
+/// @return @p characters as bytes.
+[[nodiscard]] std::vector<std::byte> bytesOf(std::initializer_list<char> characters)
+{
+    auto bytes = std::vector<std::byte> {};
+    for (auto const character: characters)
+        bytes.push_back(static_cast<std::byte>(character));
+    return bytes;
 }
 
 /// @return The header of a frame of @p kind whose body is @p bodyBytes long, without the body.
@@ -637,14 +650,23 @@ void serve(HelperEnds& ends, HelperScript const& script)
 struct ScriptedRig
 {
     std::shared_ptr<ScriptedConnector> connector;
+    /// The host functions its runtime provides: the contract's, unless a case delivers them otherwise.
+    std::span<vtextension::wasm::HostFunction const> functions = contract::HostFunctions;
     std::unique_ptr<IWasmBackend> backend = makeBackend(connector);
-    std::shared_ptr<IWasmRuntime> runtime = contract::createRuntime(*backend);
+    std::shared_ptr<IWasmRuntime> runtime = [this] {
+        auto created = backend->createRuntime(contract::Limits, functions);
+        REQUIRE(created.has_value());
+        return std::move(*created);
+    }();
 };
 
 /// @return A PeekModule instance, served by a host playing @p script, which must succeed.
 struct ScriptedInstance
 {
-    explicit ScriptedInstance(HelperScript script): rig { .connector = scriptedConnector(std::move(script)) }
+    explicit ScriptedInstance(
+        HelperScript script,
+        std::span<vtextension::wasm::HostFunction const> functions = contract::HostFunctions):
+        rig { .connector = scriptedConnector(std::move(script)), .functions = functions }
     {
     }
 
@@ -1315,6 +1337,169 @@ TEST_CASE("RemoteBackend.wrongResultCountKillsTheHelper", "[vtextension][remote]
     CHECK(loadFailure(*scripted.instance) == CallFailure::HostCrashed);
     CHECK(scripted.rig.connector->terminations() == 1);
     CHECK(loadFailure(*scripted.instance) == CallFailure::HostCrashed);
+}
+
+/// The contract's host functions, `ping` delivered as HostDelivery::Deferred.
+constexpr auto DeferredPing = std::array {
+    vtextension::wasm::HostFunction { .module = contract::HostModule,
+                                      .name = "ping",
+                                      .parameterCount = 1,
+                                      .delivery = vtextension::wasm::HostDelivery::Deferred },
+    vtextension::wasm::HostFunction { .module = contract::HostModule, .name = "pair", .parameterCount = 2 },
+};
+
+TEST_CASE("RemoteBackend.deferredHostCallsRunOnceAnswered", "[vtextension][remote]")
+{
+    // An honest host hands back `ping(5)` as deferred: the parent runs it, and the call returns.
+    auto scripted = ScriptedInstance {
+        HelperScript { .laneBytes = frameOf(proto::CallResult {
+                           .failure = std::nullopt,
+                           .argv = { 9 },
+                           .deferred = { proto::CallHost { .functionIndex = 0, .arguments = { 5 } } } }) },
+        DeferredPing
+    };
+    CHECK(loadFailure(*scripted.instance) == std::nullopt);
+    REQUIRE(scripted.context.calls().size() == 1);
+    CHECK(scripted.context.calls().front().functionIndex == 0);
+    CHECK(scripted.context.calls().front().arguments == std::vector<uint32_t> { 5 });
+}
+
+namespace
+{
+
+/// Interrupts the instance it is attached to from its first host call on, counts the calls, and notes where
+/// the backstop saw the busy lane while each ran.
+class InterruptingHostContext final: public IHostContext
+{
+  public:
+    /// @param instance What its host calls interrupt.
+    /// @param lanes The host's lanes, as the backstop watches them.
+    void attach(IWasmInstance& instance, std::shared_ptr<LaneWatchSet const> lanes) noexcept
+    {
+        _instance = &instance;
+        _lanes = std::move(lanes);
+    }
+
+    [[nodiscard]] std::expected<void, ExtensionError> callHost(
+        std::size_t /*functionIndex*/, std::span<uint32_t const> /*arguments*/) noexcept override
+    {
+        ++calls;
+        for (auto const& lane: _lanes->lanes())
+            if (auto const observed = lane.observe(); observed.place != LanePlace::Idle)
+                places.push_back(observed.place);
+        _instance->interrupt();
+        return {};
+    }
+
+    int calls = 0;                 ///< How many host calls reached it.
+    std::vector<LanePlace> places; ///< Where the backstop saw the busy lane during each.
+
+  private:
+    IWasmInstance* _instance = nullptr;
+    std::shared_ptr<LaneWatchSet const> _lanes;
+};
+
+} // namespace
+
+TEST_CASE("RemoteBackend.deferredHostCallsStopOnceInterrupted", "[vtextension][remote]")
+{
+    // The first deferred call interrupts the instance: the second is not run, as no host call of an
+    // interrupted instance is served. While the parent runs it, the backstop sees the lane serving a host
+    // call: the parent's time, which no grace counts against the host.
+    auto rig = ScriptedRig {
+        .connector = scriptedConnector(HelperScript {
+            .laneBytes = frameOf(proto::CallResult {
+                .failure = std::nullopt,
+                .argv = { 9 },
+                .deferred = { proto::CallHost { .functionIndex = 0, .arguments = { 1 } },
+                              proto::CallHost { .functionIndex = 0, .arguments = { 2 } } } }) }),
+        .functions = DeferredPing
+    };
+    auto const guard = contract::enterThread(*rig.backend);
+    auto const module = contract::load(*rig.runtime, PeekModule);
+    auto context = InterruptingHostContext {};
+    auto const instance = contract::instantiate(*module, context);
+    auto const lanes = rig.connector->attachment().lanes;
+    REQUIRE(lanes != nullptr);
+    context.attach(*instance, lanes);
+    std::ignore = loadFailure(*instance);
+    CHECK(context.calls == 1);
+    CHECK(context.places == std::vector { LanePlace::ServingHost });
+}
+
+TEST_CASE("RemoteBackend.hostileCallResultKillsTheHelper", "[vtextension][remote]")
+{
+    // Every CallResult here breaks what the parent asked; it kills the host, and nothing of it is acted on.
+    struct Case
+    {
+        std::string_view description;
+        proto::CallResult answer;
+        bool copying; ///< Whether the call asks for its bytes, at most 2 of them.
+    };
+    auto const deferredPing = [](std::vector<uint32_t> arguments, uint32_t index = 0) {
+        return proto::CallResult { .failure = std::nullopt,
+                                   .argv = { 9 },
+                                   .deferred = { proto::CallHost { .functionIndex = index,
+                                                                   .arguments = std::move(arguments) } } };
+    };
+    auto const cases = std::vector<Case> {
+        { .description = "deferred naming a synchronous function",
+          .answer = deferredPing({ 1, 2 }, 1),
+          .copying = false },
+        { .description = "deferred with the wrong arity",
+          .answer = deferredPing({ 1, 2 }),
+          .copying = false },
+        { .description = "deferred past the table", .answer = deferredPing({ 1 }, 7), .copying = false },
+        { .description = "deferred beside results of the wrong count",
+          .answer = proto::CallResult { .failure = std::nullopt,
+                                        .argv = { 1, 2 },
+                                        .deferred = { proto::CallHost { .functionIndex = 0,
+                                                                        .arguments = { 1 } } } },
+          .copying = false },
+        { .description = "bytes copied for a call that asked for none",
+          .answer = proto::CallResult { .failure = std::nullopt,
+                                        .argv = { 9 },
+                                        .copied = proto::CopyStatus::Copied,
+                                        .bytes = bytesOf({ 'o', 'k' }) },
+          .copying = false },
+        { .description = "a copy status on a call that failed",
+          .answer = proto::CallResult { .failure = CallFailure::Trap,
+                                        .argv = {},
+                                        .copied = proto::CopyStatus::OutOfBounds },
+          .copying = true },
+        { .description = "bytes beside a status other than Copied",
+          .answer = proto::CallResult { .failure = std::nullopt,
+                                        .argv = { 9 },
+                                        .copied = proto::CopyStatus::TooLarge,
+                                        .bytes = bytesOf({ 'o', 'k' }) },
+          .copying = true },
+        { .description = "bytes past the limit",
+          .answer = proto::CallResult { .failure = std::nullopt,
+                                        .argv = { 9 },
+                                        .copied = proto::CopyStatus::Copied,
+                                        .bytes = bytesOf({ 'o', 'k', '!' }) },
+          .copying = true },
+        { .description = "no bytes for a call that asked for them",
+          .answer = proto::CallResult { .failure = std::nullopt, .argv = { 9 } },
+          .copying = true },
+    };
+    for (auto const& [description, answer, copying]: cases)
+    {
+        INFO(description);
+        auto scripted = ScriptedInstance { HelperScript { .laneBytes = frameOf(answer) }, DeferredPing };
+        if (copying)
+        {
+            auto argv = std::array<uint32_t, 1> { 0 };
+            auto const returned = scripted.instance->callReturningBytes(
+                contract::functionOf(*scripted.instance, "load"), argv, std::nullopt, 2);
+            REQUIRE_FALSE(returned.has_value());
+            CHECK(returned.error() == CallFailure::HostCrashed);
+        }
+        else
+            CHECK(loadFailure(*scripted.instance) == CallFailure::HostCrashed);
+        CHECK(scripted.rig.connector->terminations() == 1);
+        CHECK(scripted.context.calls().empty());
+    }
 }
 
 TEST_CASE("RemoteBackend.respawnDescribingAnotherModuleIsRefused", "[vtextension][remote]")

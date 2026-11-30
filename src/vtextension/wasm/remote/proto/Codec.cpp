@@ -171,6 +171,45 @@ namespace
         }
         return false;
     }
+    constexpr bool isEnumerator(HostDelivery value) noexcept
+    {
+        switch (value)
+        {
+            case HostDelivery::Synchronous:
+            case HostDelivery::Deferred:
+            case HostDelivery::Prepared: return true;
+        }
+        return false;
+    }
+    constexpr bool isEnumerator(ResultCopy value) noexcept
+    {
+        switch (value)
+        {
+            case ResultCopy::None:
+            case ResultCopy::Bytes: return true;
+        }
+        return false;
+    }
+    constexpr bool isEnumerator(PostReturn value) noexcept
+    {
+        switch (value)
+        {
+            case PostReturn::None:
+            case PostReturn::Called: return true;
+        }
+        return false;
+    }
+    constexpr bool isEnumerator(CopyStatus value) noexcept
+    {
+        switch (value)
+        {
+            case CopyStatus::None:
+            case CopyStatus::Copied:
+            case CopyStatus::OutOfBounds:
+            case CopyStatus::TooLarge: return true;
+        }
+        return false;
+    }
     constexpr bool isEnumerator(ModuleSource value) noexcept
     {
         switch (value)
@@ -225,7 +264,22 @@ namespace
     }
     constexpr auto members(Of<WireHostFunction> auto& value) noexcept
     {
-        return fields(value.module, value.name, value.parameterCount);
+        return fields(value.module, value.name, value.parameterCount, value.delivery);
+    }
+    constexpr auto members(Of<PreparedBlock> auto& value) noexcept
+    {
+        return fields(value.alignment, capped(value.bytes, MaxPreparedBytes));
+    }
+    constexpr auto members(Of<PreparedAddress> auto& value) noexcept
+    {
+        return fields(value.block, value.offset, value.target);
+    }
+    constexpr auto members(Of<PreparedHostResult> auto& value) noexcept
+    {
+        return fields(value.functionIndex,
+                      value.allocatorOrdinal,
+                      capped(value.blocks, MaxPreparedBlocks),
+                      capped(value.addresses, MaxPreparedBlocks));
     }
     constexpr auto members(Of<Hello> auto& value) noexcept
     {
@@ -283,7 +337,14 @@ namespace
     }
     constexpr auto members(Of<Call> auto& value) noexcept
     {
-        return fields(value.instanceId, value.exportOrdinal, capped(value.argv, MaxCallValues));
+        return fields(value.instanceId,
+                      value.exportOrdinal,
+                      capped(value.argv, MaxCallValues),
+                      value.copy,
+                      value.maxBytes,
+                      value.postReturn,
+                      value.postReturnOrdinal,
+                      capped(value.prepared, MaxPreparedResults));
     }
     constexpr auto members(Of<CallHost> auto& value) noexcept
     {
@@ -295,7 +356,11 @@ namespace
     }
     constexpr auto members(Of<CallResult> auto& value) noexcept
     {
-        return fields(value.failure, capped(value.argv, MaxCallValues));
+        return fields(value.failure,
+                      capped(value.argv, MaxCallValues),
+                      capped(value.deferred, MaxDeferredHostCalls),
+                      value.copied,
+                      value.bytes);
     }
     constexpr auto members(Of<MemoryRead> auto& value) noexcept
     {

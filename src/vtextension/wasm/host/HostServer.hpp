@@ -79,6 +79,9 @@ struct HostServerConfig
     /// How the bytes a guest's memory grew into, once the parent granted them, are opened: the operating
     /// system's way, but in a test that makes it fail.
     GuestMemoryOpener openGuestMemory = &remote::transport::GuestMemoryMapping::open;
+    /// Told the kind of every PDU a lane receives, on the lane's thread, before it is served: what a test
+    /// counts a call's round trips by. Null: nobody is told.
+    std::function<void(remote::proto::PduKind kind)> onLaneReceived {};
 };
 
 /// Why a host server stopped serving.
