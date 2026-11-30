@@ -32,8 +32,8 @@ enum class AltGrLevel : uint8_t
 /// Which Shift level of a key is asked about.
 enum class ShiftLevel : uint8_t
 {
-    Unshifted = 0,
-    Shifted,
+    Unshifted = 0, //!< The key as pressed alone.
+    Shifted,       //!< The key with Shift held.
 };
 
 /// Translates a windowing system's native key identifier into the vocabularies the keyboard

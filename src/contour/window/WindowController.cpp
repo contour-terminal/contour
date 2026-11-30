@@ -2032,7 +2032,8 @@ actions::ActionList const* WindowController::boundActionsFor(int qtKey,
     constexpr auto NoModes = uint8_t { 0 };
     auto const& config = session->config();
     auto const& mappings = config.inputMappings.value();
-    // The chord as the terminal decides it, so that AltGr is no chord here where it is none there.
+    // The chord as the terminal decides it, so that AltGr is no chord here where it is none there --
+    // except on Windows, where this event has no virtual key and the text rule alone decides.
     auto chord = input::chordOfKeyPress(
         session->keyboardPlatform(), qtKey, static_cast<uint32_t>(modifiers.toInt()), text.toStdU32String());
 

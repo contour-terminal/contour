@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <contour/input/KeyboardLayout.hpp>
 #include <contour/input/KeysymTable.hpp>
+#include <contour/input/Win32AltGrLevel.hpp>
 
 #include <libunicode/convert.h>
 
@@ -310,22 +311,12 @@ namespace
 
         [[nodiscard]] AltGrLevel altGrLevelOf(NativeKeyCode key, ShiftLevel shift) const noexcept override
         {
-            if (key.virtualKey == 0)
+            if (!win32KeyAnswersAltGr(key.virtualKey))
                 return AltGrLevel::Unknown;
 
-            constexpr auto KeyDown = BYTE { 0x80 };
-            auto keyState = std::array<BYTE, 256> {};
-            keyState[VK_CONTROL] = KeyDown;
-            keyState[VK_MENU] = KeyDown;
-            if (shift == ShiftLevel::Shifted)
-                keyState[VK_SHIFT] = KeyDown;
-
+            auto const keyState = win32AltGrKeyState(shift);
             auto const [count, ch] = translate(key, keyState);
-            if (count < 0) // a dead key is a character-to-be
-                return AltGrLevel::Character;
-            if (count > 0 && ch >= U' ' && ch != char32_t { 0x7F })
-                return AltGrLevel::Character;
-            return AltGrLevel::Empty;
+            return altGrLevelOfTranslation(count, ch);
         }
 
       private:

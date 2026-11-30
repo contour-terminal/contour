@@ -1065,6 +1065,7 @@ if(CONTOUR_FRONTEND_GUI)
             input/KeyRouter_test.cpp
             input/KeyPipeline_bench_test.cpp
             input/MacKeyboardPlatform_test.cpp
+            input/Win32AltGrLevel_test.cpp
             input/Win32KeyboardPlatform_test.cpp
             input/XkbLayout_test.cpp
             session/KeyCharacterization_test.cpp
