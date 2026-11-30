@@ -116,6 +116,7 @@ set(vtbackend_HEADERS
     graphics/PngDecoding.hpp
     testing/MockTerm.hpp
     testing/PngSamples.hpp
+    testing/ProcessFootprint.hpp
     testing/StateHandover.hpp
     vt/ModifyKeys.hpp
     vt/PointerShape.hpp
@@ -532,6 +533,7 @@ if(LIBTERMINAL_TESTING)
         state/SoftFontState_test.cpp
         state/StateRoundTrip_test.cpp
         testing/CounterColumns_test.cpp
+        testing/ProcessFootprint_test.cpp
         testing/Workloads_test.cpp
         vt/VTWriter_test.cpp
     )
