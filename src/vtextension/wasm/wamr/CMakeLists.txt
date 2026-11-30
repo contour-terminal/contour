@@ -6,11 +6,13 @@
 add_library(vtextension_wamr STATIC
     DefaultBackend.cpp
     HiddenExports.cpp
+    WamrGlobals.cpp
     WamrBackend.cpp
     WamrInstance.cpp
     WamrModule.cpp
     WamrThreadEnv.cpp
     HiddenExports.hpp
+    WamrGlobals.hpp
     WamrBackend.hpp
     WamrHandles.hpp
     WamrRuntime.hpp
