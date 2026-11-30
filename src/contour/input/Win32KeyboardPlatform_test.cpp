@@ -10,11 +10,13 @@
 #include <contour/input/KeyboardLayout.hpp>
 #include <contour/input/KeyboardPlatform.hpp>
 #include <contour/session/KeyCharacterizationRows.hpp>
+#include <contour/test/AltGrTableLayout.hpp>
 
 #include <QtCore/Qt>
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <memory>
 
 namespace
@@ -37,6 +39,29 @@ constexpr auto CtrlAlt = Ctrl | Alt;
 {
     static auto const layout = contour::input::makeWin32UsKeyboardLayout();
     return contour::input::makeKeyboardPlatform(KeyboardPlatformKind::Win32, {}, *layout);
+}
+
+/// @param layout The layout the normalizer asks about keys.
+/// @return The Windows normalizer over @p layout.
+[[nodiscard]] std::unique_ptr<contour::input::KeyboardPlatform> win32PlatformOver(
+    contour::input::KeyboardLayout const& layout)
+{
+    return contour::input::makeKeyboardPlatform(KeyboardPlatformKind::Win32, {}, layout);
+}
+
+/// The AltGr table of the tests below: a character on Swedish 8 and Shift+7, German Q and E, and a
+/// dead-key accent on VK_OEM_6; nothing elsewhere.
+[[nodiscard]] contour::test::AltGrTableLayout altGrTableLayout()
+{
+    using contour::input::ShiftLevel;
+    constexpr auto Rows = std::array {
+        contour::test::AltGrRow { .virtualKey = 0x38 },                               // Swedish 8 -> [
+        contour::test::AltGrRow { .virtualKey = 0x37, .shift = ShiftLevel::Shifted }, // Shift+7 -> {
+        contour::test::AltGrRow { .virtualKey = 0x51 },                               // German Q -> @
+        contour::test::AltGrRow { .virtualKey = 0x45 },                               // E -> euro sign
+        contour::test::AltGrRow { .virtualKey = 0xDD },                               // a dead-key accent
+    };
+    return contour::test::AltGrTableLayout { Rows };
 }
 } // namespace
 
@@ -79,33 +104,127 @@ TEST_CASE("win32VirtualKeyOf passes the VK through", "[input][platform][win32]")
     CHECK(layout->win32VirtualKeyOf(NativeKeyCode {}) == 0);
 }
 
-TEST_CASE("ctrlAltRoleOf tells AltGr from a Ctrl+Alt chord by the text produced", "[input][platform][win32]")
+TEST_CASE("ctrlAltRoleOf tells AltGr from a Ctrl+Alt chord by the text produced when the layout cannot tell",
+          "[input][platform][win32]")
 {
+    using contour::input::AltGrLevel;
     using contour::input::ctrlAltRoleOf;
+    constexpr auto Unknown = AltGrLevel::Unknown;
 
     // The AltGr level of a layout yields a graphical character -- ASCII or not.
-    CHECK(ctrlAltRoleOf(CtrlAlt, U"[") == CtrlAltRole::AltGr);
-    CHECK(ctrlAltRoleOf(CtrlAlt, U"@") == CtrlAltRole::AltGr);
-    CHECK(ctrlAltRoleOf(CtrlAlt, U"\\") == CtrlAltRole::AltGr);
-    CHECK(ctrlAltRoleOf(CtrlAlt, U"€") == CtrlAltRole::AltGr); // €
-    CHECK(ctrlAltRoleOf(CtrlAlt | Shift, U"{") == CtrlAltRole::AltGr);
-    CHECK(ctrlAltRoleOf(CtrlAlt, U"\U0001F600") == CtrlAltRole::AltGr); // 😀
+    CHECK(ctrlAltRoleOf(CtrlAlt, Unknown, U"[") == CtrlAltRole::AltGr);
+    CHECK(ctrlAltRoleOf(CtrlAlt, Unknown, U"@") == CtrlAltRole::AltGr);
+    CHECK(ctrlAltRoleOf(CtrlAlt, Unknown, U"\\") == CtrlAltRole::AltGr);
+    CHECK(ctrlAltRoleOf(CtrlAlt, Unknown, U"€") == CtrlAltRole::AltGr); // €
+    CHECK(ctrlAltRoleOf(CtrlAlt | Shift, Unknown, U"{") == CtrlAltRole::AltGr);
+    CHECK(ctrlAltRoleOf(CtrlAlt, Unknown, U"\U0001F600") == CtrlAltRole::AltGr); // 😀
     // A ligature entry, or a dead key that did not combine with the next character.
-    CHECK(ctrlAltRoleOf(CtrlAlt, U"ab") == CtrlAltRole::AltGr);
-    CHECK(ctrlAltRoleOf(CtrlAlt, U"´e") == CtrlAltRole::AltGr);
+    CHECK(ctrlAltRoleOf(CtrlAlt, Unknown, U"ab") == CtrlAltRole::AltGr);
+    CHECK(ctrlAltRoleOf(CtrlAlt, Unknown, U"´e") == CtrlAltRole::AltGr);
 
     // A genuine chord yields nothing, or a control character (Ctrl+Alt+Esc is 0x1B).
-    CHECK(ctrlAltRoleOf(CtrlAlt, U"") == CtrlAltRole::Chord);
-    CHECK(ctrlAltRoleOf(CtrlAlt, U"\x1b") == CtrlAltRole::Chord);
-    CHECK(ctrlAltRoleOf(CtrlAlt, U"\x7f") == CtrlAltRole::Chord);
-    CHECK(ctrlAltRoleOf(CtrlAlt, U"\u009B") == CtrlAltRole::Chord); // C1 CSI
-    CHECK(ctrlAltRoleOf(CtrlAlt, U" ") == CtrlAltRole::Chord);
-    CHECK(ctrlAltRoleOf(CtrlAlt, U"a\x1b") == CtrlAltRole::Chord);
+    CHECK(ctrlAltRoleOf(CtrlAlt, Unknown, U"") == CtrlAltRole::Chord);
+    CHECK(ctrlAltRoleOf(CtrlAlt, Unknown, U"\x1b") == CtrlAltRole::Chord);
+    CHECK(ctrlAltRoleOf(CtrlAlt, Unknown, U"\x7f") == CtrlAltRole::Chord);
+    CHECK(ctrlAltRoleOf(CtrlAlt, Unknown, U"\u009B") == CtrlAltRole::Chord); // C1 CSI
+    CHECK(ctrlAltRoleOf(CtrlAlt, Unknown, U" ") == CtrlAltRole::Chord);
+    CHECK(ctrlAltRoleOf(CtrlAlt, Unknown, U"a\x1b") == CtrlAltRole::Chord);
 
     // Without both modifiers there is no AltGr to recognize.
-    CHECK(ctrlAltRoleOf(Ctrl, U"[") == CtrlAltRole::Chord);
-    CHECK(ctrlAltRoleOf(Alt, U"[") == CtrlAltRole::Chord);
-    CHECK(ctrlAltRoleOf(0, U"[") == CtrlAltRole::Chord);
+    CHECK(ctrlAltRoleOf(Ctrl, Unknown, U"[") == CtrlAltRole::Chord);
+    CHECK(ctrlAltRoleOf(Alt, Unknown, U"[") == CtrlAltRole::Chord);
+    CHECK(ctrlAltRoleOf(0, Unknown, U"[") == CtrlAltRole::Chord);
+}
+
+TEST_CASE("ctrlAltRoleOf trusts the layout and falls back to the text only when it cannot tell",
+          "[input][platform][win32]")
+{
+    using contour::input::AltGrLevel;
+    using contour::input::ctrlAltRoleOf;
+    CHECK(ctrlAltRoleOf(CtrlAlt, AltGrLevel::Character, U"[") == CtrlAltRole::AltGr);
+    CHECK(ctrlAltRoleOf(CtrlAlt | Shift, AltGrLevel::Empty, U"N") == CtrlAltRole::Chord); // the bug
+    CHECK(ctrlAltRoleOf(CtrlAlt, AltGrLevel::Empty, U"\x1b") == CtrlAltRole::Chord);
+    CHECK(ctrlAltRoleOf(CtrlAlt, AltGrLevel::Unknown, U"[") == CtrlAltRole::AltGr);
+    CHECK(ctrlAltRoleOf(CtrlAlt, AltGrLevel::Unknown, U"") == CtrlAltRole::Chord);
+    CHECK(ctrlAltRoleOf(Ctrl, AltGrLevel::Character, U"[") == CtrlAltRole::Chord);
+}
+
+TEST_CASE("Ctrl+Shift+Alt+N is a chord where the layout has no AltGr character on N",
+          "[input][platform][win32]")
+{
+    auto const layout = altGrTableLayout();
+    auto const platform = win32PlatformOver(layout);
+    // Qt reports text "N" although Windows produced none.
+    auto const event = platform->normalize(
+        { .qtKey = 'N', .text = U"N", .qtModifiers = CtrlAlt | Shift, .nativeVirtualKey = 0x4E });
+    CHECK(event.modifiers.chord == Modifiers { Modifier::Control, Modifier::Alt, Modifier::Shift });
+
+    // ...so the NewWorkspace char binding on Ctrl+Alt+Shift+N matches it.
+    auto mappings = contour::config::InputMappings {};
+    mappings.charMappings.push_back(contour::config::CharInputMapping {
+        .modes {},
+        .modifiers = Modifiers { Modifier::Control, Modifier::Alt, Modifier::Shift },
+        .input = U'N',
+        .binding = { contour::actions::NewWorkspace {} } });
+    CHECK(contour::config::apply(mappings.charMappings, U'N', event.modifiers.chord, uint8_t { 0 })
+          != nullptr);
+}
+
+TEST_CASE("the Win32 platform keeps typing AltGr characters the layout says exist",
+          "[input][platform][win32]")
+{
+    auto const layout = altGrTableLayout();
+    auto const platform = win32PlatformOver(layout);
+
+    // Swedish AltGr+8, German AltGr+Q, AltGr+E and an AltGr dead key: Ctrl+Alt is the layout level.
+    CHECK(
+        platform->normalize({ .qtKey = '[', .text = U"[", .qtModifiers = CtrlAlt, .nativeVirtualKey = 0x38 })
+            .modifiers.chord.none());
+    CHECK(
+        platform->normalize({ .qtKey = '@', .text = U"@", .qtModifiers = CtrlAlt, .nativeVirtualKey = 0x51 })
+            .modifiers.chord.none());
+    CHECK(platform
+              ->normalize({ .qtKey = 0x20AC, .text = U"€", .qtModifiers = CtrlAlt, .nativeVirtualKey = 0x45 })
+              .modifiers.chord.none());
+    CHECK(
+        platform->normalize({ .qtKey = 0xB4, .text = U"´", .qtModifiers = CtrlAlt, .nativeVirtualKey = 0xDD })
+            .modifiers.chord.none());
+    // AltGr+Shift+7 keeps the Shift.
+    CHECK(platform
+              ->normalize(
+                  { .qtKey = '{', .text = U"{", .qtModifiers = CtrlAlt | Shift, .nativeVirtualKey = 0x37 })
+              .modifiers.chord
+          == Modifiers { Modifier::Shift });
+    // Unshifted, 7 has nothing on the AltGr level: that is a chord.
+    CHECK(
+        platform->normalize({ .qtKey = '7', .text = U"7", .qtModifiers = CtrlAlt, .nativeVirtualKey = 0x37 })
+            .modifiers.chord
+        == Modifiers { Modifier::Control, Modifier::Alt });
+}
+
+TEST_CASE("the Win32 platform asks the layout only when Ctrl and Alt are both held",
+          "[input][platform][win32]")
+{
+    auto const layout = altGrTableLayout();
+    auto const platform = win32PlatformOver(layout);
+
+    (void) platform->normalize(
+        { .qtKey = 'N', .text = U"N", .qtModifiers = Shift, .nativeVirtualKey = 0x4E });
+    (void) platform->normalize({ .qtKey = 'N', .qtModifiers = Ctrl, .nativeVirtualKey = 0x4E });
+    CHECK(layout.calls() == 0);
+
+    (void) platform->normalize({ .qtKey = 'N', .qtModifiers = CtrlAlt, .nativeVirtualKey = 0x4E });
+    CHECK(layout.calls() == 1);
+}
+
+TEST_CASE("a key press without a virtual key falls back to the text rule", "[input][platform][win32]")
+{
+    using contour::input::chordOfKeyPress;
+    // chordOfKeyPress passes no virtual key, so even this table cannot tell.
+    auto const layout = altGrTableLayout();
+    CHECK(chordOfKeyPress(*win32PlatformOver(layout), '[', CtrlAlt, U"[").none());
+    // The US table cannot tell either.
+    CHECK(chordOfKeyPress(*win32Platform(), '[', CtrlAlt, U"[").none());
 }
 
 TEST_CASE("the Win32 platform strips Ctrl+Alt only when it selected the character",

@@ -1037,6 +1037,7 @@ if(CONTOUR_FRONTEND_GUI)
             platform/PortalAppearanceSources_test.cpp
             test/FakeGlobalShortcutsPortal.hpp
             test/FakeSettingsPortal.hpp
+            test/AltGrTableLayout.hpp
             platform/MultimediaEnvironment_test.cpp
             test/BenignQtMessages_test.cpp
             config/GpuSelector_test.cpp

@@ -16,6 +16,7 @@
 #include <contour/session/SessionInput.hpp>
 #include <contour/session/SpawnCommand.hpp>
 #include <contour/session/TerminalSession.hpp>
+#include <contour/test/AltGrTableLayout.hpp>
 #include <contour/test/AppFixture.hpp>
 #include <contour/test/GuiTestFixtures.hpp>
 
@@ -31,6 +32,7 @@
 #include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -255,6 +257,31 @@ std::unique_ptr<contour::session::TerminalSession> makeDesktopSession(contour::C
 }
 
 #ifdef _WIN32
+/// A Swedish-like layout, whatever the host's: AltGr+8 is '[' and AltGr+2 is '@'.
+[[nodiscard]] contour::input::KeyboardLayout const& swedishLayout()
+{
+    static constexpr auto Rows = std::array {
+        contour::test::AltGrRow { .virtualKey = 0x38 },
+        contour::test::AltGrRow { .virtualKey = 0x32 },
+    };
+    static auto const layout = contour::test::AltGrTableLayout { Rows };
+    return layout;
+}
+
+/// A display-less session decoding keys as Windows does under swedishLayout().
+/// @param app The test application whose configuration the session reads.
+/// @return The session; its PTY is a MockPty.
+[[nodiscard]] std::unique_ptr<contour::session::TerminalSession> makeSwedishWin32Session(
+    contour::ContourGuiApp& app)
+{
+    return contour::test::makeTestSession(
+        &app.sessionsManager(),
+        std::make_unique<vtpty::MockPty>(vtpty::PageSize { vtpty::LineCount(24), vtpty::ColumnCount(80) }),
+        app,
+        contour::input::makeKeyboardPlatformFactory(contour::config::KeyboardPlatformKind::Win32,
+                                                    swedishLayout()));
+}
+
 /// Presses a key with Ctrl+Alt held, as Qt's Windows plugin reports both a genuine Ctrl+Alt chord
 /// and the AltGr key, and returns what reached the PTY.
 /// @param session The session to deliver the event to.
@@ -445,10 +472,11 @@ TEST_CASE("AltGr characters reach ConPTY verbatim under Win32 input mode (issue 
 {
     // Windows reports AltGr to Qt as Ctrl+Alt. ConPTY enables win32-input-mode on startup, and the
     // encoder Ctrl-maps the character of a Ctrl chord the way ToUnicodeEx does -- so a Swedish
-    // AltGr+8 used to leave as ESC (UC=27) instead of '['. What tells the two apart is the text the
-    // OS produced: AltGr yields a graphical character, a genuine Ctrl+Alt chord does not.
+    // AltGr+8 used to leave as ESC (UC=27) instead of '['. What tells the two apart is the layout: AltGr
+    // yields a character on that key, a genuine Ctrl+Alt chord does not. The layout is a Swedish-like
+    // double, so the test does not depend on the host's keyboard.
     contour::test::TestApp app;
-    auto session = makeSession(app.app());
+    auto session = makeSwedishWin32Session(app.app());
     session->terminal().writeToScreen("\033[?9001h");
 
     // sendKeyEvent reads the live CapsLock/NumLock toggles, which ConPTY's dwControlKeyState
@@ -467,7 +495,8 @@ TEST_CASE("AltGr characters reach ConPTY verbatim under Win32 input mode (issue 
                 "\033[{};0;{};1;{};1_", virtualKey, unicodeChar, controlKeyState.with(lockState).value());
         };
 
-    // Swedish layout: AltGr+8 is '[', AltGr+2 is '@'. Ctrl and Alt are the AltGr layer, not a chord.
+    // Swedish layout (the double above): AltGr+8 is '[', AltGr+2 is '@'. Ctrl and Alt are the AltGr layer,
+    // not a chord.
     CHECK(pressWithCtrlAlt(*session, Qt::Key_BracketLeft, 0x38, QStringLiteral("["))
           == win32Key(0x38, '[', {}));
     CHECK(pressWithCtrlAlt(*session, Qt::Key_At, 0x32, QStringLiteral("@")) == win32Key(0x32, '@', {}));
@@ -482,7 +511,8 @@ TEST_CASE("a genuine Ctrl+Alt chord keeps its modifiers outside Win32 input mode
 {
     // Windows reports AltGr as Ctrl+Alt, and every encoding but win32-input-mode used to strip that
     // pair unconditionally -- so a real Ctrl+Alt+A typed a bare 'A', and a binding on it never
-    // fired. Only a Ctrl+Alt that produced graphical text is AltGr.
+    // fired. Only a Ctrl+Alt on a key whose layout has an AltGr character is AltGr (a Swedish-like double
+    // here).
     contour::test::TestApp app;
     app.app().config().inputMappings = contour::test::loadConfigFromYaml(R"(
 default_profile: main
@@ -493,7 +523,7 @@ input_mapping:
     - { mods: [Control, Alt], key: 'p', action: OpenCommandPalette }
 )")
                                            .inputMappings;
-    auto session = makeSession(app.app());
+    auto session = makeSwedishWin32Session(app.app());
 
     SECTION("legacy encoding")
     {
