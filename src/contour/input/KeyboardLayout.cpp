@@ -274,12 +274,15 @@ namespace
     };
 
 #ifdef _WIN32
-    /// Asks the user's active keyboard layout what a virtual key produces, because the VK codes of the OEM
-    /// punctuation keys are positional: `VK_OEM_1` is ';' on a US keyboard and 'Ã–' on a Swedish one.
+    /// Asks the user's active keyboard layout two questions about a virtual key, because the VK codes of the
+    /// OEM punctuation keys are positional: `VK_OEM_1` is ';' on a US keyboard and 'Ö' on a Swedish one.
     ///
-    /// ToUnicodeEx runs with a zeroed key state, so the answer is the key's unmodified character, and with
-    /// the "do not change the keyboard state" flag so that asking never disturbs a pending dead key. The
-    /// US table is the fallback for a key the layout makes no character of.
+    /// unshiftedKeyOf() runs ToUnicodeEx with a zeroed key state, so the answer is the key's unmodified
+    /// character; the US table is the fallback for a key the layout makes no character of.
+    /// altGrLevelOf() runs it with Ctrl and Alt held (and Shift for the shifted level), which is how Windows
+    /// spells AltGr, to see whether that level holds a character.
+    ///
+    /// Both use the "do not change the keyboard state" flag so that asking never disturbs a pending dead key.
     class Win32KeyboardLayout final: public KeyboardLayout
     {
       public:
@@ -290,7 +293,12 @@ namespace
 
         [[nodiscard]] char32_t unshiftedKeyOf(NativeKeyCode key) const noexcept override
         {
-            if (auto const ch = translate(key); ch != 0)
+            auto const keyState = std::array<BYTE, 256> {}; // all keys up: the unmodified level
+            // Zero is no character, and a negative count is a dead key: the key stands for an accent
+            // that composes with the next one, which is no unshifted character to report. A control
+            // character is a chord's product (Ctrl-state is zeroed, but Return and Tab still are), not
+            // the key's character.
+            if (auto const [count, ch] = translate(key, keyState); count > 0 && ch >= U' ')
                 return ch;
             return _fallback->unshiftedKeyOf(key);
         }
@@ -300,11 +308,38 @@ namespace
             return key.virtualKey;
         }
 
+        [[nodiscard]] AltGrLevel altGrLevelOf(NativeKeyCode key, ShiftLevel shift) const noexcept override
+        {
+            if (key.virtualKey == 0)
+                return AltGrLevel::Unknown;
+
+            constexpr auto KeyDown = BYTE { 0x80 };
+            auto keyState = std::array<BYTE, 256> {};
+            keyState[VK_CONTROL] = KeyDown;
+            keyState[VK_MENU] = KeyDown;
+            if (shift == ShiftLevel::Shifted)
+                keyState[VK_SHIFT] = KeyDown;
+
+            auto const [count, ch] = translate(key, keyState);
+            if (count < 0) // a dead key is a character-to-be
+                return AltGrLevel::Character;
+            if (count > 0 && ch >= U' ' && ch != char32_t { 0x7F })
+                return AltGrLevel::Character;
+            return AltGrLevel::Empty;
+        }
+
       private:
-        [[nodiscard]] static char32_t translate(NativeKeyCode key) noexcept
+        /// The raw ToUnicodeEx result and the first codepoint it decoded.
+        struct Translation
+        {
+            int count = 0;   ///< ToUnicodeEx's return: negative for a dead key, zero for nothing.
+            char32_t ch = 0; ///< The first codepoint when count is positive, else 0.
+        };
+
+        [[nodiscard]] static Translation translate(NativeKeyCode key,
+                                                   std::array<BYTE, 256> const& keyState) noexcept
         {
             constexpr auto DoNotChangeKeyboardState = UINT { 1 << 2 };
-            auto const keyState = std::array<BYTE, 256> {}; // all keys up: the unmodified level
             auto chars = std::array<wchar_t, 4> {};
             auto const count = ToUnicodeEx(key.virtualKey,
                                            key.scanCode,
@@ -313,18 +348,13 @@ namespace
                                            static_cast<int>(chars.size()),
                                            DoNotChangeKeyboardState,
                                            GetKeyboardLayout(0));
-            // Zero is no character, and a negative count is a dead key: the key stands for an accent
-            // that composes with the next one, which is no unshifted character to report.
             if (count <= 0)
-                return 0;
+                return { .count = count, .ch = 0 };
 
             // UTF-16 out, UTF-32 in. The zero-filled tail means a truncated surrogate pair decodes to
             // nullopt rather than reading past the end.
             auto const* cursor = reinterpret_cast<char16_t const*>(chars.data());
-            auto const ch = unicode::decoder<char16_t> {}(cursor).value_or(char32_t { 0 });
-            // A control character is a chord's product (Ctrl-state is zeroed, but Return and Tab still
-            // are), not the key's character.
-            return ch >= U' ' ? ch : char32_t { 0 };
+            return { .count = count, .ch = unicode::decoder<char16_t> {}(cursor).value_or(char32_t { 0 }) };
         }
 
         std::unique_ptr<KeyboardLayout> _fallback {};
@@ -476,6 +506,11 @@ std::unique_ptr<KeyboardLayout> makeMacUsAnsiKeyboardLayout()
 std::unique_ptr<KeyboardLayout> makeWin32UsKeyboardLayout()
 {
     return std::make_unique<Win32UsKeyboardLayout>();
+}
+
+AltGrLevel KeyboardLayout::altGrLevelOf(NativeKeyCode /*key*/, ShiftLevel /*shift*/) const noexcept
+{
+    return AltGrLevel::Unknown;
 }
 
 std::unique_ptr<KeyboardLayout> makePlatformKeyboardLayout()

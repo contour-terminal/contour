@@ -191,3 +191,21 @@ TEST_CASE("a key lookup decides AltGr as the terminal does", "[input][platform][
     CHECK(lookUp(U"\x1b"));
     CHECK(lookUp(U""));
 }
+
+TEST_CASE("only the live Windows layout knows a key's AltGr level", "[input][platform][win32]")
+{
+    using contour::input::AltGrLevel;
+    using contour::input::ShiftLevel;
+    auto const us = contour::input::makeWin32UsKeyboardLayout();
+    CHECK(us->altGrLevelOf(NativeKeyCode { .virtualKey = 0x38 }, ShiftLevel::Unshifted)
+          == AltGrLevel::Unknown);
+    CHECK(us->altGrLevelOf(NativeKeyCode { .virtualKey = 0x4E }, ShiftLevel::Shifted) == AltGrLevel::Unknown);
+#ifdef _WIN32
+    auto const live = contour::input::makePlatformKeyboardLayout();
+    // No virtual key: nothing to ask the layout about.
+    CHECK(live->altGrLevelOf(NativeKeyCode {}, ShiftLevel::Unshifted) == AltGrLevel::Unknown);
+    // No layout puts a character on Ctrl+Alt+F1.
+    CHECK(live->altGrLevelOf(NativeKeyCode { .virtualKey = 0x70 }, ShiftLevel::Unshifted)
+          == AltGrLevel::Empty);
+#endif
+}
