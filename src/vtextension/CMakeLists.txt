@@ -213,17 +213,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_
     set(VTEXTENSION_LINUX_SANDBOX ON)
 endif()
 # Whether it locks itself down with FreeBSD's (wasm/host/Sandbox_freebsd.cpp): on FreeBSD, on every architecture,
-# as Capsicum names no system call by number. Built, tested and run by the extension host there although FreeBSD is
-# not yet a row of _CONTOUR_SANDBOXED_PLATFORMS: that row is what makes extensions run out of process by default,
-# and it is added once FreeBSD's CI has run the sandbox's tests green.
+# as Capsicum names no system call by number. Built, tested and run by the extension host on all of them, although
+# only amd64, the one FreeBSD's CI runs the sandbox's tests on, is a row of _CONTOUR_SANDBOXED_PLATFORMS, which
+# makes extensions run out of process by default.
 set(VTEXTENSION_FREEBSD_SANDBOX OFF)
 if(CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
     set(VTEXTENSION_FREEBSD_SANDBOX ON)
     # That sandbox runs no Wasmtime: a row of _CONTOUR_SANDBOXES_WITHOUT_WASMTIME (../../CMakeLists.txt).
 endif()
 # Whether it locks itself down with macOS's (wasm/host/Sandbox_macos.cpp): a Seatbelt profile, on every
-# architecture. Built, tested and run by the extension host there, as FreeBSD's is, although macOS is not yet a row
-# of _CONTOUR_SANDBOXED_PLATFORMS either: that row is added once macOS's CI has run the sandbox's tests green.
+# architecture, both of macOS's being rows of _CONTOUR_SANDBOXED_PLATFORMS.
 set(VTEXTENSION_MACOS_SANDBOX OFF)
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     set(VTEXTENSION_MACOS_SANDBOX ON)

@@ -65,9 +65,23 @@ $table = Import-PowerShellDataFile -LiteralPath (Join-Path $PSScriptRoot 'signer
 $pwsh = (Get-Process -Id $PID).Path
 $cliScript = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../sign-windows.ps1')).Path
 
+# The shipped table with the one own binary a fixture tree has (New-FixtureTree), for every case that signs, selects
+# or verifies one: what the shipped list names is held to the package by scripts/check-windows-signing-lists.py, and
+# the table itself by the 'shipped table' case.
+$fixtureTablePath = Join-Path $WorkDirectory 'fixture-signers.psd1'
+$fixtureTableText = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot 'signers.psd1')) `
+    -replace "(?m)^(\s*OwnBinaries\s*=\s*)@\([^)]*\)", "`$1@('bin/contour.exe')"
+[System.IO.File]::WriteAllText($fixtureTablePath, $fixtureTableText)
+if ((@((Import-PowerShellDataFile -LiteralPath $fixtureTablePath).OwnBinaries) -join '|') -ne 'bin/contour.exe') {
+    throw "the fixture table does not narrow OwnBinaries to bin/contour.exe: $fixtureTablePath"
+}
+
 function Invoke-Cli {
-    # The command line as a workflow runs it: a process of its own. Returns ExitCode and Output (both streams).
-    $output = & $pwsh -NoProfile -File $cliScript @args 2>&1 | Out-String
+    # The command line as a workflow runs it: a process of its own, with the fixture table unless the case names a
+    # table of its own. Returns ExitCode and Output (both streams).
+    $arguments = @($args)
+    if ($arguments -notcontains '-TablePath') { $arguments += @('-TablePath', $fixtureTablePath) }
+    $output = & $pwsh -NoProfile -File $cliScript @arguments 2>&1 | Out-String
     return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = $output }
 }
 
@@ -268,9 +282,9 @@ $fixtureRoot = Join-Path $WorkDirectory 'signing fixture'
 $script:Certificates = [System.Collections.Generic.List[object]]::new()
 
 function Get-TestTable {
-    # The shipped table, fresh, with no waiting between attempts and a PowerShell tool for the cases that need a
+    # The fixture table, fresh, with no waiting between attempts and a PowerShell tool for the cases that need a
     # program that does something simple.
-    $fresh = Import-PowerShellDataFile -LiteralPath (Join-Path $PSScriptRoot 'signers.psd1')
+    $fresh = Import-PowerShellDataFile -LiteralPath $fixtureTablePath
     $fresh.RetryDelaySeconds = @(0, 0)
     $fresh.Tools.pwsh = @{ Source = 'Path'; Executable = 'pwsh'; ProbeArguments = @('-NoProfile', '-Command', 'exit 0') }
     return $fresh

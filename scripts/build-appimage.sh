@@ -54,6 +54,8 @@ launcher=()
 command -v ccache >/dev/null && launcher=(-DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
 ucd=()
 [[ -n "${UCD_BASE_DIR:-}" ]] && ucd=(-DLIBUNICODE_UCD_BASE_DIR="$UCD_BASE_DIR")
+# CONTOUR_WASM_RUNTIME=wasmtime: the bundle's extension host runs the compiling engine, and a Wasmtime that
+# cannot be used fails this configure rather than bundling the interpreting one silently.
 cmake -S "$ROOT" -B "$BUILD_DIR/build" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_C_COMPILER="$CC" \
@@ -65,6 +67,7 @@ cmake -S "$ROOT" -B "$BUILD_DIR/build" -G Ninja \
     -DCONTOUR_TESTING=OFF \
     -DCONTOUR_PRODUCTION_BUILD=ON \
     -DCONTOUR_WAYLAND=ON \
+    -DCONTOUR_WASM_RUNTIME=wasmtime \
     -DPEDANTIC_COMPILER_WERROR=OFF
 cmake --build "$BUILD_DIR/build"
 DESTDIR="$APPDIR" cmake --install "$BUILD_DIR/build"

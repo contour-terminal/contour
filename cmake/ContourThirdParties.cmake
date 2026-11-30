@@ -639,6 +639,18 @@ if(CONTOUR_EXTENSIONS)
                 # wasm.h and wasi.h mark the API __declspec(dllimport) on Windows unless told otherwise, which
                 # is right only for wasmtime.dll; this one is linked statically.
                 target_compile_definitions(contour_wasmtime INTERFACE LIBWASM_STATIC WASI_API_EXTERN=)
+                # shell32 and ole32 are delay-loaded: Wasmtime calls into them (SHGetKnownFolderPath(),
+                # CoTaskMemFree()) only to find its compilation cache's directory, which the extension host never
+                # configures, while shell32 loads user32 as it starts -- and an extension host that imports
+                # user32 ends in the loader where its window station admits no app container. The invariant
+                # this rests on: nothing Wasmtime does inside the container calls into shell32 or ole32, as no
+                # compilation cache is ever configured (wasmtime_config_cache_config_load()); a delay-loaded
+                # call there would load user32 after all, and fail. MSVC's linker and lld-link (clang-cl sets
+                # MSVC too) take /DELAYLOAD; the archive is the MSVC ABI's, so no other linker meets it here.
+                if(MSVC)
+                    target_link_options(contour_wasmtime INTERFACE /DELAYLOAD:shell32.dll /DELAYLOAD:ole32.dll)
+                    target_link_libraries(contour_wasmtime INTERFACE delayimp)
+                endif()
             else()
                 target_link_libraries(contour_wasmtime INTERFACE "${wasmtime_SOURCE_DIR}/lib/libwasmtime.a")
                 if(LINUX)

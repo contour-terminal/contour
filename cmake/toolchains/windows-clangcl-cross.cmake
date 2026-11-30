@@ -73,8 +73,28 @@ set(CMAKE_C_FLAGS_INIT "${_target}${_includes}")
 set(CMAKE_CXX_FLAGS_INIT "${_target}${_includes}")
 set(CMAKE_RC_FLAGS_INIT "/I \"${_sdkInclude}/um\" /I \"${_sdkInclude}/shared\"")
 
+# The libraries a dependency names in another case than the SDK's file has, which Windows' file system finds and
+# this one does not, a row each: <name as named>|<the SDK's file in um/x64>. WAMR's WASI file layer asks for
+# Pathcch.lib (#pragma comment(lib)); the SDK ships pathcch.lib. Each is linked under the name asked for from a
+# directory of the build tree, searched after the SDK's own. A tree configured before a row was added picks
+# it up only with its cached linker flags dropped: cmake -UCMAKE_EXE_LINKER_FLAGS -UCMAKE_SHARED_LINKER_FLAGS
+# -UCMAKE_MODULE_LINKER_FLAGS, as the *_INIT values below only seed that cache.
+set(_msvcWineLibraryAliases
+    "Pathcch.lib|pathcch.lib"
+)
+set(_libraryAliasDir "${CMAKE_BINARY_DIR}/msvc-wine-library-aliases")
+file(MAKE_DIRECTORY "${_libraryAliasDir}")
+foreach(_alias IN LISTS _msvcWineLibraryAliases)
+    string(REPLACE "|" ";" _aliasFields "${_alias}")
+    list(GET _aliasFields 0 _aliasName)
+    list(GET _aliasFields 1 _aliasTarget)
+    if(EXISTS "${_sdkLib}/um/x64/${_aliasTarget}" AND NOT EXISTS "${_sdkLib}/um/x64/${_aliasName}")
+        file(CREATE_LINK "${_sdkLib}/um/x64/${_aliasTarget}" "${_libraryAliasDir}/${_aliasName}" SYMBOLIC)
+    endif()
+endforeach()
+
 set(_libpaths "")
-foreach(_dir IN ITEMS "${_msvc}/lib/x64" "${_sdkLib}/ucrt/x64" "${_sdkLib}/um/x64")
+foreach(_dir IN ITEMS "${_msvc}/lib/x64" "${_sdkLib}/ucrt/x64" "${_sdkLib}/um/x64" "${_libraryAliasDir}")
     string(APPEND _libpaths " /libpath:\"${_dir}\"")
 endforeach()
 foreach(_kind IN ITEMS EXE SHARED MODULE)

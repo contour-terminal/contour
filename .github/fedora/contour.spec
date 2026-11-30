@@ -119,6 +119,10 @@ for everyday use. It is aiming for power users with a modern feature mindset.
 # second copy would conflict on install; a host without the entry falls back to TERM=xterm-256color per
 # Config.cpp, so the downside is mild), and one link at a time (CONTOUR_LINK_JOBS=1), after linking
 # shut down the Debian job's runner for lack of memory. The GUI package is built as it always was.
+#
+# The extension host runs the interpreting engine (CONTOUR_WASM_RUNTIME=wamr), named rather than left to the
+# default: the default takes the compiling one wherever CPM can fetch it, which the CI's container build can
+# and koji's offline build cannot, so the RPM CI tests would not be the RPM Fedora builds.
 cmake . \
 %if %{with daemon}
     -DCONTOUR_FRONTEND_GUI=OFF \
@@ -132,6 +136,7 @@ cmake . \
     -DPEDANTIC_COMPILER_WERROR=ON \
     -DCONTOUR_TESTING=ON \
     -DCONTOUR_EXTENSIONS_BUNDLED=OFF \
+    -DCONTOUR_WASM_RUNTIME=wamr \
     -B build \
     -GNinja
 cd build
@@ -163,6 +168,9 @@ cd build
 %doc README.md docs/CONTRIBUTING.md
 %{_bindir}/*
 %{_datadir}/*
+# The extension host, a private executable Contour starts to run extensions apart from itself: in both
+# packages, as both build extensions.
+%{_libexecdir}/contour/
 # The daemon as a systemd user service: shipped in both packages, enabled by neither.
 %{_prefix}/lib/systemd/user/contour-daemon.service
 %if %{without daemon}

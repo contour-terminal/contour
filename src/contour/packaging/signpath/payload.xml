@@ -7,11 +7,14 @@
   artifact-configuration-slug); nothing reads it from the repository at run time. The files named here
   must be the ones OwnBinaries lists in scripts/windows-signing/signers.psd1: the export puts them into
   the zip under their paths relative to the install tree, and the import checks what comes back against
-  that manifest.
+  that manifest. scripts/check-windows-signing-lists.py holds the two lists to each other.
 -->
 <artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
   <zip-file>
     <pe-file path="bin/contour.exe">
+      <authenticode-sign/>
+    </pe-file>
+    <pe-file path="bin/contour-extension-host.exe">
       <authenticode-sign/>
     </pe-file>
   </zip-file>

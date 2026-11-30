@@ -25,6 +25,19 @@ backend in BACKENDS:
    is one choice, never both: alone it is fine, but beside a runtime named outright it may pick the other,
    so that pair is reported. A variable `set()` once to one word in the same file is read as that word.
 
+The extension host's own code is contained the same way, as a directory in PRIVATE_DIRECTORIES:
+
+5. A file under src/ includes a header of the extension host (vtextension/wasm/host/...) from outside it, the
+   two backends (wamr/, wasmtime/) and the helper executable (src/contour-extension-host/), whether by name or
+   by a quoted path relative to the including file. The tests may: a
+   `*_test.cpp` or `*_fuzz.cpp`, and anything in a `testing/` directory. Contour's own code reaches the host
+   through the remote backend, never by its headers.
+6. A target in ENGINE_FREE_TARGETS (`contour`, which is the GUI and the daemon, and the out-of-process backend's
+   libraries) links a runtime, a library of the extension host or an engine (ENGINE_TARGETS) by name, directly or
+   through the libraries it links, every condition taken as in rule 4. A library chosen through a variable
+   (vtextension_runtime's in-process vtextension_${CONTOUR_WASM_RUNTIME}) is not followed, as in rule 4: where
+   extensions run in-process, `contour` links a runtime by design.
+
 Every offending line is printed as path:line. `--self-test` checks the patterns against inline samples
 and needs no tree. Python rather than shell, so that ctest runs it on every platform.
 """
@@ -32,6 +45,7 @@ and needs no tree. Python rather than shell, so that ctest runs it on every plat
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import re
 import sys
 from dataclasses import dataclass, field
@@ -74,6 +88,61 @@ WAMR, WASMTIME = BACKENDS
 
 # The build files of the libraries that must not link the runtime themselves.
 RUNTIME_FREE_BUILD_FILES = (Path("src/vtextension/CMakeLists.txt"), Path("src/vthost/CMakeLists.txt"))
+
+
+
+@dataclass(frozen=True)
+class PrivateDirectory:
+    """A directory whose headers only the code it serves includes, and the tests."""
+
+    name: str
+    directory: Path
+    header: re.Pattern[str]
+    includers: tuple[Path, ...]
+
+
+PRIVATE_DIRECTORIES = (
+    PrivateDirectory(
+        name="extension-host",
+        directory=Path("src/vtextension/wasm/host"),
+        header=re.compile(r'#include\s*[<"](vtextension/)?wasm/host/'),
+        includers=(
+            Path("src/vtextension/wasm/host"),
+            WAMR.directory,
+            WASMTIME.directory,
+            Path("src/contour-extension-host"),
+        ),
+    ),
+)
+
+# A quoted include, whose path may be relative to the including file.
+QUOTED_INCLUDE = re.compile(r'#include\s*"([^"]+)"')
+
+# A test's own file, which may include a private header wherever it lives.
+TEST_FILE_SUFFIXES = ("_test.cpp", "_fuzz.cpp")
+
+# A directory of test support, which may include a private header wherever it lives.
+TEST_DIRECTORY = "testing"
+
+# The targets of Contour's own executable and of the backend that runs extensions elsewhere (rule 6): `contour`
+# is the GUI and `contour daemon` alike.
+ENGINE_FREE_TARGETS = (
+    "contour",
+    "vtextension_out_of_process",
+    "vtextension_remote",
+    "vtextension_remote_process",
+    "vtextension_remote_wire",
+)
+
+# What an engine-free target must not link by name: a runtime, the extension host, or an engine built on them.
+ENGINE_TARGETS = (
+    "contour::wamr",
+    "contour::wasmtime",
+    "vtextension_host*",
+    "vtextension_*_helper_engine",
+    "vtextension_wasmtime*",
+    "vtextension_wamr*",
+)
 
 SOURCE_SUFFIXES = {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".inl", ".ipp"}
 
@@ -187,6 +256,8 @@ class LinkGraph:
     links: dict[str, set[str]]
     # Per target, each of its link arguments that names a library through a variable: what it may be.
     choices: dict[str, list[set[str]]] = field(default_factory=dict)
+    # Where each target is first named by a command, as `path:line`.
+    places: dict[str, str] = field(default_factory=dict)
 
     def read(self, text: str, shown: str) -> None:
         """Adds the executables and links that the build file `shown`, whose text is `text`, declares."""
@@ -205,6 +276,8 @@ class LinkGraph:
         if not arguments:
             return
         target = arguments[0]
+        line = text.count("\n", 0, match.start()) + 1
+        self.places.setdefault(target, f"{shown}:{line}")
         if command == "target_link_libraries":
             libraries = [argument for argument in arguments[1:] if argument not in LINK_KEYWORDS]
             self.links.setdefault(target, set()).update(
@@ -214,7 +287,6 @@ class LinkGraph:
                 choice for choice in map(runtime_choices, libraries) if choice
             )
         else:
-            line = text.count("\n", 0, match.start()) + 1
             self.executables.setdefault(target, f"{shown}:{line}")
 
     def reached(self, target: str) -> set[str]:
@@ -227,6 +299,36 @@ class LinkGraph:
                     seen.add(linked)
                     pending.append(linked)
         return seen
+
+    def chain(self, source: str, goal: str) -> list[str]:
+        """The targets from `source` to `goal` along a shortest run of links; `goal` must be reached."""
+        previous: dict[str, str] = {}
+        pending = [source]
+        while goal not in previous and pending:
+            following: list[str] = []
+            for target in pending:
+                for linked in sorted(self.links.get(target, set())):
+                    if linked not in previous and linked != source:
+                        previous[linked] = target
+                        following.append(linked)
+            pending = following
+        found = [goal]
+        while found[-1] != source:
+            found.append(previous[found[-1]])
+        return found[::-1]
+
+    def engine_violations(self) -> list[str]:
+        """Each engine-free target that links an engine by name, directly or through another, as `path:line: reason`."""
+        found: list[str] = []
+        for target in ENGINE_FREE_TARGETS:
+            where = self.executables.get(target) or self.places.get(target)
+            for engine in sorted(self.reached(target)):
+                if any(fnmatch.fnmatchcase(engine, pattern) for pattern in ENGINE_TARGETS):
+                    found.append(
+                        f"{where}: {target} links {engine} ({' -> '.join(self.chain(target, engine))}); "
+                        "Contour runs extensions through the extension host, never with an engine of its own"
+                    )
+        return found
 
     def runtimes(self, targets: set[str]) -> set[str]:
         """The names of the runtimes among `targets`."""
@@ -276,6 +378,48 @@ def read_link_graph() -> LinkGraph:
     return graph
 
 
+def is_test_code(path: Path) -> bool:
+    """Whether the repository-relative `path` is a test or lies in a directory of test support."""
+    return path.name.endswith(TEST_FILE_SUFFIXES) or TEST_DIRECTORY in path.parts[:-1]
+
+
+def resolved(path: Path, include: str) -> Path:
+    """The repository-relative path that `include`, quoted in the file `path`, names relative to that file."""
+    parts: list[str] = []
+    for part in (path.parent / include).parts:
+        if part == "..":
+            if parts:
+                parts.pop()
+        elif part != ".":
+            parts.append(part)
+    return Path(*parts)
+
+
+def includes_private(path: Path, line: str, private: PrivateDirectory) -> bool:
+    """Whether `line` of the file `path` includes a header of `private`, by its name or by a relative path."""
+    quoted = QUOTED_INCLUDE.search(line)
+    return bool(private.header.search(line)) or (
+        quoted is not None and is_within(resolved(path, quoted.group(1)), private.directory)
+    )
+
+
+def private_header_reports(path: Path, text: str) -> list[str]:
+    """Rule 5 for the repository-relative source file `path` whose text is `text`, as `path:line: reason`."""
+    if is_test_code(path):
+        return []
+    found: list[str] = []
+    for private in PRIVATE_DIRECTORIES:
+        if any(is_within(path, includer) for includer in private.includers):
+            continue
+        allowed = ", ".join(f"{includer.as_posix()}/" for includer in private.includers)
+        found.extend(
+            f"{path.as_posix()}:{number}: includes an {private.name} header outside {allowed} and the tests"
+            for number, line in enumerate(text.splitlines(), start=1)
+            if includes_private(path, line, private)
+        )
+    return found
+
+
 def scan() -> list[str]:
     """Every violation in the tree, as `path:line: reason`."""
     violations: list[str] = []
@@ -295,6 +439,7 @@ def scan() -> list[str]:
                     f"{shown}:{number}: includes a backend header outside {where}/; "
                     "include vtextension/wasm/DefaultBackend.hpp instead"
                 )
+        violations.extend(private_header_reports(relative, absolute.read_text(encoding="utf-8", errors="replace")))
     for relative in RUNTIME_FREE_BUILD_FILES:
         absolute = REPO_ROOT / relative
         if not absolute.is_file():
@@ -304,7 +449,9 @@ def scan() -> list[str]:
                 violations.append(
                     f"{relative.as_posix()}:{number}: links {backend.name}; only the backend target links it"
                 )
-    violations.extend(read_link_graph().violations())
+    graph = read_link_graph()
+    violations.extend(graph.violations())
+    violations.extend(graph.engine_violations())
     return violations
 
 
@@ -380,6 +527,70 @@ target_link_libraries(gui PRIVATE engine_a "$<TARGET_OBJECTS:engine_b>")
     ]
 
 
+def private_header_cases() -> list[tuple[str, bool, bool]]:
+    """Rule 5 against inline includers: which of them it reports."""
+
+    def reported(path: str, include: str = "<vtextension/wasm/host/HostServer.hpp>") -> bool:
+        return bool(private_header_reports(Path(path), f"#include {include}\n"))
+
+    return [
+        ("a remote/ file including an extension-host header", reported("src/vtextension/wasm/remote/RemoteBackend.cpp"), True),
+        ("a testing/ file including an extension-host header", reported("src/vtextension/wasm/remote/testing/RemoteDefaultBackend.cpp"), False),
+        ("a backend including an extension-host header", reported("src/vtextension/wasm/wasmtime/WasmtimeMemoryCreator.cpp"), False),
+        (
+            "a remote/ file including an extension-host header by a relative path",
+            reported("src/vtextension/wasm/remote/RemoteBackend.cpp", '"../host/HostServer.hpp"'),
+            True,
+        ),
+        (
+            "a relative include that stays in remote/",
+            reported("src/vtextension/wasm/remote/RemoteBackend.cpp", '"../remote/RemoteWire.hpp"'),
+            False,
+        ),
+    ]
+
+
+def engine_link_cases() -> list[tuple[str, bool, bool]]:
+    """Rule 6 against inline builds: whether it reports the engine-free target each one links."""
+
+    def reported(target: str, build: str) -> bool:
+        graph = LinkGraph(executables={}, links={})
+        graph.read(build, "sample/CMakeLists.txt")
+        return any(violation.split(": ", 2)[1].startswith(f"{target} ") for violation in graph.engine_violations())
+
+    return [
+        (
+            "the GUI linking the extension host",
+            reported("contour", "add_executable(contour main.cpp)\ntarget_link_libraries(contour PRIVATE vtextension_host)\n"),
+            True,
+        ),
+        (
+            "the GUI linking a library of the extension host",
+            reported(
+                "contour",
+                "add_executable(contour main.cpp)\ntarget_link_libraries(contour PRIVATE vtextension_host_sanitizer_options)\n",
+            ),
+            True,
+        ),
+        (
+            "the GUI linking a runtime chosen by a variable",
+            reported(
+                "contour",
+                "add_library(vtextension_runtime INTERFACE)\n"
+                "target_link_libraries(vtextension_runtime INTERFACE vtextension_${CONTOUR_WASM_RUNTIME})\n"
+                "add_executable(contour main.cpp)\n"
+                "target_link_libraries(contour PRIVATE vtextension_runtime)\n",
+            ),
+            False,
+        ),
+        (
+            "the remote backend linking Wasmtime",
+            reported("vtextension_remote", "target_link_libraries(vtextension_remote PUBLIC contour::wasmtime)\n"),
+            True,
+        ),
+    ]
+
+
 def self_test() -> int:
     """Checks the patterns and the backend-directory rule against inline samples."""
     cases: list[tuple[str, bool, bool]] = [
@@ -417,6 +628,8 @@ def self_test() -> int:
         ("WAMR dir is not Wasmtime's", is_within(Path("src/vtextension/wasm/wamr/WamrBackend.cpp"), WASMTIME.directory), False),
     ]
     cases.extend(link_graph_cases())
+    cases.extend(private_header_cases())
+    cases.extend(engine_link_cases())
     failures = [description for description, actual, expected in cases if actual != expected]
     for description in failures:
         print(f"check-wasm-runtime-containment self-test: FAILED: {description}", file=sys.stderr)

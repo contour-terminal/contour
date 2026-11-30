@@ -321,6 +321,9 @@ jobs:
     # the distribution's ncurses packages already, and packaging it again would risk a file conflict on
     # install. (Inferred, not verified: the commit that added the option, 0955d59c8, gives no reason.
     # A host lacking the entry falls back to TERM=xterm-256color per Config.cpp, so the downside is mild.)
+    #
+    # CONTOUR_WASM_RUNTIME=wasmtime: the package's extension host runs the compiling engine, and a Wasmtime
+    # that cannot be used fails this configure rather than shipping the interpreting one silently.
     - name: "cmake"
       run: |
         cmake \
@@ -333,6 +336,7 @@ jobs:
               -D CONTOUR_FRONTEND_GUI=OFF \
               -D CONTOUR_TESTING=ON \
               -D CONTOUR_PACKAGE_TERMINFO=OFF \
+              -D CONTOUR_WASM_RUNTIME=wasmtime \
               -D PEDANTIC_COMPILER_WERROR=OFF \
               -D CMAKE_DISABLE_FIND_PACKAGE_Qt6=ON \
               -D CONTOUR_PRODUCTION_BUILD=ON \
@@ -866,9 +870,11 @@ jobs:
           rpm -qpl "$daemon"
           rpm -qpl "$daemon" | grep -qx /usr/bin/contour
           rpm -qpl "$daemon" | grep -qx /usr/lib/systemd/user/contour-daemon.service
+          rpm -qpl "$daemon" | grep -qx /usr/libexec/contour/contour-extension-host
           if rpm -qpl "$daemon" | grep -E "\.desktop$|/icons/|/metainfo/|/app-.*\.d"; then echo "desktop files in contour-daemon"; exit 1; fi
           rpm -qpl "$gui" | grep -qx /usr/bin/contour
           rpm -qpl "$gui" | grep -qx /usr/lib/systemd/user/contour-daemon.service
+          rpm -qpl "$gui" | grep -qx /usr/libexec/contour/contour-extension-host
           rpm -qpl "$gui" | grep -q "\.desktop$"
           rpm -qp --conflicts "$daemon" | grep -qx contour
           rpm -qp --conflicts "$gui" | grep -qx contour-daemon
@@ -1119,10 +1125,10 @@ jobs:
         with:
           preset: macos-ci
       - name: "Extension host: compiling, signed as it ships, in its sandbox"
-        # The plain configuration runs extensions in process, so its suite starts the extension host only on
-        # the interpreting engine, which needs no entitlement. Here the tree is reconfigured to run them out
-        # of process on the compiling engine, named so that a missing Wasmtime fails the configure rather
-        # than leaving vtextension_helper_test undefined, and the extension host is signed as the bundle
+        # The plain configuration runs extensions out of process on the compiling engine, and its suite starts
+        # the extension host as the build leaves it: signed ad hoc, without the hardened runtime. Here the
+        # tree is configured again naming both, so that a missing Wasmtime fails the configure rather than
+        # leaving vtextension_helper_test undefined, and the extension host is signed as the bundle
         # signs it: hardened runtime, with its one entitlement. Its suite then holds every helper to a
         # lockdown (the build has macOS's sandbox). The extension host on the interpreting engine, built
         # beside it, is signed as a bundle on that engine signs it: hardened runtime, no entitlement at all,
@@ -1410,10 +1416,15 @@ jobs:
           # USE_COMPILER_CACHE=OFF: this job has no cache, and a ccache found on the runner would be an empty
           # one on every run.
           #
+          # CONTOUR_WASM_RUNTIME=wasmtime: the bundle's extension host runs the compiling engine, and a Wasmtime
+          # that cannot be used fails this configure rather than shipping the interpreting one silently (the
+          # check the DMG step below then holds the helper's entitlement to).
+          #
           # Attempted twice, for the upstream download failures documented at macOSArm's copy.
           configure() {
             cmake --preset macos-package \
                   -DUSE_COMPILER_CACHE=OFF \
+                  -DCONTOUR_WASM_RUNTIME=wasmtime \
                   -DCODE_SIGN_CERTIFICATE_ID="${{ steps.set_vars.outputs.CODE_SIGN_CERTIFICATE_ID }}" \
                   -DCONTOUR_MACOS_NOTARIZE="${{ steps.set_vars.outputs.NOTARIZE }}" \
                   -DCONTOUR_MACOS_STAPLE_APP="${{ steps.set_vars.outputs.STAPLE_APP }}"
@@ -1494,6 +1505,36 @@ jobs:
           for extension in agent-status clock git plasma sysload; do
             test -f "$MOUNT/contour.app/Contents/Resources/extensions/$extension.wasm"
           done
+          # ...and the extension host that runs them, signed with the one entitlement exactly when its engine
+          # compiles guests to native code: Wasmtime needs allow-unsigned-executable-memory, and an
+          # interpreting one must not carry it. The engine is the one the configure was told, read back. The
+          # app itself never carries it, whatever the engine (its allow-jit and disable-library-validation
+          # are its own). `:-` prints the entitlements as an XML plist; with its whitespace removed, the key
+          # granted reads as the key directly followed by <true/>.
+          HELPER="$MOUNT/contour.app/Contents/Helpers/contour-extension-host"
+          test -x "$HELPER"
+          ENGINE=$(sed -n 's/^CONTOUR_WASM_RUNTIME:[A-Z]*=//p' out/macos-package/CMakeCache.txt)
+          UNSIGNED_MEMORY='<key>com.apple.security.cs.allow-unsigned-executable-memory</key><true/>'
+          grants_unsigned_memory() {
+            [[ "$(tr -d '\n\t ' <<<"$1")" == *"$UNSIGNED_MEMORY"* ]]
+          }
+          HELPER_ENTITLEMENTS=$(codesign -d --entitlements :- "$HELPER")
+          APP_ENTITLEMENTS=$(codesign -d --entitlements :- "$MOUNT/contour.app")
+          ENTITLED=no
+          if grants_unsigned_memory "$HELPER_ENTITLEMENTS"; then
+            ENTITLED=yes
+          fi
+          case "$ENGINE:$ENTITLED" in
+            wasmtime:yes | wamr:no) ;;
+            *)
+              echo "::error::the extension host on engine '$ENGINE' has allow-unsigned-executable-memory: $ENTITLED"
+              exit 1
+              ;;
+          esac
+          if grants_unsigned_memory "$APP_ENTITLEMENTS"; then
+            echo "::error::contour.app's main executable has allow-unsigned-executable-memory"
+            exit 1
+          fi
 
           if [[ "${{ steps.set_vars.outputs.NOTARIZE }}" != 'ON' ]]; then
             echo "::notice::unsigned build (no secrets); skipping Gatekeeper assertions"
@@ -1797,8 +1838,12 @@ jobs:
         shell: pwsh
         # Without a launcher: the runner image's ccache would otherwise be picked up as a cache that is
         # empty on every run.
+        #
+        # The engine is named, not defaulted: the packages' extension host runs the compiling engine, and a
+        # Wasmtime that cannot be used fails this configure rather than shipping the interpreting one
+        # silently.
         run: |
-          cmake --preset $env:CMAKE_PRESET -DUSE_COMPILER_CACHE=OFF
+          cmake --preset $env:CMAKE_PRESET -DUSE_COMPILER_CACHE=OFF -DCONTOUR_WASM_RUNTIME=wasmtime
         env:
           VCPKG_ROOT: "${{ runner.workspace }}/vcpkg"
       - name: "Build"
@@ -2092,8 +2137,12 @@ jobs:
         # Pull requests skip the two arm legs unless they carry the `ci-arm` label, which a change to
         # aarch64-only code (the extension host's sandbox, a platform layer) asks for so that it runs
         # before the merge queue does.
-        include: ${{ fromJSON(github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'ci-arm') && '[{"runner":"ubuntu-24.04","compiler":"Clang 22","cxx":23,"build_type":"Release","qt_version":6,"werror":"ON","artifacts":true},{"runner":"ubuntu-24.04-arm","compiler":"GCC 15","cxx":23,"build_type":"Release","qt_version":6,"werror":"OFF","artifacts":false},{"runner":"ubuntu-24.04-arm","compiler":"Clang 22","cxx":23,"build_type":"Release","qt_version":6,"werror":"OFF","artifacts":false}]' || '[{"runner":"ubuntu-24.04","compiler":"Clang 22","cxx":23,"build_type":"Release","qt_version":6,"werror":"ON","artifacts":true}]') || '[{"runner":"ubuntu-24.04","compiler":"GCC 15","cxx":23,"build_type":"Release","qt_version":6,"werror":"OFF","artifacts":true},{"runner":"ubuntu-24.04-arm","compiler":"GCC 15","cxx":23,"build_type":"Release","qt_version":6,"werror":"OFF","artifacts":false},{"runner":"ubuntu-24.04","compiler":"Clang 22","cxx":23,"build_type":"Release","qt_version":6,"werror":"ON","artifacts":false},{"runner":"ubuntu-24.04-arm","compiler":"Clang 22","cxx":23,"build_type":"Release","qt_version":6,"werror":"OFF","artifacts":false}]') }}
-    name: "${{ matrix.runner }} (${{ matrix.compiler }}, C++${{ matrix.cxx }}, Qt${{ matrix.qt_version }})"
+        # `extensions: in-process` marks the one leg that runs status-line extensions inside contour, on
+        # WAMR, rather than in the extension host every system defaults to: the arm GCC leg, so that the
+        # in-process composition is built and its whole suite, e2e included, run. That leg shares no compiler
+        # cache with another, and aarch64's extension-host sandbox stays covered by the arm Clang leg.
+        include: ${{ fromJSON(github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'ci-arm') && '[{"runner":"ubuntu-24.04","compiler":"Clang 22","cxx":23,"build_type":"Release","qt_version":6,"werror":"ON","artifacts":true},{"runner":"ubuntu-24.04-arm","compiler":"GCC 15","cxx":23,"build_type":"Release","qt_version":6,"werror":"OFF","artifacts":false,"extensions":"in-process"},{"runner":"ubuntu-24.04-arm","compiler":"Clang 22","cxx":23,"build_type":"Release","qt_version":6,"werror":"OFF","artifacts":false}]' || '[{"runner":"ubuntu-24.04","compiler":"Clang 22","cxx":23,"build_type":"Release","qt_version":6,"werror":"ON","artifacts":true}]') || '[{"runner":"ubuntu-24.04","compiler":"GCC 15","cxx":23,"build_type":"Release","qt_version":6,"werror":"OFF","artifacts":true},{"runner":"ubuntu-24.04-arm","compiler":"GCC 15","cxx":23,"build_type":"Release","qt_version":6,"werror":"OFF","artifacts":false,"extensions":"in-process"},{"runner":"ubuntu-24.04","compiler":"Clang 22","cxx":23,"build_type":"Release","qt_version":6,"werror":"ON","artifacts":false},{"runner":"ubuntu-24.04-arm","compiler":"Clang 22","cxx":23,"build_type":"Release","qt_version":6,"werror":"OFF","artifacts":false}]') }}
+    name: "${{ matrix.runner }} (${{ matrix.compiler }}, C++${{ matrix.cxx }}, Qt${{ matrix.qt_version }}${{ matrix.extensions == 'in-process' && ', extensions in process' || '' }})"
     runs-on: ${{ matrix.runner }}
     env:
       # PyYAML is pip-installed below; see scripts/check-workflows.py.
@@ -2263,6 +2312,10 @@ jobs:
           CC_NAME=$(echo "${{ matrix.compiler }}" | awk '{ print tolower($1); }')
           CC_VER=$( echo "${{ matrix.compiler }}" | awk '{ print $2; }')
           test "${{ matrix.compiler }}" = "GCC 8"  && EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -DPEDANTIC_COMPILER_WERROR=ON"
+          # The in-process leg (the matrix's `extensions`): contour links the engine itself, WAMR.
+          if [[ "${{ matrix.extensions }}" = "in-process" ]]; then
+              EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -DCONTOUR_EXTENSION_HOST=in-process -DCONTOUR_WASM_RUNTIME=wamr"
+          fi
           test "${CC_NAME}" = "gcc" && CC_EXE="g++"
           # The link of AArch64 GCC objects is what fills the runner; --no-keep-memory
           # tells ld to re-read symbol tables rather than hold them, trading time for RAM.
@@ -2583,6 +2636,22 @@ jobs:
           for extension in agent-status clock git plasma sysload; do
             test -f "squashfs-root/usr/share/contour/extensions/$extension.wasm"
           done
+          # ...and the extension host that runs them, which must start on the clean environment contour gives
+          # it: the AppRun's LD_LIBRARY_PATH does not reach it, so every library it needs is found through its
+          # own RUNPATH or the host's system paths.
+          helper=squashfs-root/usr/libexec/contour/contour-extension-host
+          test -x "$helper"
+          # Its own statement, so that a failing ldd fails the step; and libc must be among what it resolved, so
+          # that an output with nothing in it cannot pass for one with nothing missing.
+          resolved="$(env -i /usr/bin/ldd "$helper" 2>&1)"
+          if ! grep -q 'libc\.so\.6' <<<"$resolved"; then
+            echo "::error::ldd resolved no libc for the extension host: $resolved"
+            exit 1
+          fi
+          if grep 'not found' <<<"$resolved"; then
+            echo "::error::the extension host does not start without the AppImage's environment"
+            exit 1
+          fi
           test -d squashfs-root/usr/qml/QtQuick/Controls
           test -f squashfs-root/usr/plugins/platforms/libqxcb.so
           set +x
@@ -2655,6 +2724,9 @@ jobs:
           # TODO: turn on -Werror again, that requires some code changes.
           EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS"
           EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -DCONTOUR_PACKAGE_TERMINFO=OFF"
+          # The package's extension host runs the compiling engine, and a Wasmtime that cannot be used fails
+          # this configure rather than shipping the interpreting one silently.
+          EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -DCONTOUR_WASM_RUNTIME=wasmtime"
           BUILD_DIR="build" \
             EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS \
                                -DCMAKE_CXX_STANDARD=$CMAKE_CXX_STANDARD \

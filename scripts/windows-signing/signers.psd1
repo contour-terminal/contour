@@ -26,7 +26,8 @@
 # {product:name} and {product:url}.
 @{
     # What a signer limited to the project's own binaries signs.
-    OwnBinaries = @('bin/contour.exe')
+    # scripts/check-windows-signing-lists.py holds it to every executable of ours the package ships.
+    OwnBinaries = @('bin/contour.exe', 'bin/contour-extension-host.exe')
     # What signatures show as the signed content.
     Product = @{ Name = 'Contour'; Url = 'https://github.com/contour-terminal/contour/' }
     # Per invocation; attempt k uses TimestampUrls[k % n], so a timestamp server that is down is not asked twice.

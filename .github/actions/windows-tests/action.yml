@@ -181,6 +181,7 @@ runs:
         $rows = @(
           @{ Binary = 'vtextension_process_test.exe'; What = 'the AppContainer profile, its grant and its confinement' }
           @{ Binary = 'vtextension_wamr_helper_test.exe'; What = 'the extension host locking down in its AppContainer' }
+          @{ Binary = 'vtextension_helper_test.exe'; What = 'the shipped extension host, on Wasmtime, importing nothing that loads user32' }
         )
         foreach ($row in $rows) {
           $binary = "out/build/$env:CMAKE_PRESET/bin/$($row.Binary)"

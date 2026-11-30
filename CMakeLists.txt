@@ -178,6 +178,9 @@ cmake_dependent_option(CONTOUR_EXTENSIONS_BUNDLED "Builds the bundled status-lin
 # refused for running unconfined, and extensions would not run at all.
 set(_CONTOUR_SANDBOXED_PLATFORMS
     "Linux:^(x86_64|AMD64|aarch64|arm64)$"
+    "Windows:^(AMD64|x86_64)$"
+    "FreeBSD:^(amd64|x86_64)$"
+    "Darwin:^(arm64|x86_64)$"
 )
 set(CONTOUR_SANDBOXED_PLATFORM OFF)
 foreach(_platform IN LISTS _CONTOUR_SANDBOXED_PLATFORMS)
@@ -343,6 +346,11 @@ if(CONTOUR_TESTING)
         contour_add_lint_gate(check_wix_patch check-wix-patch.py)
         contour_add_lint_gate(check_wix_patch_selftest check-wix-patch.py --self-test)
 
+        # The executables of ours a Windows package ships, as its package check lists them, are signed: each is in
+        # the signers' OwnBinaries and in the SignPath artifact configuration, which nothing else compares.
+        contour_add_lint_gate(check_windows_signing_lists check-windows-signing-lists.py)
+        contour_add_lint_gate(check_windows_signing_lists_selftest check-windows-signing-lists.py --self-test)
+
         # metainfo.xml and the application .desktop files, held to what Flathub's build accepts: its markup,
         # caption and dating rules in Python, then appstreamcli and desktop-file-validate where installed
         # (CI sets CHECK_APPSTREAM_REQUIRE_TOOL so a missing validator fails there instead of skipping).
@@ -394,10 +402,11 @@ if(CONTOUR_TESTING)
         # gate above skips.
         contour_add_lint_gate(check_spelling_selftest check-spelling.py --self-test)
 
-        # WAMR is reached only from its backend: no WAMR C header outside src/vtextension/wasm/wamr/, no
-        # backend header outside it either, and no contour::wamr in vtextension's or vthost's
-        # build. The self-test checks the patterns themselves, so a pattern that matches nothing cannot pass
-        # as a clean tree.
+        # Each WebAssembly runtime is reached only from its backend: no WAMR or Wasmtime C header outside
+        # src/vtextension/wasm/wamr/ or wasmtime/, no backend header outside it either, no contour::wamr or
+        # contour::wasmtime in vtextension's or vthost's build, and no executable linking both. The extension
+        # host's headers (src/vtextension/wasm/host/) stay with the backends, the helper and the tests. The
+        # self-test checks the patterns themselves, so a pattern that matches nothing cannot pass as a clean tree.
         contour_add_lint_gate(check_wasm_runtime_containment check-wasm-runtime-containment.py)
         contour_add_lint_gate(check_wasm_runtime_containment_selftest check-wasm-runtime-containment.py --self-test)
 
@@ -518,6 +527,8 @@ endif()
 set(CMAKE_CXX_CLANG_TIDY "${_CONTOUR_SAVED_CLANG_TIDY}")
 # Everything added below is first-party: the production flags (LTO, hardening) reach only these targets.
 include(ProductionBuild)
+# Where extensions run out of process, contour links no engine: checked once every target exists.
+include(ContourEngineFreeProgram)
 if(CONTOUR_WASM_GUESTS)
     add_subdirectory(extensions)
 endif()
