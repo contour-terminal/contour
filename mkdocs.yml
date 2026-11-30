@@ -80,6 +80,7 @@ plugins:
         vt-extensions/index.md: vt-extensions/synchronized-output.md
         internals/CODING_STYLE.md: https://github.com/contour-terminal/contour/blob/master/docs/internals/CODING_STYLE.md
         internals/build-times.md: https://github.com/contour-terminal/contour/blob/master/docs/internals/build-times.md
+        internals/extension-host.md: https://github.com/contour-terminal/contour/blob/master/docs/internals/extension-host.md
         internals/index.md: https://github.com/contour-terminal/contour/blob/master/docs/internals/index.md
         internals/kitty-placeholders.md: https://github.com/contour-terminal/contour/blob/master/docs/internals/kitty-placeholders.md
         internals/keyboard-input.md: https://github.com/contour-terminal/contour/blob/master/docs/internals/keyboard-input.md

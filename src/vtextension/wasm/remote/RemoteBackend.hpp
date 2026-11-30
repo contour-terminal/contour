@@ -26,8 +26,10 @@ class RemoteKindState;
 /// every later call into its instances (`CallFailure::HostCrashed`), and is started anew when one of its
 /// modules is next instantiated.
 ///
-/// Instances' memory is reached by copy: a view is a copy of the range, read on first access, and what was
-/// written to it goes back before the instance next runs.
+/// Instances' memory is shared or copied, as the host's Hello says. Shared: the parent creates each
+/// instance's memory object, maps it too, and checks every view against the size it acknowledged. Copied: a
+/// view is a copy of the range, read on first access, and what was written to it goes back before the
+/// instance next runs.
 ///
 /// Nothing it lets go waits for a host: a module or an instance dropped queues its release, and the backend
 /// dropped lets every host it started go -- should a thread still use one of its runtimes then, its request

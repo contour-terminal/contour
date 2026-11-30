@@ -36,6 +36,9 @@ checking](sanitizers.md).
 How kitty Unicode placeholders are resolved, and why a kitty file medium is judged by its descriptor,
 is in [Kitty Unicode placeholders and file media](kitty-placeholders.md).
 
+How status-line extensions run in a sandboxed process of their own, and why, is in
+[The extension host](extension-host.md).
+
 The application's own chrome (title band, tabs, panes, menus, Settings) and the token tables behind it
 are described in [The native chrome](native-chrome.md).
 
