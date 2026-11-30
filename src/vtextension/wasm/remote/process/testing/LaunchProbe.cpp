@@ -5,6 +5,8 @@
 //
 //   extension_host_probe --report <helper arguments> [--check-handle=H]…
 //   extension_host_probe --parent <helper arguments> <helper executable> [its extra arguments]…
+//   extension_host_probe --receive-grant <helper arguments>
+//   extension_host_probe --mutate <helper arguments> --seed=N
 //
 // Before it reports, it does to itself what the extension host does: it binds itself to its parent (exiting
 // as the host does if that is not the process named), and caps its resources to its `--data-bytes`.
@@ -13,6 +15,19 @@
 // supervisor and has it start the helper executable, as Contour does, and once the helper said Hello sends
 // `helper=<pid>` and `end` lines on its control channel, and then waits for that channel to end -- or to be
 // killed, which is what the tests of a helper outliving its parent do.
+//
+// With --receive-grant, it is the helper side of a handle grant: bound to its parent likewise, it reads one
+// Instantiate off its control channel, claims the handle it names, maps it as the object it promises, and
+// writes `probe` at its start. It reports `granted=ok`, or `granted=refused` if any of that failed, and `end`
+// on its first lane; then `heard` and `end` there once another PDU arrives on control, and waits for its
+// control channel to end.
+//
+// With --mutate, it is a hostile extension host's memory: it takes the grant of one Instantiate as
+// --receive-grant does, and flips bytes of the whole object at random on a thread of its own while Contour
+// reads it. A Mersenne twister seeded with `--seed` picks each flip from its raw output, so a seed names the
+// same flips on every standard library; how they interleave with Contour's reads is the scheduler's. It
+// reports `mutating` and `end` on its first lane once the thread runs, or `granted=refused` and `end`; then,
+// once its control channel ended, `mutations=N` (how many bytes it flipped) and `end`, and exits.
 //
 // The report is one `key=value` line each: `cwd=` its working directory, `env=NAME` per environment variable,
 // `stdin=`, `stdout=` and `stderr=` each `null` if it is the null device, `terminal` if a terminal, else
@@ -32,9 +47,12 @@
 #include <iterator>
 #include <memory>
 #include <optional>
+#include <random>
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
+#include <thread>
 #include <tuple>
 #include <utility>
 #include <variant>
@@ -48,8 +66,10 @@
 #include <vtextension/wasm/remote/process/testing/RecordingLauncher.hpp>
 #include <vtextension/wasm/remote/proto/Pdu.hpp>
 #include <vtextension/wasm/remote/transport/Channel.hpp>
+#include <vtextension/wasm/remote/transport/HandleGrant.hpp>
 #include <vtextension/wasm/remote/transport/HelperArguments.hpp>
 #include <vtextension/wasm/remote/transport/PduStream.hpp>
+#include <vtextension/wasm/remote/transport/SharedObject.hpp>
 
 #ifdef _WIN32
     #define WIN32_LEAN_AND_MEAN
@@ -296,6 +316,165 @@ enum class StandardStream : uint8_t
     return ProbeExit::Reported;
 }
 
+/// What the probe writes at the start of a granted object.
+constexpr auto GrantMark = std::string_view { "probe" };
+
+/// Claims the handle @p request names off @p control, and maps it as the object @p request promises.
+/// @return The mapping, which keeps the object; nothing if the grant is refused.
+[[nodiscard]] std::optional<vtextension::wasm::remote::transport::SharedMapping> claimGrant(
+    vtextension::wasm::remote::transport::PduStream& control,
+    vtextension::wasm::remote::proto::Instantiate const& request)
+{
+    namespace transport = vtextension::wasm::remote::transport;
+    auto handle = transport::claimGrantedHandle(control, request.memory.handle);
+    if (!handle)
+        return std::nullopt;
+    auto mapping = transport::SharedMapping::map(
+        handle->get(), request.memory.objectBytes, transport::MapAccess::ReadWrite);
+    // A claim that is not the object is let go as the claim lets go: on Windows never closed, as it may name
+    // a handle of this process's own.
+    if (!mapping)
+        return std::nullopt;
+    // The object, proved: the mapping keeps it, and the handle is closed.
+    std::ignore = std::move(*handle).adopt();
+    return *std::move(mapping);
+}
+
+/// Claims and maps the object @p request grants (claimGrant()), and marks it.
+/// @return The mapping, which keeps the object; nothing if the grant is refused.
+[[nodiscard]] std::optional<vtextension::wasm::remote::transport::SharedMapping> takeGrant(
+    vtextension::wasm::remote::transport::PduStream& control,
+    vtextension::wasm::remote::proto::Instantiate const& request)
+{
+    auto mapping = claimGrant(control, request);
+    if (!mapping)
+        return std::nullopt;
+    auto const first =
+        std::min<uint64_t>(request.memory.objectBytes, vtextension::wasm::remote::proto::WasmPageBytes);
+    if (GrantMark.size() > first || !mapping->commit(0, first))
+        return std::nullopt;
+    std::ranges::copy(std::as_bytes(std::span { GrantMark }), mapping->bytes().begin());
+    return mapping;
+}
+
+/// Takes one grant, reports how it went on the first lane, then waits for its control channel to end.
+[[nodiscard]] ProbeExit receiveGrant(std::span<std::string_view const> arguments)
+{
+    namespace remote = vtextension::wasm::remote;
+    auto const parsed = parseHelperArguments(arguments);
+    if (!parsed)
+        return ProbeExit::Usage;
+    if (!vtextension::wasm::host::bindToParent(parsed->parentProcessId))
+        return ProbeExit::ParentGone;
+    auto controlEnd = Channel::adopt(parsed->control);
+    if (!controlEnd)
+        return ProbeExit::NoControl;
+    auto lane = Channel::adopt(parsed->lanes.front());
+    if (!lane)
+        return ProbeExit::NoControl;
+    auto control = remote::transport::PduStream { *std::move(controlEnd),
+                                                  remote::proto::ChannelKind::Control,
+                                                  remote::proto::Direction::ToHelper,
+                                                  remote::proto::PduLimits {} };
+
+    auto const request = control.receive();
+    auto const* const instantiate = request ? std::get_if<remote::proto::Instantiate>(&*request) : nullptr;
+    auto const mapping =
+        instantiate ? takeGrant(control, *instantiate) : std::optional<remote::transport::SharedMapping> {};
+    auto const text = std::format("granted={}\nend\n", mapping ? "ok" : "refused");
+    if (!lane->send(std::span { reinterpret_cast<uint8_t const*>(text.data()), text.size() }))
+        return ProbeExit::ReportFailed;
+    // Mapped until the parent is done with it. The first PDU that arrives next is reported as heard: the
+    // control channel survived the grant, whatever it named.
+    if (control.receive())
+    {
+        constexpr auto Heard = std::string_view { "heard\nend\n" };
+        if (!lane->send(std::span { reinterpret_cast<uint8_t const*>(Heard.data()), Heard.size() }))
+            return ProbeExit::ReportFailed;
+        while (control.receive())
+        {
+        }
+    }
+    return ProbeExit::Reported;
+}
+
+/// Sends @p text on @p channel.
+/// @return Whether it was sent.
+[[nodiscard]] bool sendText(Channel& channel, std::string_view text)
+{
+    return channel.send(std::span { reinterpret_cast<uint8_t const*>(text.data()), text.size() }).has_value();
+}
+
+/// The prefix of the option naming what --mutate seeds its random flips with.
+constexpr auto Seed = std::string_view { "--seed=" };
+
+/// Takes one grant, flips bytes of it at random until its control channel ends, then reports how many.
+[[nodiscard]] ProbeExit mutate(std::span<std::string_view const> arguments)
+{
+    namespace remote = vtextension::wasm::remote;
+    auto helperArguments = std::vector<std::string_view> {};
+    auto seed = std::optional<std::mt19937::result_type> {};
+    for (auto const argument: arguments)
+    {
+        if (!argument.starts_with(Seed))
+        {
+            helperArguments.push_back(argument);
+            continue;
+        }
+        auto const digits = argument.substr(Seed.size());
+        auto value = std::mt19937::result_type {};
+        if (std::from_chars(digits.data(), digits.data() + digits.size(), value).ec != std::errc {})
+            return ProbeExit::Usage;
+        seed = value;
+    }
+    auto const parsed = parseHelperArguments(helperArguments);
+    if (!parsed || !seed)
+        return ProbeExit::Usage;
+    if (!vtextension::wasm::host::bindToParent(parsed->parentProcessId))
+        return ProbeExit::ParentGone;
+    auto controlEnd = Channel::adopt(parsed->control);
+    if (!controlEnd)
+        return ProbeExit::NoControl;
+    auto lane = Channel::adopt(parsed->lanes.front());
+    if (!lane)
+        return ProbeExit::NoControl;
+    auto control = remote::transport::PduStream { *std::move(controlEnd),
+                                                  remote::proto::ChannelKind::Control,
+                                                  remote::proto::Direction::ToHelper,
+                                                  remote::proto::PduLimits {} };
+
+    auto const request = control.receive();
+    auto const* const instantiate = request ? std::get_if<remote::proto::Instantiate>(&*request) : nullptr;
+    auto mapping =
+        instantiate ? claimGrant(control, *instantiate) : std::optional<remote::transport::SharedMapping> {};
+    if (!mapping || mapping->bytes().empty() || !mapping->commit(0, mapping->bytes().size()))
+        return sendText(*lane, "granted=refused\nend\n") ? ProbeExit::Reported : ProbeExit::ReportFailed;
+
+    auto mutations = uint64_t { 0 };
+    {
+        auto const bytes = mapping->bytes();
+        auto mutator = std::jthread { [bytes, seed = *seed, &mutations](std::stop_token const& stop) {
+            // The engine's raw output, which the standard fixes, rather than a distribution, which each
+            // standard library implements its own way: a seed names one sequence of flips everywhere.
+            auto random = std::mt19937 { seed };
+            while (!stop.stop_requested())
+            {
+                auto const offset = random() % bytes.size();
+                auto const mask = static_cast<uint8_t>((random() % 0xFF) + 1);
+                bytes[offset] ^= std::byte { mask };
+                ++mutations;
+            }
+        } };
+        if (!sendText(*lane, "mutating\nend\n"))
+            return ProbeExit::ReportFailed;
+        while (control.receive())
+        {
+        }
+    }
+    return sendText(*lane, std::format("mutations={}\nend\n", mutations)) ? ProbeExit::Reported
+                                                                          : ProbeExit::ReportFailed;
+}
+
 } // namespace
 
 // The third parameter is what POSIX systems pass and Windows' C runtime passes too: the environment, read
@@ -303,10 +482,20 @@ enum class StandardStream : uint8_t
 int main(int argc, char const* argv[], char const* envp[])
 {
     auto const arguments = std::vector<std::string_view>(argv + 1, argv + argc);
-    if (arguments.empty() || (arguments.front() != "--report" && arguments.front() != "--parent"))
+    if (arguments.empty())
         return static_cast<int>(ProbeExit::Usage);
     auto const rest = std::span { arguments }.subspan(1);
-    auto const exit = arguments.front() == "--report" ? report(rest, envp) : parent(rest);
+    auto const exit = [&] {
+        if (arguments.front() == "--report")
+            return report(rest, envp);
+        if (arguments.front() == "--parent")
+            return parent(rest);
+        if (arguments.front() == "--receive-grant")
+            return receiveGrant(rest);
+        if (arguments.front() == "--mutate")
+            return mutate(rest);
+        return ProbeExit::Usage;
+    }();
     if (exit == ProbeExit::ParentGone)
         return vtextension::wasm::host::exitCodeOf(vtextension::wasm::host::HostProcessExit::ParentGone);
     return static_cast<int>(exit);

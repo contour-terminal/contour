@@ -14,6 +14,7 @@
 #include <future>
 #include <iterator>
 #include <memory>
+#include <mutex>
 #include <ranges>
 #include <set>
 #include <span>
@@ -137,6 +138,9 @@ struct Confined
     std::atomic<std::size_t> threadsWhenConfined { 0 };
     /// What beforeThreads returns.
     std::expected<void, HardeningFailure> hardening {};
+    /// What the host told, line by line.
+    std::mutex toldLock;
+    std::vector<std::string> told;
 };
 
 /// @return A confinement that touches nothing of this process: it binds to TheParent alone, and hardens and
@@ -165,6 +169,11 @@ struct Confined
                 confined->confines.fetch_add(1);
                 return capResources(dataBytes, CapPolicy::Skip);
             },
+        .tell =
+            [confined](std::string_view line) {
+                auto const lock = std::scoped_lock { confined->toldLock };
+                confined->told.emplace_back(line);
+            },
     };
 }
 
@@ -173,7 +182,7 @@ struct Confined
 {
     return [confined = std::move(confined)]() -> std::unique_ptr<IHostedEngine> {
         confined->engineMadeAt.store(confined->steps.fetch_add(1));
-        return makeHostedEngine();
+        return makeHostedEngine(proto::MemoryMode::Copy);
     };
 }
 
@@ -252,7 +261,7 @@ void closeAll(HelperArguments const& arguments) noexcept
 {
     return [calls = std::move(calls)]() -> std::unique_ptr<IHostedEngine> {
         calls->fetch_add(1);
-        return makeHostedEngine();
+        return makeHostedEngine(proto::MemoryMode::Copy);
     };
 }
 
@@ -266,7 +275,8 @@ struct ServingHost
     std::shared_ptr<Confined> confined = std::make_shared<Confined>();
     std::vector<std::string> arguments = formatHelperArguments(parent.arguments);
     std::packaged_task<int()> task { [this] {
-        return runHost(arguments, [] { return makeHostedEngine(); }, testConfinement(confined));
+        return runHost(
+            arguments, [] { return makeHostedEngine(proto::MemoryMode::Copy); }, testConfinement(confined));
     } };
     std::future<int> exitCode = task.get_future();
     std::jthread host { std::move(task) };
@@ -405,7 +415,8 @@ TEST_CASE("HostProcess.servesOverAdoptedEndpoints", "[vtextension][host]")
     auto confined = std::make_shared<Confined>();
     auto const arguments = formatHelperArguments(parent.arguments);
     auto task = std::packaged_task<int()> { [&] {
-        return runHost(arguments, [] { return makeHostedEngine(); }, testConfinement(confined));
+        return runHost(
+            arguments, [] { return makeHostedEngine(proto::MemoryMode::Copy); }, testConfinement(confined));
     } };
     auto exitCode = task.get_future();
     auto host = std::jthread { std::move(task) };
@@ -433,7 +444,9 @@ namespace
 {
 
 /// Runs a host whose hardening ends as @p hardening, and checks what Hello states and when it hardened.
-void checkHardening(std::expected<void, HardeningFailure> hardening, proto::LockdownState expected)
+void checkHardening(std::expected<void, HardeningFailure> hardening,
+                    proto::LockdownState expected,
+                    std::vector<std::string> const& expectedTold)
 {
     auto parent = makeParentEnds();
     auto confined = std::make_shared<Confined>();
@@ -468,6 +481,8 @@ void checkHardening(std::expected<void, HardeningFailure> hardening, proto::Lock
     }
     REQUIRE(exitCode.wait_for(HostPatience) == std::future_status::ready);
     CHECK(exitCode.get() == exitCodeOf(HostProcessExit::Served));
+    auto const lock = std::scoped_lock { confined->toldLock };
+    CHECK(confined->told == expectedTold);
 }
 
 /// How many times each fake hardening step ran.
@@ -479,15 +494,18 @@ std::atomic<int> thirdStepRuns { 0 };
 
 TEST_CASE("HostProcess.hardensBeforeAnyThreadStarts", "[vtextension][host]")
 {
-    checkHardening({}, proto::LockdownState::Unsandboxed);
+    checkHardening({}, proto::LockdownState::Unsandboxed, {});
 }
 
 TEST_CASE("HostProcess.failedHardeningSaysWhichStep", "[vtextension][host]")
 {
-    // A hardening that failed is what Hello states, whatever the caps did; the host tells which step failed.
-    auto const& row = hardeningSteps().front();
-    checkHardening(std::unexpected(HardeningFailure { .step = row.step, .text = row.text, .code = 1 }),
-                   proto::LockdownState::Failed);
+    // A hardening that failed is what Hello states, whatever the caps did; the host tells which step failed,
+    // in the failing row's own words.
+    auto const failure =
+        HardeningFailure { .step = HardeningStep::Tracing, .text = "the third row", .code = 1 };
+    checkHardening(std::unexpected(failure),
+                   proto::LockdownState::Failed,
+                   { "hardening failed: the third row (" + systemErrorText(1) + ")" });
 }
 
 TEST_CASE("HostBootstrap.hardeningNamesTheFirstFailedStep", "[vtextension][host]")
@@ -618,7 +636,7 @@ TEST_CASE("HostProcess.exitCodesAreDistinct", "[vtextension][host]")
         CHECK_FALSE(row.text.empty());
         CHECK(exitCodeOf(row.exit) == row.code);
     }
-    CHECK(exits.size() == static_cast<std::size_t>(HostProcessExit::ExecutorUnavailable) + 1);
+    CHECK(exits.size() == static_cast<std::size_t>(HostProcessExit::MemoryUnusable) + 1);
     CHECK(exitCodeOf(HostProcessExit::Served) == 0);
 }
 
@@ -628,6 +646,7 @@ TEST_CASE("HostProcess.serverExitsMapToProcessExits", "[vtextension][host]")
     CHECK(hostProcessExitOf(ServerExit::Stopped) == HostProcessExit::Served);
     CHECK(hostProcessExitOf(ServerExit::ProtocolViolation) == HostProcessExit::ProtocolViolation);
     CHECK(hostProcessExitOf(ServerExit::ExecutorUnavailable) == HostProcessExit::ExecutorUnavailable);
+    CHECK(hostProcessExitOf(ServerExit::MemoryUnusable) == HostProcessExit::MemoryUnusable);
 }
 
 #if defined(__linux__) || defined(__FreeBSD__)

@@ -17,6 +17,7 @@
 #include <vtextension/ExtensionError.hpp>
 #include <vtextension/wasm/remote/LaneWatch.hpp>
 #include <vtextension/wasm/remote/transport/Channel.hpp>
+#include <vtextension/wasm/remote/transport/HandleGrant.hpp>
 #include <vtextension/wasm/remote/transport/HelperArguments.hpp>
 
 namespace vtextension::wasm::remote
@@ -128,7 +129,15 @@ class IHostHandle
     /// connection is made.
     /// @param attachment Its onDeath runs once the host is gone, at once if it is gone already.
     virtual void attach(HostAttachment attachment) = 0;
+
+    /// @return What handles are granted to the host through (HandleGrant.hpp): the process the supervisor
+    ///         started, or this process for a host serving in it. Thread-safe; valid while the handle lives.
+    [[nodiscard]] virtual transport::HandleTarget const& handleTarget() const noexcept = 0;
 };
+
+/// How many bytes the memory objects of one host's live instances may take together, unless its connector
+/// says otherwise: as much as a host process's data cap allows by default.
+inline constexpr uint64_t DefaultObjectBytesCap = uint64_t { 1 } << 30;
 
 /// A host process started and connected: the parent's ends of its channels, and the handle on it.
 struct HostConnection
@@ -136,6 +145,10 @@ struct HostConnection
     transport::Channel control;            ///< The control channel's parent end.
     std::vector<transport::Channel> lanes; ///< The lanes' parent ends; MaxLaneChannels of them.
     std::unique_ptr<IHostHandle> handle;   ///< The host itself.
+    /// How many bytes the memory objects the parent grants the host's live instances may take together: the
+    /// most memory a host that shares it can dirty. An instantiation past it fails `OutOfMemory` before
+    /// anything is made or sent. 0: no cap.
+    uint64_t objectBytesCap = DefaultObjectBytesCap;
 };
 
 /// Starts host processes.

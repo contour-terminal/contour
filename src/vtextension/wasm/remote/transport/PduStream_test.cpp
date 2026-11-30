@@ -4,6 +4,7 @@
 // for the reason it gave.
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -12,6 +13,7 @@
 #include <expected>
 #include <future>
 #include <ranges>
+#include <span>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -20,6 +22,19 @@
 #include <vtextension/wasm/remote/proto/Pdu.hpp>
 #include <vtextension/wasm/remote/transport/Channel.hpp>
 #include <vtextension/wasm/remote/transport/PduStream.hpp>
+
+#ifndef _WIN32
+    #include <sys/socket.h>
+    #include <sys/uio.h>
+
+    #include <cstring>
+
+    #include <unistd.h>
+
+    #include <vtextension/wasm/remote/transport/HandleGrant.hpp>
+    #include <vtextension/wasm/remote/transport/OwnedHandle.hpp>
+    #include <vtextension/wasm/remote/transport/testing/HandleCopies.hpp>
+#endif
 
 using namespace vtextension::wasm::remote;
 using transport::makeChannelPair;
@@ -268,3 +283,223 @@ TEST_CASE("PduStream.trySendKeepsAPartialFrame", "[vtextension]")
     auto const expected = std::views::iota(uint32_t { 1 }, sentFrames + 2);
     CHECK(reading.get() == std::vector<uint32_t>(expected.begin(), expected.end()));
 }
+
+#ifndef _WIN32
+using transport::testing::inodeOf;
+
+namespace
+{
+
+/// A shared memory object stand-in: one end of a fresh pipe, closed when it is destroyed.
+[[nodiscard]] transport::OwnedHandle makeObject()
+{
+    auto ends = std::array<int, 2> { -1, -1 };
+    REQUIRE(::pipe(ends.data()) == 0);
+    ::close(ends[1]);
+    return transport::OwnedHandle { ends[0] };
+}
+
+/// @return An Instantiate naming @p grant's handle, as the parent sends it.
+[[nodiscard]] proto::Pdu instantiateWith(transport::HandleGrant const& grant, uint32_t instanceId = 1)
+{
+    return proto::Instantiate { .moduleId = 1,
+                                .instanceId = instanceId,
+                                .interruptSlot = 0,
+                                .memory = proto::MemoryGrant { .handle = grant.wireValue,
+                                                               .objectBytes = proto::WasmPageBytes,
+                                                               .initialBytes = proto::WasmPageBytes } };
+}
+
+/// @return A grant of @p object to this process.
+[[nodiscard]] transport::HandleGrant grantOf(transport::OwnedHandle const& object)
+{
+    auto grant = transport::grantHandle(transport::HandleTarget::currentProcess(), object.get());
+    REQUIRE(grant.has_value());
+    return *grant;
+}
+
+/// Sends a Release frame on @p socket with every one of @p objects in one SCM_RIGHTS message, as no honest
+/// parent does; none of them with no objects.
+/// @return Whether all of the frame was sent.
+[[nodiscard]] bool sendWithDescriptors(int socket, std::span<transport::OwnedHandle const> objects)
+{
+    auto frame = proto::encodeFrame(proto::Release { .target = proto::ReleaseTarget::Instance, .id = 1 });
+    REQUIRE(frame.has_value());
+    auto iov = ::iovec { .iov_base = frame->data(), .iov_len = frame->size() };
+    alignas(::cmsghdr) auto control = std::array<std::byte, CMSG_SPACE(sizeof(int) * 3)> {};
+    auto message = ::msghdr {};
+    message.msg_iov = &iov;
+    message.msg_iovlen = 1;
+    if (!objects.empty())
+    {
+        auto const bytes = sizeof(int) * objects.size();
+        message.msg_control = control.data();
+        message.msg_controllen = static_cast<decltype(message.msg_controllen)>(CMSG_SPACE(bytes));
+        auto* const header = CMSG_FIRSTHDR(&message);
+        header->cmsg_level = SOL_SOCKET;
+        header->cmsg_type = SCM_RIGHTS;
+        header->cmsg_len = static_cast<decltype(header->cmsg_len)>(CMSG_LEN(bytes));
+        for (auto const index: std::views::iota(std::size_t { 0 }, objects.size()))
+        {
+            auto const descriptor = objects[index].get();
+            std::memcpy(CMSG_DATA(header) + (index * sizeof(int)), &descriptor, sizeof(int));
+        }
+    }
+    return ::sendmsg(socket, &message, 0) == static_cast<ssize_t>(frame->size());
+}
+
+} // namespace
+
+TEST_CASE("PduStream.instantiateCarriesItsDescriptor", "[vtextension]")
+{
+    auto pair = makeControlPair();
+    auto const object = makeObject();
+    auto const grant = grantOf(object);
+    CHECK(grant.wireValue == 0);
+    REQUIRE(pair.parent.send(instantiateWith(grant), grant).has_value());
+
+    auto const received = pair.helper.receive();
+    REQUIRE(received.has_value());
+    REQUIRE(std::holds_alternative<proto::Instantiate>(*received));
+    auto const claimed =
+        transport::claimGrantedHandle(pair.helper, std::get<proto::Instantiate>(*received).memory.handle);
+    REQUIRE(claimed.has_value());
+    CHECK(inodeOf(claimed->get()) == inodeOf(object.get()));
+    // Claimed once: there is nothing left to claim.
+    CHECK(transport::claimGrantedHandle(pair.helper, 0) == std::unexpected(StreamError::Malformed));
+}
+
+TEST_CASE("PduStream.descriptorGoesWithItsFrame", "[vtextension]")
+{
+    // Frames sent before and after the one a descriptor travels with may arrive in the same receive -- Linux
+    // reads the bytes queued before a message that carries descriptors together with it. The descriptor is
+    // the frame's it came with, and no other's.
+    auto pair = makeControlPair();
+    auto const object = makeObject();
+    auto const grant = grantOf(object);
+    auto const release = proto::Pdu { proto::Release { .target = proto::ReleaseTarget::Instance, .id = 9 } };
+    REQUIRE(pair.parent.send(release).has_value());
+    REQUIRE(pair.parent.send(release).has_value());
+    REQUIRE(pair.parent.send(instantiateWith(grant), grant).has_value());
+    REQUIRE(pair.parent.send(release).has_value());
+
+    for ([[maybe_unused]] auto const before: { 1, 2 })
+    {
+        CHECK(pair.helper.receive() == release);
+        CHECK_FALSE(pair.helper.takeAttachedHandle());
+    }
+    auto const received = pair.helper.receive();
+    REQUIRE(received.has_value());
+    REQUIRE(std::holds_alternative<proto::Instantiate>(*received));
+    auto const claimed =
+        transport::claimGrantedHandle(pair.helper, std::get<proto::Instantiate>(*received).memory.handle);
+    REQUIRE(claimed.has_value());
+    CHECK(inodeOf(claimed->get()) == inodeOf(object.get()));
+    CHECK(pair.helper.receive() == release);
+    CHECK_FALSE(pair.helper.takeAttachedHandle());
+}
+
+TEST_CASE("PduStream.secondUnclaimedDescriptorIsMalformed", "[vtextension]")
+{
+    auto pair = makeControlPair();
+    auto const first = makeObject();
+    auto const second = makeObject();
+    // The first arrives with its descriptor, which nobody claims; the second's finds it still held. Sent one
+    // at a time, as the parent sends them, so that no system reads both in one receive.
+    REQUIRE(pair.parent.send(instantiateWith(grantOf(first), 1), grantOf(first)).has_value());
+    auto const received = pair.helper.receive();
+    REQUIRE(received.has_value());
+    CHECK(std::holds_alternative<proto::Instantiate>(*received));
+    REQUIRE(pair.parent.send(instantiateWith(grantOf(second), 2), grantOf(second)).has_value());
+    auto const before = transport::testing::openDescriptorCount();
+    CHECK(pair.helper.receive() == std::unexpected(StreamError::Malformed));
+    // The second was closed at once; the first is still the stream's.
+    CHECK(transport::testing::openDescriptorCount() == before);
+    CHECK(pair.helper.takeAttachedHandle());
+}
+
+TEST_CASE("PduStream.tooManyDescriptorsAreMalformed", "[vtextension]")
+{
+    // One SCM_RIGHTS message with two descriptors: both taken in, then refused and closed by the stream. With
+    // three: more than a receive takes in, truncated by the system, refused and closed by the channel.
+    for (auto const count: { std::size_t { 2 }, std::size_t { 3 } })
+    {
+        INFO(count << " descriptors");
+        auto channels = makeChannelPair();
+        REQUIRE(channels.has_value());
+        auto helper = PduStream { std::move(channels->helper),
+                                  proto::ChannelKind::Control,
+                                  proto::Direction::ToHelper,
+                                  proto::PduLimits {} };
+        auto const before = transport::testing::openDescriptorCount();
+        {
+            auto objects = std::vector<transport::OwnedHandle> {};
+            for ([[maybe_unused]] auto const index: std::views::iota(std::size_t { 0 }, count))
+                objects.push_back(makeObject());
+            REQUIRE(sendWithDescriptors(channels->parent.nativeHandle(), objects));
+        }
+        // With three, Linux itself drops the descriptor that does not fit the buffer as it truncates.
+        CHECK(helper.receive() == std::unexpected(StreamError::Malformed));
+        CHECK_FALSE(helper.takeAttachedHandle());
+        CHECK(transport::testing::openDescriptorCount() == before);
+    }
+}
+
+    #ifdef SO_PASSCRED
+TEST_CASE("PduStream.foreignAncillaryDataIsMalformed", "[vtextension]")
+{
+    // Credentials, which the kernel attaches to every message once the reader asks for them: ancillary data
+    // that is no descriptor.
+    auto channels = makeChannelPair();
+    REQUIRE(channels.has_value());
+    auto const enable = 1;
+    REQUIRE(::setsockopt(channels->helper.nativeHandle(), SOL_SOCKET, SO_PASSCRED, &enable, sizeof(enable))
+            == 0);
+    auto helper = PduStream { std::move(channels->helper),
+                              proto::ChannelKind::Control,
+                              proto::Direction::ToHelper,
+                              proto::PduLimits {} };
+    auto const before = transport::testing::openDescriptorCount();
+    REQUIRE(sendWithDescriptors(channels->parent.nativeHandle(), {}));
+    CHECK(helper.receive() == std::unexpected(StreamError::Malformed));
+    CHECK(transport::testing::openDescriptorCount() == before);
+}
+    #endif
+
+TEST_CASE("PduStream.lanesNeverInstallADescriptor", "[vtextension]")
+{
+    auto channels = makeChannelPair();
+    REQUIRE(channels.has_value());
+    auto lane = PduStream {
+        std::move(channels->helper), proto::ChannelKind::Lane, proto::Direction::ToHelper, proto::PduLimits {}
+    };
+    auto const frame = proto::encodeFrame(proto::Call { .instanceId = 1, .exportOrdinal = 0, .argv = {} });
+    REQUIRE(frame.has_value());
+    auto const before = transport::testing::openDescriptorCount();
+    {
+        auto const object = makeObject();
+        REQUIRE(channels->parent.sendWithHandle(*frame, object.get()).has_value());
+    }
+    auto const received = lane.receive();
+    REQUIRE(received.has_value());
+    CHECK(std::holds_alternative<proto::Call>(*received));
+    CHECK_FALSE(lane.takeAttachedHandle());
+    CHECK(transport::testing::openDescriptorCount() == before);
+}
+
+TEST_CASE("PduStream.claimWithoutADescriptorIsMalformed", "[vtextension]")
+{
+    auto pair = makeControlPair();
+    auto const object = makeObject();
+    // Sent without what the grant attaches: the PDU names a handle that never came.
+    REQUIRE(pair.parent.send(instantiateWith(grantOf(object))).has_value());
+    auto const received = pair.helper.receive();
+    REQUIRE(received.has_value());
+    CHECK(transport::claimGrantedHandle(pair.helper, 0) == std::unexpected(StreamError::Malformed));
+
+    // A descriptor that came is not claimed by a value POSIX never sends.
+    REQUIRE(pair.parent.send(instantiateWith(grantOf(object)), grantOf(object)).has_value());
+    REQUIRE(pair.helper.receive().has_value());
+    CHECK(transport::claimGrantedHandle(pair.helper, 0x1F4) == std::unexpected(StreamError::Malformed));
+}
+#endif

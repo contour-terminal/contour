@@ -4,17 +4,23 @@
 # the helper process link them, and both are always built. On Windows the channel's owner-only pipe DACL
 # needs advapi32.
 
-# What both processes need of the operating system, one source per platform: the channel, the interrupt page and
-# the wake signal.
+# What both processes need of the operating system, one source per platform: the channel, the shared memory
+# objects (the interrupt page and guest memory) and the wake signal.
 set(_transport_sources
     transport/Channel_posix.cpp
     transport/ControlPage_posix.cpp
+    transport/GuestMemoryMapping_posix.cpp
+    transport/HandleGrant_posix.cpp
+    transport/SharedObject_posix.cpp
     transport/WakeSignal_posix.cpp
 )
 if(WIN32)
     set(_transport_sources
         transport/Channel_win32.cpp
         transport/ControlPage_win32.cpp
+        transport/GuestMemoryMapping_win32.cpp
+        transport/HandleGrant_win32.cpp
+        transport/SharedObject_win32.cpp
         transport/WakeSignal_win32.cpp
     )
 endif()
@@ -34,10 +40,17 @@ add_library(vtextension_remote_wire STATIC
     ../BuildInstrumentation.hpp
     transport/Channel.hpp
     transport/ControlPage.hpp
+    transport/GuestMemoryMapping.cpp
+    transport/GuestMemoryMapping.hpp
+    transport/HandleGrant.hpp
     transport/HelperArguments.cpp
     transport/HelperArguments.hpp
+    transport/OwnedHandle.hpp
     transport/PduStream.cpp
     transport/PduStream.hpp
+    transport/SharedObject.cpp
+    transport/SharedObject.hpp
+    transport/SharedObjectName.hpp
     transport/WakeSignal.hpp
     transport/WouldBlock.hpp
     ${_transport_sources}
@@ -127,7 +140,10 @@ if(_process_source)
             process/testing/LaunchedHelper.hpp
             process/testing/RecordingLauncher.hpp
             transport/ControlPage_test.cpp
+            transport/GuestMemoryMapping_test.cpp
+            transport/HandleGrant_test.cpp
             transport/HelperArguments_test.cpp
+            transport/SharedObject_test.cpp
             transport/WakeSignal_test.cpp
         )
         target_link_libraries(vtextension_process_test PRIVATE
@@ -155,6 +171,8 @@ add_library(vtextension_remote STATIC
     RemoteBackend.hpp
     RemoteKindState.cpp
     RemoteKindState.hpp
+    SharedGuestMemory.cpp
+    SharedGuestMemory.hpp
 )
 target_link_libraries(vtextension_remote PUBLIC vtextension vtextension_remote_wire vtextension_remote_process)
 
@@ -194,6 +212,7 @@ if(VTEXTENSION_TESTING AND TARGET vtextension_wasmtime_hosted_engine)
         ../host/HostServer_test.cpp
         RegistryRemote_test.cpp
         RemoteBackend_test.cpp
+        SharedGuestMemory_test.cpp
         testing/RemoteDefaultBackend.cpp
         ${PROJECT_SOURCE_DIR}/src/vtextension/Bundled_test.cpp
         ${PROJECT_SOURCE_DIR}/src/vtextension/ControlImports_test.cpp
@@ -232,6 +251,7 @@ if(VTEXTENSION_TESTING AND TARGET vtextension_wasmtime AND _process_source)
     add_executable(vtextension_helper_test
         ${PROJECT_SOURCE_DIR}/src/vtextension/test_main.cpp
         Helper_test.cpp
+        HostileMemory_test.cpp
         ProcessBackend_test.cpp
         Hostility_test.cpp
         ProcessMeasure_test.cpp

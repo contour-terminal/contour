@@ -26,17 +26,28 @@
 
 #include <wasmtime.h>
 
-#ifndef _WIN32
+#ifdef _WIN32
+    #define WIN32_LEAN_AND_MEAN
+    #include <Windows.h>
+#else
     #include <csignal>
 #endif
 
 #include <vtextension/ExtensionError.hpp>
+#include <vtextension/wasm/BuildInstrumentation.hpp>
 #include <vtextension/wasm/EngineFeatures.hpp>
+#include <vtextension/wasm/host/MemoryProvision.hpp>
+#include <vtextension/wasm/remote/proto/Pdu.hpp>
+#include <vtextension/wasm/remote/transport/GuestMemoryMapping.hpp>
+#include <vtextension/wasm/remote/transport/OwnedHandle.hpp>
+#include <vtextension/wasm/remote/transport/SharedObject.hpp>
 #include <vtextension/wasm/testing/BackendContract.hpp>
 #include <vtextension/wasm/testing/FeatureModules.hpp>
+#include <vtextension/wasm/testing/ProcessModules.hpp>
 #include <vtextension/wasm/testing/RenderMeasurement.hpp>
 #include <vtextension/wasm/wasmtime/WasmtimeEngine.hpp>
 #include <vtextension/wasm/wasmtime/WasmtimeHandles.hpp>
+#include <vtextension/wasm/wasmtime/WasmtimeMemoryCreator.hpp>
 #include <vtextension/wasm/wasmtime/WasmtimeRuntime.hpp>
 
 using vtextension::ExtensionError;
@@ -48,6 +59,8 @@ using vtextension::wasm::RuntimeLimits;
 using vtextension::wasm::wasmtime::KindState;
 using vtextension::wasm::wasmtime::makeKindState;
 using vtextension::wasm::wasmtime::makeWasmtimeEngine;
+using vtextension::wasm::wasmtime::MemorySharing;
+using vtextension::wasm::wasmtime::SignalsGuardBytes;
 using vtextension::wasm::wasmtime::TrapMode;
 using vtextension::wasm::wasmtime::WasmtimeConfig;
 
@@ -211,6 +224,158 @@ class InterruptingHostContext final: public vtextension::wasm::IHostContext
   private:
     vtextension::wasm::IWasmInstance* _target;
 };
+
+namespace host = vtextension::wasm::host;
+namespace proto = vtextension::wasm::remote::proto;
+namespace transport = vtextension::wasm::remote::transport;
+
+/// A guest page.
+constexpr auto GuestPage = proto::WasmPageBytes;
+
+#ifndef _WIN32
+/// Keeps Wasmtime's fatal-signal handlers in front of Catch2's for one case that traps through signals.
+///
+/// Wasmtime installs its handlers once per process, for the first engine trapping through signals.
+/// Catch2 lays its own over whatever is installed when each case starts and puts that back when it ends, so
+/// after the first such case Wasmtime's handlers are gone, and a later case's traps would reach Catch2 and
+/// end the binary. Catch2 is a compiled library here, so CATCH_CONFIG_NO_POSIX_SIGNALS on a test target
+/// cannot turn that off. Made once the case's instance exists (Wasmtime installs its handlers by then, not
+/// when the engine is made), the first one records Wasmtime's handlers, installed over Catch2's; every later
+/// one installs them for its scope and puts Catch2's back after it.
+class EngineSignalHandlers
+{
+  public:
+    EngineSignalHandlers(): _cases { current() }
+    {
+        static auto const engines = current();
+        install(engines);
+    }
+    ~EngineSignalHandlers() { install(_cases); }
+    EngineSignalHandlers(EngineSignalHandlers const&) = delete;
+    EngineSignalHandlers(EngineSignalHandlers&&) = delete;
+    EngineSignalHandlers& operator=(EngineSignalHandlers const&) = delete;
+    EngineSignalHandlers& operator=(EngineSignalHandlers&&) = delete;
+
+  private:
+    /// The signals Wasmtime traps through on POSIX.
+    static constexpr auto TrapSignals = std::array { SIGSEGV, SIGBUS, SIGILL, SIGFPE };
+    using Handlers = std::array<struct sigaction, TrapSignals.size()>;
+
+    /// @return The handlers installed now for each of the trap signals.
+    [[nodiscard]] static Handlers current()
+    {
+        auto handlers = Handlers {};
+        for (auto const index: std::views::iota(std::size_t { 0 }, TrapSignals.size()))
+            sigaction(TrapSignals[index], nullptr, &handlers[index]);
+        return handlers;
+    }
+
+    /// Installs @p handlers for the trap signals.
+    static void install(Handlers const& handlers)
+    {
+        for (auto const index: std::views::iota(std::size_t { 0 }, TrapSignals.size()))
+            sigaction(TrapSignals[index], &handlers[index], nullptr);
+    }
+
+    Handlers _cases; ///< What was installed when the scope began: Catch2's, put back at its end.
+};
+#endif
+
+/// The object the parent grants each instance of a runtime of the contract's limits.
+constexpr auto ContractObjectBytes =
+    proto::memoryObjectBytes(vtextension::wasm::testing::contract::Limits.memoryBytes);
+
+/// @return An engine whose instances run in memory they are provided, of the one kind state of this binary.
+[[nodiscard]] std::unique_ptr<host::IHostedEngine> makeProvidedEngine(TrapMode trapMode = TrapMode::Software)
+{
+    return makeWasmtimeEngine(WasmtimeTraits::kind(),
+                              WasmtimeConfig { .trapMode = trapMode, .memory = MemorySharing::Provided });
+}
+
+/// One instance's memory object as the parent holds it: made, and mapped whole, with only what it granted
+/// committed -- its initial bytes, then each growth it grants -- as Contour commits (SharedGuestMemory). On
+/// Windows a reserved section's pages are committed for the section, not for a view: a page the parent
+/// commits is open in the helper's view too, so committing more than is granted would open the guest's closed
+/// bytes. Pinned in place: its growth requests hold it.
+class GrantedObject
+{
+  public:
+    /// @param bytes The object's size.
+    explicit GrantedObject(uint64_t bytes): _handle { created(bytes) }, _parent { mapped(_handle, bytes) } {}
+
+    GrantedObject(GrantedObject&&) = delete;
+    GrantedObject& operator=(GrantedObject&&) = delete;
+    GrantedObject(GrantedObject const&) = delete;
+    GrantedObject& operator=(GrantedObject const&) = delete;
+    ~GrantedObject() = default;
+
+    /// @return The object's handle, still the parent's.
+    [[nodiscard]] transport::NativeHandle handle() const noexcept { return _handle.get(); }
+
+    /// @return The 32-bit little-endian word at @p address, as the parent's mapping reads it: committed
+    /// bytes.
+    [[nodiscard]] uint32_t wordAt(std::size_t address) const
+    {
+        auto word = uint32_t { 0 };
+        for (auto const index: std::views::iota(std::size_t { 0 }, std::size_t { 4 }))
+            word |= std::to_integer<uint32_t>(_parent.bytes()[address + index]) << (index * 8);
+        return word;
+    }
+
+    /// Commits the object's first @p initialBytes, as Contour does before it grants them.
+    /// @return A provision of the object, mapped as the host maps it.
+    [[nodiscard]] host::MemoryProvision provision(uint64_t objectBytes,
+                                                  uint64_t initialBytes,
+                                                  uint64_t guardBytes,
+                                                  host::GrowRequest grow)
+    {
+        REQUIRE(_parent.commit(0, initialBytes).has_value());
+        auto mapping =
+            transport::GuestMemoryMapping::map(_handle.get(), objectBytes, initialBytes, guardBytes);
+        REQUIRE(mapping.has_value());
+        return host::MemoryProvision { .memory = std::move(*mapping), .grow = std::move(grow) };
+    }
+
+    /// @return A growth request answering every growth with @p status, recording the size each asked for;
+    ///         one it grants is committed by the parent first, then opened, as Contour and the helper do.
+    [[nodiscard]] host::GrowRequest answering(proto::GrowStatus status, std::vector<uint64_t>& asked)
+    {
+        return [this, status, &asked](transport::GuestMemoryMapping& memory, uint64_t bytes) {
+            asked.push_back(bytes);
+            if (status == proto::GrowStatus::Granted && (!_parent.commit(0, bytes) || !memory.open(bytes)))
+                return proto::GrowStatus::Refused;
+            return status;
+        };
+    }
+
+  private:
+    [[nodiscard]] static transport::OwnedHandle created(uint64_t bytes)
+    {
+        auto object = transport::createSharedObject(bytes, transport::SharedObjectUse::GuestMemory);
+        REQUIRE(object.has_value());
+        return std::move(*object);
+    }
+
+    [[nodiscard]] static transport::SharedMapping mapped(transport::OwnedHandle const& handle, uint64_t bytes)
+    {
+        auto mapping = transport::SharedMapping::map(handle.get(), bytes, transport::MapAccess::ReadWrite);
+        REQUIRE(mapping.has_value());
+        return std::move(*mapping);
+    }
+
+    transport::OwnedHandle _handle;
+    transport::SharedMapping _parent;
+};
+
+/// @return What instantiating @p module with @p provision offered is answered with.
+[[nodiscard]] std::expected<std::unique_ptr<vtextension::wasm::IWasmInstance>, ExtensionError>
+instantiateWith(vtextension::wasm::IWasmModule& module,
+                vtextension::wasm::IHostContext& context,
+                host::MemoryProvision provision)
+{
+    auto const scope = host::ProvisionScope { std::move(provision) };
+    return module.instantiate(context);
+}
 
 } // namespace
 
@@ -567,6 +732,307 @@ TEST_CASE("Wasmtime.interruptRacingACallStopsIt", "[wasmtime]")
             ++stopped;
     }
     CHECK(stopped == Rounds);
+}
+
+TEST_CASE("WasmtimeEngine.providedMemoryBacksTheInstance", "[wasmtime]")
+{
+    namespace contract = vtextension::wasm::testing::contract;
+    auto const engine = makeProvidedEngine();
+    CHECK(engine->memoryMode() == proto::MemoryMode::Shared);
+    auto const runtime = contract::createRuntime(*engine);
+    auto const guard = contract::enterThread(*engine);
+    auto const module = contract::load(*runtime, vtextension::wasm::testing::GrowModule);
+    auto object = GrantedObject { ContractObjectBytes };
+    auto asked = std::vector<uint64_t> {};
+    auto context = contract::RecordingHostContext {};
+    auto instance = instantiateWith(
+        *module,
+        context,
+        object.provision(
+            ContractObjectBytes, GuestPage, 0, object.answering(proto::GrowStatus::Granted, asked)));
+    REQUIRE(instance.has_value());
+
+    auto argv = std::array<uint32_t, 2> { 16, 42 };
+    REQUIRE((*instance)->call(contract::functionOf(**instance, "store"), argv).has_value());
+    CHECK(object.wordAt(16) == 42);
+    CHECK(contract::wordAt(**instance, 16) == 42);
+    CHECK(asked.empty());
+}
+
+TEST_CASE("WasmtimeEngine.growthAsksAndOpens", "[wasmtime]")
+{
+    namespace contract = vtextension::wasm::testing::contract;
+    auto const engine = makeProvidedEngine();
+    auto const runtime = contract::createRuntime(*engine);
+    auto const guard = contract::enterThread(*engine);
+    auto const module = contract::load(*runtime, vtextension::wasm::testing::GrowModule);
+    auto object = GrantedObject { ContractObjectBytes };
+    auto context = contract::RecordingHostContext {};
+    auto asked = std::vector<uint64_t> {};
+    constexpr auto Address = static_cast<uint32_t>(GuestPage + 8);
+
+    SECTION("granted")
+    {
+        auto instance = instantiateWith(
+            *module,
+            context,
+            object.provision(
+                ContractObjectBytes, GuestPage, 0, object.answering(proto::GrowStatus::Granted, asked)));
+        REQUIRE(instance.has_value());
+        auto grown = std::array<uint32_t, 1> { 1 };
+        REQUIRE((*instance)->call(contract::functionOf(**instance, "grow"), grown).has_value());
+        CHECK(grown[0] == 1);
+        CHECK(asked == std::vector<uint64_t> { 2 * GuestPage });
+
+        auto argv = std::array<uint32_t, 2> { Address, 7 };
+        REQUIRE((*instance)->call(contract::functionOf(**instance, "store"), argv).has_value());
+        CHECK(object.wordAt(Address) == 7);
+    }
+
+    SECTION("granted without opening")
+    {
+        // A request that says Granted but opened nothing: the memory must not span the unopened bytes.
+        auto grantsOnly = [&asked](transport::GuestMemoryMapping& /*memory*/, uint64_t bytes) {
+            asked.push_back(bytes);
+            return proto::GrowStatus::Granted;
+        };
+        auto instance = instantiateWith(
+            *module, context, object.provision(ContractObjectBytes, GuestPage, 0, grantsOnly));
+        REQUIRE(instance.has_value());
+        auto grown = std::array<uint32_t, 1> { 1 };
+        REQUIRE((*instance)->call(contract::functionOf(**instance, "grow"), grown).has_value());
+        CHECK(grown[0] == 0xFFFF'FFFF);
+        CHECK(asked == std::vector<uint64_t> { 2 * GuestPage });
+        auto const beyond = (*instance)->memory(static_cast<uint32_t>(GuestPage), 1);
+        REQUIRE_FALSE(beyond.has_value());
+        CHECK(beyond.error() == vtextension::wasm::MemoryFailure::OutOfBounds);
+    }
+
+    SECTION("refused")
+    {
+        auto instance = instantiateWith(
+            *module,
+            context,
+            object.provision(
+                ContractObjectBytes, GuestPage, 0, object.answering(proto::GrowStatus::Refused, asked)));
+        REQUIRE(instance.has_value());
+        auto grown = std::array<uint32_t, 1> { 1 };
+        REQUIRE((*instance)->call(contract::functionOf(**instance, "grow"), grown).has_value());
+        CHECK(grown[0] == 0xFFFF'FFFF);
+        CHECK(asked == std::vector<uint64_t> { 2 * GuestPage });
+        auto const beyond = (*instance)->memory(static_cast<uint32_t>(GuestPage), 1);
+        REQUIRE_FALSE(beyond.has_value());
+        CHECK(beyond.error() == vtextension::wasm::MemoryFailure::OutOfBounds);
+
+        // The store past the memory traps, rather than reach the closed page.
+        auto argv = std::array<uint32_t, 2> { Address, 7 };
+        CHECK_FALSE((*instance)->call(contract::functionOf(**instance, "store"), argv).has_value());
+    }
+}
+
+TEST_CASE("WasmtimeEngine.instantiateWithoutProvisionFails", "[wasmtime]")
+{
+    namespace contract = vtextension::wasm::testing::contract;
+    auto const engine = makeProvidedEngine();
+    auto const runtime = contract::createRuntime(*engine);
+    auto const guard = contract::enterThread(*engine);
+    auto const module = contract::load(*runtime, vtextension::wasm::testing::GrowModule);
+    auto context = contract::RecordingHostContext {};
+
+    auto const instance = module->instantiate(context);
+    REQUIRE_FALSE(instance.has_value());
+    CHECK(instance.error() == ExtensionError::InvalidComponent);
+}
+
+TEST_CASE("WasmtimeEngine.provisionMismatchFails", "[wasmtime]")
+{
+    namespace contract = vtextension::wasm::testing::contract;
+    auto const engine = makeProvidedEngine();
+    auto const runtime = contract::createRuntime(*engine);
+    auto const guard = contract::enterThread(*engine);
+    auto const module = contract::load(*runtime, vtextension::wasm::testing::GrowModule);
+    auto context = contract::RecordingHostContext {};
+    auto asked = std::vector<uint64_t> {};
+
+    struct Mismatch
+    {
+        std::string_view what;
+        uint64_t objectBytes;
+        uint64_t initialBytes;
+    };
+    for (auto const& [what, objectBytes, initialBytes]: {
+             Mismatch { .what = "more initial bytes than the module's minimum",
+                        .objectBytes = ContractObjectBytes,
+                        .initialBytes = 2 * GuestPage },
+             Mismatch { .what = "an object other than the runtime's reservation",
+                        .objectBytes = 2 * ContractObjectBytes,
+                        .initialBytes = GuestPage },
+         })
+    {
+        INFO(what);
+        auto object = GrantedObject { objectBytes };
+        auto const instance = instantiateWith(
+            *module,
+            context,
+            object.provision(
+                objectBytes, initialBytes, 0, object.answering(proto::GrowStatus::Granted, asked)));
+        REQUIRE_FALSE(instance.has_value());
+        CHECK(instance.error() == ExtensionError::InvalidComponent);
+    }
+}
+
+TEST_CASE("WasmtimeEngine.reservationAndGuardAreExplicit", "[wasmtime]")
+{
+    // Under software traps; the signalTraps* cases check what signal traps ask for.
+    namespace contract = vtextension::wasm::testing::contract;
+    using vtextension::wasm::wasmtime::testing::lastMemoryRequest;
+    using vtextension::wasm::wasmtime::testing::MemoryRequest;
+    auto const engine = makeProvidedEngine();
+    CHECK(engine->memoryGuardBytes() == 0);
+    auto const runtime = contract::createRuntime(*engine);
+    auto const guard = contract::enterThread(*engine);
+    auto const module = contract::load(*runtime, vtextension::wasm::testing::GrowModule);
+    auto object = GrantedObject { ContractObjectBytes };
+    auto context = contract::RecordingHostContext {};
+    auto asked = std::vector<uint64_t> {};
+    auto const instance = instantiateWith(
+        *module,
+        context,
+        object.provision(
+            ContractObjectBytes, GuestPage, 0, object.answering(proto::GrowStatus::Granted, asked)));
+    CHECK(instance.has_value());
+    CHECK(lastMemoryRequest()
+          == MemoryRequest { .minimum = GuestPage, .reserved = ContractObjectBytes, .guard = 0 });
+}
+
+namespace
+{
+
+#ifdef _WIN32
+/// Whether this runs under wine, which lets a store into a reserved page of a section's view through, as if
+/// it were committed, where Windows faults.
+[[nodiscard]] bool runsUnderWine() noexcept
+{
+    auto* const ntdll = ::GetModuleHandleW(L"ntdll.dll");
+    return ntdll != nullptr && ::GetProcAddress(ntdll, "wine_get_version") != nullptr;
+}
+#endif
+
+/// A store that faults on provided memory under signal traps.
+struct SignalFault
+{
+    std::string_view what;
+    uint64_t initialPages; ///< The memory's initial size, all of it open.
+    uint32_t index;        ///< The store's dynamic address; its static offset is 8.
+};
+
+/// Checks that @p fault traps, on an engine trapping through signals, and that the instance and the process
+/// survive it.
+///
+/// Under signal traps Wasmtime checks an access against the reservation (the object), not the memory's
+/// current size: a store past the open bytes faults in the object's closed pages, which is all that stops it.
+/// A store past the object fails the check and is sent to address 0 (Spectre hardening), which faults too.
+/// Both must be traps the instance survives, not faults that end the process.
+void checkSignalTrap(SignalFault const& fault)
+{
+    namespace contract = vtextension::wasm::testing::contract;
+    INFO(fault.what);
+    auto const engine = makeProvidedEngine(TrapMode::Signals);
+    REQUIRE(engine->memoryGuardBytes() == SignalsGuardBytes);
+    auto const runtime = contract::createRuntime(*engine);
+    auto const guard = contract::enterThread(*engine);
+    constexpr auto ObjectPages = ContractObjectBytes / GuestPage;
+
+    auto const module = runtime->load(ModuleIdentity {},
+                                      assemble(std::format(R"((module
+  (memory (export "memory") {} {})
+  (func (export "store") (param i32 i32) (i32.store (local.get 0) (local.get 1)))
+  (func (export "store-at") (param i32) (i32.store offset=8 (local.get 0) (i32.const 7))))
+)",
+                                                           fault.initialPages,
+                                                           ObjectPages)));
+    REQUIRE(module.has_value());
+    auto object = GrantedObject { ContractObjectBytes };
+    auto context = contract::RecordingHostContext {};
+    auto asked = std::vector<uint64_t> {};
+    auto instance = instantiateWith(**module,
+                                    context,
+                                    object.provision(ContractObjectBytes,
+                                                     fault.initialPages * GuestPage,
+                                                     SignalsGuardBytes,
+                                                     object.answering(proto::GrowStatus::Refused, asked)));
+    REQUIRE(instance.has_value());
+    CHECK(vtextension::wasm::wasmtime::testing::lastMemoryRequest()
+          == vtextension::wasm::wasmtime::testing::MemoryRequest { .minimum = fault.initialPages * GuestPage,
+                                                                   .reserved = ContractObjectBytes,
+                                                                   .guard = SignalsGuardBytes });
+#ifndef _WIN32
+    auto const handlers = EngineSignalHandlers {};
+#endif
+
+    auto argv = std::array<uint32_t, 1> { fault.index };
+    auto const called = (*instance)->call(contract::functionOf(**instance, "store-at"), argv);
+    REQUIRE_FALSE(called.has_value());
+    CHECK(called.error() == vtextension::wasm::CallFailure::Trap);
+
+    auto stored = std::array<uint32_t, 2> { 16, 42 };
+    REQUIRE((*instance)->call(contract::functionOf(**instance, "store"), stored).has_value());
+    CHECK(object.wordAt(16) == 42);
+}
+
+} // namespace
+
+// Two cases, each bringing up its own engine trapping through signals: the second proves that a case after
+// the first still traps through Wasmtime's handlers (EngineSignalHandlers).
+TEST_CASE("WasmtimeEngine.signalTrapsPastTheOpenBytes", "[wasmtime]")
+{
+    if constexpr (vtextension::wasm::ThisBuildInstrumentation
+                  != vtextension::wasm::BuildInstrumentation::None)
+        SKIP("an instrumented build traps in software only");
+#ifdef _WIN32
+    if (runsUnderWine())
+        SKIP("wine lets a store into a reserved page of a section's view through, unlike Windows");
+#endif
+    checkSignalTrap(SignalFault {
+        .what = "past the open bytes", .initialPages = 1, .index = static_cast<uint32_t>(GuestPage) });
+}
+
+TEST_CASE("WasmtimeEngine.signalTrapsPastTheObject", "[wasmtime]")
+{
+    if constexpr (vtextension::wasm::ThisBuildInstrumentation
+                  != vtextension::wasm::BuildInstrumentation::None)
+        SKIP("an instrumented build traps in software only");
+    checkSignalTrap(SignalFault { .what = "past the object",
+                                  .initialPages = ContractObjectBytes / GuestPage,
+                                  .index = static_cast<uint32_t>(ContractObjectBytes - 4) });
+}
+
+TEST_CASE("WasmtimeEngine.privateMemoryIsUnchanged", "[wasmtime]")
+{
+    namespace contract = vtextension::wasm::testing::contract;
+    using vtextension::wasm::wasmtime::testing::lastMemoryRequest;
+    auto const engine =
+        makeWasmtimeEngine(WasmtimeTraits::kind(), WasmtimeConfig { .trapMode = TrapMode::Software });
+    CHECK(engine->memoryMode() == proto::MemoryMode::Copy);
+    CHECK(engine->memoryGuardBytes() == 0);
+    auto const runtime = contract::createRuntime(*engine);
+    auto const guard = contract::enterThread(*engine);
+    auto const module = contract::load(*runtime, vtextension::wasm::testing::GrowModule);
+    auto object = GrantedObject { ContractObjectBytes };
+    auto context = contract::RecordingHostContext {};
+    auto asked = std::vector<uint64_t> {};
+    auto const requestBefore = lastMemoryRequest();
+
+    // A provision offered to an engine that allocates its own memory is neither asked for nor taken.
+    auto const scope = host::ProvisionScope { object.provision(
+        ContractObjectBytes, GuestPage, 0, object.answering(proto::GrowStatus::Refused, asked)) };
+    auto const instance = contract::instantiate(*module, context);
+    auto grown = std::array<uint32_t, 1> { 1 };
+    REQUIRE(instance->call(contract::functionOf(*instance, "grow"), grown).has_value());
+    CHECK(grown[0] == 1);
+    CHECK(asked.empty());
+    CHECK(lastMemoryRequest() == requestBefore);
+    CHECK(host::takeProvision().has_value());
 }
 
 TEST_CASE("Wasmtime.measureRender", "[.measure]")

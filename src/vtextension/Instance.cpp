@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <span>
 #include <string>
@@ -16,6 +17,7 @@
 
 #include <vtextension/CanonicalAbi.hpp>
 #include <vtextension/ControlImports.hpp>
+#include <vtextension/GuestMemoryReads.hpp>
 #include <vtextension/HostBindings.hpp>
 #include <vtextension/StatuslineWorld.hpp>
 
@@ -77,9 +79,9 @@ namespace detail
     }
 } // namespace detail
 
-/// The guest's linear memory as the codec reaches it: every view is bounds-checked by the runtime,
-/// allocations go through the guest's `cabi_realloc` and are checked as well, and what lifting may
-/// spend on the host is bounded per host call.
+/// The guest's linear memory as the codec reaches it: every access is bounds-checked by the runtime, what
+/// lifting reads is copied out once, allocations go through the guest's `cabi_realloc` and are checked as
+/// well, and what lifting may spend on the host is bounded per host call.
 class Instance::GuestMemory final: public abi::IGuestMemory
 {
   public:
@@ -88,18 +90,14 @@ class Instance::GuestMemory final: public abi::IGuestMemory
     /// Gives the next lift the full budget of one host call.
     void resetLiftBudget() noexcept { _liftBudget = _instance._limits.maxHostCallBytes; }
 
-    [[nodiscard]] abi::Result<std::span<std::byte>> view(abi::Address address, uint32_t size) override
+    [[nodiscard]] abi::Result<void> read(abi::Address address, std::span<std::byte> into) override
     {
-        // A guest that names memory it does not have traps; a host that died meanwhile is the host's fault,
-        // and counts as such.
-        return _instance._instance->memory(address, size).transform_error([](wasm::MemoryFailure failure) {
-            switch (failure)
-            {
-                case wasm::MemoryFailure::OutOfBounds: return ExtensionError::Trapped;
-                case wasm::MemoryFailure::HostCrashed: return ExtensionError::HostUnavailable;
-            }
-            return ExtensionError::Trapped;
-        });
+        return detail::readOnce(*this, address, into);
+    }
+
+    [[nodiscard]] abi::Result<std::span<std::byte>> writable(abi::Address address, uint32_t size) override
+    {
+        return detail::guestRange(_instance._instance->memory(address, size));
     }
 
     [[nodiscard]] abi::Result<abi::Address> allocate(uint32_t size, uint32_t alignment) override
@@ -111,7 +109,7 @@ class Instance::GuestMemory final: public abi::IGuestMemory
         auto const address = argv[0];
         if (alignment == 0 || address % alignment != 0)
             return std::unexpected(ExtensionError::Trapped);
-        return view(address, size).transform([&](std::span<std::byte>) { return address; });
+        return writable(address, size).transform([&](std::span<std::byte>) { return address; });
     }
 
     [[nodiscard]] abi::Result<void> chargeLift(uint64_t bytes) override
