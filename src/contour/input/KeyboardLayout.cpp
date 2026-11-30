@@ -275,7 +275,7 @@ namespace
 
 #ifdef _WIN32
     /// Asks the user's active keyboard layout two questions about a virtual key, because the VK codes of the
-    /// OEM punctuation keys are positional: `VK_OEM_1` is ';' on a US keyboard and 'Ö' on a Swedish one.
+    /// OEM punctuation keys are positional: `VK_OEM_1` is ';' on a US keyboard and 'Ã–' on a Swedish one.
     ///
     /// unshiftedKeyOf() runs ToUnicodeEx with a zeroed key state, so the answer is the key's unmodified
     /// character; the US table is the fallback for a key the layout makes no character of.
