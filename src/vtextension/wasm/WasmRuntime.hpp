@@ -79,6 +79,13 @@ enum class CallFailure : uint8_t
     HostCrashed,         ///< The host running the instance died; every later call fails so.
 };
 
+/// Why a view of an instance's memory could not be had.
+enum class MemoryFailure : uint8_t
+{
+    OutOfBounds, ///< A byte of the range lies outside the memory, or the instance has none.
+    HostCrashed, ///< The host running the instance died before it could serve the range.
+};
+
 /// Which host a module runs in. Modules with equal keys share one; an empty key gets a host of its own.
 /// In-process backends ignore it.
 struct ModuleIdentity
@@ -246,8 +253,10 @@ class IWasmInstance
     /// instance, which may grow (and so move) the memory.
     /// @param address The guest address the view starts at.
     /// @param size The view's size in bytes; 0 yields an empty span.
-    /// @return The view; nothing if any byte of it lies outside the memory.
-    [[nodiscard]] virtual std::optional<std::span<std::byte>> memory(uint32_t address, uint32_t size) = 0;
+    /// @return The view; `OutOfBounds` if any byte of it lies outside the memory, `HostCrashed` if the host
+    ///         running the instance died (only from a backend whose instances run in another process).
+    [[nodiscard]] virtual std::expected<std::span<std::byte>, MemoryFailure> memory(uint32_t address,
+                                                                                    uint32_t size) = 0;
 
     /// Stops the call running in the instance, if any, for good: callable from any thread, and final.
     /// Every later call() fails as CallFailure::Interrupted without entering the guest, including when
@@ -278,7 +287,9 @@ class IWasmModule
 
     /// Instantiates the module under the runtime's limits, with WASI preview 1 as the backend provides
     /// it: no arguments, no environment, no preopened directory, and standard streams whose writes
-    /// reach nobody. May run on another prepared thread than the one that loaded the module.
+    /// reach nobody. May run on another prepared thread than the one that loaded the module, and on several
+    /// prepared threads at once: concurrent instantiations of one module neither fail nor disturb one another
+    /// (the panes sharing one compiled extension instantiate it on their own workers).
     ///
     /// A WASI reactor (a module that imports WASI and exports `_initialize`, as every Rust guest built
     /// with Rust 1.100 or newer does) is not initialized here: the backend never runs its `_initialize`,
@@ -340,9 +351,9 @@ class IThreadGuard
 /// about whether a thread is prepared or which generation is current.
 ///
 /// **Threading.** Calls into one instance never overlap, but may come from any prepared thread; a module
-/// may be loaded on one prepared thread and instantiated on another; different instances of one
-/// runtime may run on different threads at once. A runtime with single-entry execution contexts meets
-/// this internally.
+/// may be loaded on one prepared thread and instantiated on another, or on several at once; different
+/// instances of one runtime may run on different threads at once. A runtime with single-entry execution
+/// contexts meets this internally.
 ///
 /// **Synchronous execution.** An export call runs on the calling thread, and every host function it
 /// calls runs synchronously on that same thread before the call returns.

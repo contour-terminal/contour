@@ -16,7 +16,9 @@ set(vtextension_SOURCES
     ExtensionConsent.cpp
     ExtensionGrantStore.cpp
     ExtensionHost.cpp
+    ExtensionRegistry.cpp
     ExtensionWorkerPool.cpp
+    HostBreaker.cpp
     HostState.cpp
     Instance.cpp
     Manifest.cpp
@@ -47,9 +49,11 @@ set(vtextension_HEADERS
     ExtensionGrantStore.hpp
     ExtensionHost.hpp
     ExtensionLimits.hpp
+    ExtensionRegistry.hpp
     ExtensionScheduler.hpp
     ExtensionWorkerPool.hpp
     HostBindings.hpp
+    HostBreaker.hpp
     HostState.hpp
     IHostServices.hpp
     Instance.hpp
@@ -61,8 +65,10 @@ set(vtextension_HEADERS
     StatuslineWorld.hpp
     Surface.hpp
     Utf8.hpp
+    wasm/BackendConfig.hpp
     wasm/DefaultBackend.hpp
     wasm/EngineFeatures.hpp
+    wasm/InstantiationHooks.hpp
     wasm/WasiAllowList.hpp
     wasm/WasmBinary.hpp
     wasm/WasmRuntime.hpp
@@ -109,6 +115,7 @@ if(VTEXTENSION_TESTING)
         ExtensionError_test.cpp
         ExtensionGrantStore_test.cpp
         ExtensionHost_test.cpp
+        ExtensionRegistry_test.cpp
         ExtensionWorkerPool_test.cpp
         HostState_test.cpp
         Instance_test.cpp
@@ -120,6 +127,7 @@ if(VTEXTENSION_TESTING)
         Surface_test.cpp
         Wit_test.cpp
         wasm/WasmBinary_test.cpp
+        wasm/remote/CopyPathMemory_test.cpp
         wasm/remote/proto/Codec_test.cpp
         wasm/remote/transport/Channel_test.cpp
         wasm/remote/transport/PduStream_test.cpp
@@ -167,7 +175,7 @@ if(VTEXTENSION_TESTING)
         message(STATUS "[vtextension] CONTOUR_EXTENSIONS_BUNDLED is OFF: the Rust-guest test cases are compiled out, and SKIP.")
     endif()
     # The tests run real guests, so they link the selected backend; its own tests are added by its directory.
-    target_link_libraries(vtextension_test PRIVATE vtextension_runtime vtextension_remote_wire glaze::glaze core::testing Catch2::Catch2 contour_test_trace)
+    target_link_libraries(vtextension_test PRIVATE vtextension_runtime vtextension_remote vtextension_remote_wire glaze::glaze core::testing Catch2::Catch2 contour_test_trace)
 
     # Compiles the headers other modules include (the GUI, vthost) without glaze on the include path: a public
     # header that pulled in ControlCodec.hpp, or anything else naming glaze, fails to build here, as it would in

@@ -37,6 +37,21 @@ if(WIN32)
     target_link_libraries(vtextension_remote_wire PRIVATE advapi32)
 endif()
 
+# vtextension_remote: the backend that runs extensions in a separate host, over the channels above. It links no
+# engine and starts no process itself: a connector (HostConnector.hpp) the composition root injects does.
+add_library(vtextension_remote STATIC
+    CopyPathMemory.cpp
+    CopyPathMemory.hpp
+    HelperIncarnation.cpp
+    HelperIncarnation.hpp
+    HostConnector.hpp
+    RemoteBackend.cpp
+    RemoteBackend.hpp
+    RemoteKindState.cpp
+    RemoteKindState.hpp
+)
+target_link_libraries(vtextension_remote PUBLIC vtextension vtextension_remote_wire)
+
 option(VTEXTENSION_FUZZING "Builds the extension host protocol's libFuzzer target (Clang only) [default: OFF]" OFF)
 if(VTEXTENSION_FUZZING)
     if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
@@ -59,17 +74,39 @@ if(VTEXTENSION_FUZZING)
 endif()
 
 if(VTEXTENSION_TESTING AND TARGET vtextension_wasmtime_hosted_engine)
-    # The host's server, and (later) the backend that reaches it, driven over real channels on a real engine:
+    # The host's server, and the backend that reaches it, driven over real channels on a real engine:
     # Wasmtime's, the engine a host process runs, reached through its directory's neutral test probe
     # (vtextension_wasmtime_hosted_engine).
+    #
+    # Beside them, the suites vtextension_test runs on the default backend, here composed by
+    # testing/RemoteDefaultBackend.cpp as the remote backend over hosts in this process: their real guests
+    # run through the protocol.
     add_executable(vtextension_remote_test
         ${PROJECT_SOURCE_DIR}/src/vtextension/test_main.cpp
         ../host/ExecutorThread_test.cpp
         ../host/HostServer_test.cpp
+        RegistryRemote_test.cpp
+        RemoteBackend_test.cpp
+        testing/RemoteDefaultBackend.cpp
+        ${PROJECT_SOURCE_DIR}/src/vtextension/Bundled_test.cpp
+        ${PROJECT_SOURCE_DIR}/src/vtextension/ControlImports_test.cpp
+        ${PROJECT_SOURCE_DIR}/src/vtextension/Engine_test.cpp
+        ${PROJECT_SOURCE_DIR}/src/vtextension/ExtensionHost_test.cpp
+        ${PROJECT_SOURCE_DIR}/src/vtextension/ExtensionWorkerPool_test.cpp
+        ${PROJECT_SOURCE_DIR}/src/vtextension/Instance_test.cpp
     )
     target_link_libraries(vtextension_remote_test PRIVATE
-        vtextension vtextension_remote_wire vtextension_host vtextension_wasmtime vtextension_wasmtime_hosted_engine
-        contour::wasmtime core::testing Catch2::Catch2 contour_test_trace)
+        vtextension vtextension_remote vtextension_remote_wire vtextension_host vtextension_wasmtime vtextension_wasmtime_hosted_engine
+        contour::wasmtime glaze::glaze core::testing Catch2::Catch2 contour_test_trace)
+    if(CONTOUR_WASM_GUESTS)
+        # The guests vtextension_test reads, from where it reads them (../../CMakeLists.txt).
+        foreach(_guest IN ITEMS echo hostile sleeper spawner)
+            add_dependencies(vtextension_remote_test ${_guest}_wasm)
+        endforeach()
+        add_dependencies(vtextension_remote_test contour_bundled_extensions)
+        target_compile_definitions(vtextension_remote_test PRIVATE
+            VTEXTENSION_TEST_MODULE_DIR="${VTEXTENSION_TEST_MODULE_DIR}")
+    endif()
     add_test(NAME vtextension_remote_test COMMAND vtextension_remote_test)
     if(NOT WIN32)
         # Catch2's TEST_CASE expands __COUNTER__, which Clang flags as a C2y extension under -Werror.

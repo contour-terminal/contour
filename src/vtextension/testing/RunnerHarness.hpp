@@ -55,7 +55,7 @@ struct LoadedModule
 {
     auto engine = Engine::create(backend, limits);
     REQUIRE(engine.has_value());
-    auto compiled = CompiledExtension::load(**engine, wasm::ModuleIdentity {}, std::move(bytes));
+    auto compiled = CompiledExtension::load(**engine, wasm::ModuleIdentity {}, std::move(bytes), nullptr);
     REQUIRE(compiled.has_value());
     return LoadedModule { .engine = std::move(*engine), .compiled = std::move(*compiled) };
 }
@@ -220,8 +220,8 @@ class RunnerHarness
     }
 
     /// What the harness's engines are created from. First: it outlives every engine its tests retire here.
-    std::unique_ptr<wasm::IWasmBackend> backend = wasm::makeDefaultBackend();
-    ManualScheduler scheduler;
+    std::unique_ptr<wasm::IWasmBackend> backend = wasm::makeDefaultBackend(wasm::BackendConfig {});
+    ManualScheduler scheduler { *backend };
     RetirementCollector retirement;
     InMemoryGrantStore grants;
     RecordingCommandCapture capture;
