@@ -273,7 +273,8 @@ TEST_CASE("Wamr.registrationsRaceLoads", "[threading]")
                     auto const guard = backend->enterThread();
                     if (!guard)
                         return;
-                    auto const module = (*runtime)->load(vtextension::testing::toModule(bytes));
+                    auto const module = (*runtime)->load(vtextension::wasm::ModuleIdentity {},
+                                                         vtextension::testing::toModule(bytes));
                     if (!module)
                         return;
                     auto const imports = (*module)->imports();
@@ -317,7 +318,8 @@ TEST_CASE("Wamr.callsAndTrapsRaceUnloads", "[threading]")
                     return;
                 for ([[maybe_unused]] auto const round: std::views::iota(0, Rounds))
                 {
-                    auto const module = runtime->load(vtextension::testing::toModule(TrapModule));
+                    auto const module = runtime->load(vtextension::wasm::ModuleIdentity {},
+                                                      vtextension::testing::toModule(TrapModule));
                     if (!module)
                         return;
                     auto context = contract::RecordingHostContext {};

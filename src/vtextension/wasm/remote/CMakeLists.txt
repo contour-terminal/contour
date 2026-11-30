@@ -1,0 +1,59 @@
+# vtextension_remote_wire: the protocol Contour speaks with its extension host process, and the channels it
+# travels on. The codec (proto/) is pure bytes-in/PDUs-out and the transport (transport/) is the operating
+# system's byte channels; neither links a WebAssembly engine or vtextension itself, so that both the parent and
+# the helper process link them, and both are always built. On Windows the channel's owner-only pipe DACL
+# needs advapi32.
+
+set(_channel_source transport/Channel_posix.cpp)
+if(WIN32)
+    set(_channel_source transport/Channel_win32.cpp)
+endif()
+
+# The codec's sources, compiled into the library and, with the fuzzer's flags, into the fuzz target below: one
+# list, so that the fuzzer never decodes with a codec the library does not ship.
+set(_codec_sources
+    proto/Codec.cpp
+    proto/Codec.hpp
+    proto/Pdu.hpp
+    proto/PduTable.hpp
+    proto/Wire.hpp
+)
+
+add_library(vtextension_remote_wire STATIC
+    ${_codec_sources}
+    transport/Channel.hpp
+    ${_channel_source}
+    transport/PduStream.cpp
+    transport/PduStream.hpp
+)
+# The codec names the runtime vocabulary (WasmRuntime.hpp, ExtensionError.hpp), which is header-only and
+# std-only: the include path is all it takes.
+target_include_directories(vtextension_remote_wire PUBLIC
+    $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/src>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/include>
+)
+
+if(WIN32)
+    target_link_libraries(vtextension_remote_wire PRIVATE advapi32)
+endif()
+
+option(VTEXTENSION_FUZZING "Builds the extension host protocol's libFuzzer target (Clang only) [default: OFF]" OFF)
+if(VTEXTENSION_FUZZING)
+    if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        message(FATAL_ERROR "VTEXTENSION_FUZZING needs Clang, for -fsanitize=fuzzer.")
+    endif()
+    # Decodes its input as every (direction, channel) pair, and checks that what decodes encodes again to
+    # the same PDU. CI runs the fixed-seed mutation case in vtextension_test instead.
+    #
+    # The codec is compiled into the fuzzer itself, with the fuzzer's coverage instrumentation, rather than
+    # linked from vtextension_remote_wire: the fuzzer is guided by the decoder's branches, and the library
+    # every other target links stays uninstrumented (-fsanitize=fuzzer-no-link there would need the
+    # coverage runtime in each of them).
+    #
+    # Not an OBJECT library both share: the fuzzer's copy needs the fuzzer's compile flags, which the
+    # library's must not have. Both compile _codec_sources, so a new codec source reaches both.
+    add_executable(vtextension_remote_fuzz proto/Codec_fuzz.cpp ${_codec_sources})
+    target_include_directories(vtextension_remote_fuzz PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_compile_options(vtextension_remote_fuzz PRIVATE -fsanitize=fuzzer)
+    target_link_options(vtextension_remote_fuzz PRIVATE -fsanitize=fuzzer)
+endif()
