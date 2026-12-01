@@ -42,6 +42,11 @@ class AltGrTableLayout final: public input::KeyboardLayout
         return _us->win32VirtualKeyOf(key);
     }
 
+    [[nodiscard]] char32_t baseLayoutKeyOf(input::NativeKeyCode key) const noexcept override
+    {
+        return _us->baseLayoutKeyOf(key);
+    }
+
     [[nodiscard]] input::AltGrLevel altGrLevelOf(input::NativeKeyCode key,
                                                  input::ShiftLevel shift) const noexcept override
     {

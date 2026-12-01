@@ -180,6 +180,7 @@ namespace detail
                                                .group = group };
         return vtbackend::KeyIdentity {
             .unshiftedKey = layout.unshiftedKeyOf(nativeKey),
+            .baseLayoutKey = layout.baseLayoutKeyOf(nativeKey),
             .nativeVirtualKey = layout.win32VirtualKeyOf(nativeKey),
         };
     }

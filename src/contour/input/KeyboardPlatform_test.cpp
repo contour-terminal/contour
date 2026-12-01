@@ -37,6 +37,7 @@ struct ExpectedTranslation
     Modifiers chord {};
     LockKeys locks {};
     char32_t unshiftedKey = 0;
+    char32_t baseLayoutKey = 0;
 };
 
 constexpr auto Ctrl = Modifiers { Modifier::Control };
@@ -90,24 +91,18 @@ constexpr auto XkbTranslations = std::array {
     // The keymap's level 0 of keycode 12, not the shifted keysym the event reports.
     ExpectedTranslation { .row = "xkb: Shift+3 under kitty report-all", .text = U"#", .chord = Shift,
                           .unshiftedKey = U'3' },
+    // Keycode 54 is the US keymap's C key, whatever the active layout types there.
+    ExpectedTranslation { .row = "xkb: Ctrl+Cyrillic letter under kitty alternate keys (#2435)",
+                          .text = U"\u0441", .chord = Ctrl, .unshiftedKey = U'\u0441', .baseLayoutKey = U'c' },
 };
 // clang-format on
-
-/// @return The layout the rows are read with: X11 keysyms, with a keymap that knows the number row's '3'.
-[[nodiscard]] contour::input::KeyboardLayout const& xkbLayout()
-{
-    static auto const rows =
-        std::array { contour::input::FixedXkbKey { .keycode = 12, .group = 0, .keysym = 0x33 } };
-    static auto const layout =
-        contour::input::makeXkbKeyboardLayout(contour::input::makeFixedXkbKeymap(rows));
-    return *layout;
-}
 
 } // namespace
 
 TEST_CASE("the Xkb platform reproduces today's Linux translation", "[input][platform]")
 {
-    auto const platform = contour::input::makeKeyboardPlatform(KeyboardPlatformKind::Xkb, {}, xkbLayout());
+    auto const platform = contour::input::makeKeyboardPlatform(
+        KeyboardPlatformKind::Xkb, {}, contour::test::xkbCharacterizationLayout());
 
     for (auto const& row: contour::test::keyCharacterizationRows())
     {
@@ -124,6 +119,7 @@ TEST_CASE("the Xkb platform reproduces today's Linux translation", "[input][plat
         CHECK(event.modifiers.chord == expected->chord);
         CHECK(event.modifiers.locks == expected->locks);
         CHECK(event.identity.unshiftedKey == expected->unshiftedKey);
+        CHECK(event.identity.baseLayoutKey == expected->baseLayoutKey);
         CHECK(event.appModifier == contour::input::AppModifier::Absent);
         CHECK(event.type == row.event.type);
     }
@@ -134,7 +130,8 @@ TEST_CASE("an event the platform cannot translate is reported unhandled", "[inpu
     for (auto const kind:
          { KeyboardPlatformKind::Xkb, KeyboardPlatformKind::Win32, KeyboardPlatformKind::Mac })
     {
-        auto const platform = contour::input::makeKeyboardPlatform(kind, {}, xkbLayout());
+        auto const platform =
+            contour::input::makeKeyboardPlatform(kind, {}, contour::test::xkbCharacterizationLayout());
         auto const event = platform->normalize({ .qtKey = Qt::Key_unknown });
         CHECK(!event.key);
         CHECK(event.text.empty());
@@ -144,7 +141,8 @@ TEST_CASE("an event the platform cannot translate is reported unhandled", "[inpu
 
 TEST_CASE("an input method commit is text, unmodified", "[input][platform]")
 {
-    auto const platform = contour::input::makeKeyboardPlatform(KeyboardPlatformKind::Xkb, {}, xkbLayout());
+    auto const platform = contour::input::makeKeyboardPlatform(
+        KeyboardPlatformKind::Xkb, {}, contour::test::xkbCharacterizationLayout());
     auto const event = platform->normalize({ .qtKey = 0,
                                              .text = U"日本",
                                              .qtModifiers = contour::test::keybits::Shift,
@@ -162,7 +160,7 @@ TEST_CASE("an input method commit carries the lock keys its capture sampled", "[
     using contour::input::KeyEventOrigin;
     using namespace contour::test::keybits;
     auto const commitWith = [](KeyboardPlatformKind kind, uint32_t nativeModifiers) {
-        return contour::input::makeKeyboardPlatform(kind, {}, xkbLayout())
+        return contour::input::makeKeyboardPlatform(kind, {}, contour::test::xkbCharacterizationLayout())
             ->normalize({ .text = U"x",
                           .nativeModifiers = nativeModifiers,
                           .origin = KeyEventOrigin::InputMethodCommit });
@@ -179,7 +177,8 @@ TEST_CASE("an input method commit carries the lock keys its capture sampled", "[
 
 TEST_CASE("a release keeps its type through the platform", "[input][platform]")
 {
-    auto const platform = contour::input::makeKeyboardPlatform(KeyboardPlatformKind::Xkb, {}, xkbLayout());
+    auto const platform = contour::input::makeKeyboardPlatform(
+        KeyboardPlatformKind::Xkb, {}, contour::test::xkbCharacterizationLayout());
     auto const event =
         platform->normalize({ .qtKey = Qt::Key_Up, .type = vtbackend::KeyboardEventType::Release });
     CHECK(event.key == Key::UpArrow);
