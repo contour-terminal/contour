@@ -10,6 +10,7 @@
 #include <vtbackend/graphics/KittyPlaceholders.hpp>
 #include <vtbackend/graphics/MessageParser.hpp>
 #include <vtbackend/graphics/SixelParser.hpp>
+#include <vtbackend/graphics/SixelPiece.hpp>
 #include <vtbackend/graphics/regis/ReGISContext.hpp>
 #include <vtbackend/graphics/regis/ReGISParser.hpp>
 #include <vtbackend/graphics/regis/ReGISRasterizer.hpp>
@@ -3152,44 +3153,269 @@ void Screen::logImageDroppedForUnknownCellSize(std::string_view kind, ImageSize 
         "Dropping a {} image of {}: the cell size in pixels is not known (logged once).", kind, pixelSize);
 }
 
-void Screen::sixelImage(ImageSize pixelSize, LineOffset lastBandTop, Image::Data&& rgbaData)
+std::optional<Screen::SixelSurface> Screen::sixelSurface() const
 {
-    // Dropped while the cell size is not known, and the log says so.
-    auto const extent = cellsCovering(pixelSize, _terminal->cellPixelSize());
-    if (!extent)
+    auto const cellSize = _terminal->cellPixelSize();
+    if (cellSize.area() == 0)
+        return std::nullopt;
+
+    // With sixel scrolling disabled, the active position begins at the upper left corner of the graphics page
+    // (VT340 manual, vol. 2, §14.4.2); enabled, at that of the text cursor (§14.4.1). The manual knows the
+    // bottom margin of the graphics page only, and does not say what the text margins (DECSTBM, DECSLRM) mean
+    // to an image. On a VT340 the DECSTBM margins bound it, and one that starts below them is not drawn
+    // (https://github.com/hackerb9/vt340test/blob/main/j4james/margin_clipping.sh). Here the
+    // DECSLRM margins do the same.
+    auto const scrolls =
+        _terminal->isModeEnabled(DECMode::NoSixelScrolling) ? SixelScrolls::No : SixelScrolls::Yes;
+    auto const page = Margin {
+        .vertical = { .from = LineOffset(0), .to = boxed_cast<LineOffset>(pageSize().lines) - 1 },
+        .horizontal = { .from = ColumnOffset(0), .to = boxed_cast<ColumnOffset>(pageSize().columns) - 1 },
+    };
+    auto const bounds = scrolls == SixelScrolls::Yes ? margin() : page;
+    auto const origin = scrolls == SixelScrolls::Yes ? realCursorPosition() : CellLocation {};
+    if (!bounds.horizontal.contains(origin.column) || origin.line > bounds.vertical.to)
+        return std::nullopt;
+
+    return SixelSurface { .scrolls = scrolls,
+                          .bounds = bounds,
+                          .origin = origin,
+                          .lines = boxed_cast<LineCount>(bounds.vertical.to - origin.line) + 1,
+                          .columns = boxed_cast<ColumnCount>(bounds.horizontal.to - origin.column) + 1,
+                          .cellSize = cellSize };
+}
+
+ImageSize Screen::SixelSurface::pixels() const noexcept
+{
+    return cellSize * PageSize { .lines = lines, .columns = columns };
+}
+
+void Screen::sixelImage(SixelImageBuilder& builder)
+{
+    if (_terminal->cellPixelSize().area() == 0)
     {
-        logImageDroppedForUnknownCellSize("sixel", pixelSize);
+        // Dropped while the cell size is not known, and the log says so.
+        logImageDroppedForUnknownCellSize("sixel", builder.size());
         return;
     }
-    auto const autoScrollAtBottomMargin = !_terminal->isModeEnabled(DECMode::NoSixelScrolling);
-    auto const topLeft = autoScrollAtBottomMargin ? logicalCursorPosition() : CellLocation {};
+    if (auto const surface = sixelSurface())
+        placeSixel(
+            *surface,
+            builder.takeAll(builder.background(surface->pixels(), surface->cellSize.height, surface->scrolls),
+                            surface->cellSize));
+}
 
-    auto const alignmentPolicy = ImageAlignment::TopStart;
-    auto const resizePolicy = ImageResize::ResizeToFit;
+void Screen::sixelImageFull(SixelImageBuilder& builder)
+{
+    // Without scrolling, "the terminal ignores any commands that attempt to advance the active position below
+    // the bottom margin" (VT340 manual, vol. 2, §14.4.2).
+    auto const surface = sixelSurface();
+    if (!surface || surface->scrolls == SixelScrolls::No)
+        return;
+    auto piece = builder.takeRows(
+        builder.background(surface->pixels(), surface->cellSize.height, surface->scrolls), surface->cellSize);
+    if (!piece)
+        return;
+    // The cursor ends up on the row the new band starts on, which is the first row of what is left, so the
+    // next piece goes on from there.
+    placeSixel(*surface, std::move(*piece));
+    // What is on the grid already must not be drawn again by a replay of the string.
+    _terminal->abandonInFlightTail();
+}
 
-    auto const imageOffset = PixelCoordinate {};
-    auto const imageSize = pixelSize;
+namespace
+{
+    /// The pixels an earlier image shows in a cell, if a sixel drawn over it keeps them: those of an image
+    /// that, like a sixel, belongs to the cell. A kitty placement can be deleted or animated and a ReGIS
+    /// picture redrawn, so neither may be baked into another image.
+    [[nodiscard]] std::optional<Image::Data> pixelsToKeep(std::shared_ptr<ImageFragment> const& fragment,
+                                                          ImageSize cellSize)
+    {
+        if (!fragment)
+            return std::nullopt;
+        auto const& raster = fragment->rasterizedImage();
+        if (raster.layer() != ImageLayer::Replace || raster.origin() != ImageOrigin::Cursor
+            || raster.image().format() != ImageFormat::RGBA)
+            return std::nullopt;
+        return raster.fragment(fragment->offset(), cellSize);
+    }
 
-    shared_ptr<Image const> const imageRef = uploadImage(ImageFormat::RGBA, pixelSize, std::move(rgbaData));
-    renderImage(imageRef,
-                topLeft,
-                *extent,
-                imageOffset,
-                imageSize,
-                alignmentPolicy,
-                resizePolicy,
-                autoScrollAtBottomMargin,
-                autoScrollAtBottomMargin ? ImageCursorPolicy::OnLastImageRow : ImageCursorPolicy::Stay);
+    /// @return where the cell at @p line and @p column is in a list of @p cells, line by line.
+    [[nodiscard]] size_t cellIndex(GridSize cells, LineOffset line, ColumnOffset column) noexcept
+    {
+        return (unbox<size_t>(line) * unbox<size_t>(cells.columns)) + unbox<size_t>(column);
+    }
 
-    // Sixel display mode (DECSDM) draws from the home position and leaves the text cursor where it was:
-    // with sixel scrolling disabled "the text cursor does not change" (VT340 manual, vol. 2, §14.4.2).
-    if (!autoScrollAtBottomMargin)
+    auto constexpr OneCell = GridSize { .lines = LineCount(1), .columns = ColumnCount(1) };
+} // namespace
+
+struct Screen::SixelDrawing
+{
+    SixelSurface surface;
+    SixelBackground background;
+    GridSize cells;                           ///< The cells that have pixels of the piece.
+    std::vector<CellOpacity> opacity;         ///< How much of each of them the piece paints.
+    shared_ptr<RasterizedImage const> raster; ///< Those pixels, if there are any.
+
+    /// @return how much of a cell the piece paints, given by its line and column in the piece.
+    [[nodiscard]] CellOpacity opacityAt(LineOffset line, ColumnOffset column) const noexcept;
+};
+
+shared_ptr<RasterizedImage const> Screen::rasterizeSixel(ImageSize size,
+                                                         Image::Data&& data,
+                                                         GridSize span,
+                                                         ImageSize cellSize)
+{
+    // The pixels are whole cells, so stretching them to their cells draws each cell's pixels into that cell:
+    // unscaled, unless the cell has changed size since or is drawn at another, and never enlarged to fill a
+    // partly covered cell.
+    return make_shared<RasterizedImage const>(uploadImage(ImageFormat::RGBA, size, std::move(data)),
+                                              ImageAlignment::TopStart,
+                                              ImageResize::StretchToFill,
+                                              RGBAColor { 0, 0, 0, 0 },
+                                              span,
+                                              cellSize);
+}
+
+std::vector<CellOpacity> Screen::keepImagesBelow(SixelSurface const& surface, SixelPiece& piece)
+{
+    // "Pixel positions specified as 0 remain at their current color" (VT340 manual, vol. 2, §14.2.1): where
+    // the image is transparent, what an earlier one shows stays. A cell it paints nothing in is left alone,
+    // one it paints in part takes the earlier image's pixels over. Only lines on the page can have any: what
+    // scrolls in is blank.
+    auto const cells = piece.cells(surface.cellSize);
+    auto result = std::vector<CellOpacity>(unbox<size_t>(cells.lines) * unbox<size_t>(cells.columns));
+    for (auto const line: core::views::iotaAs<LineOffset>(*cells.lines))
+        for (auto const column: core::views::iotaAs<ColumnOffset>(*cells.columns))
+        {
+            auto const pixels = piece.cell(line, column, surface.cellSize);
+            auto const opacity = pixels.opacity();
+            result[cellIndex(cells, line, column)] = opacity;
+
+            auto const isOnPage = line < boxed_cast<LineOffset>(surface.lines)
+                                  && column < boxed_cast<ColumnOffset>(surface.columns);
+            if (opacity != CellOpacity::Partial || !isOnPage)
+                continue;
+            auto const fragment =
+                at(surface.origin.line + line, surface.origin.column + column).imageFragment();
+            if (auto const below = pixelsToKeep(fragment, surface.cellSize))
+                pixels.underlay(*below,
+                                piece.background.within(
+                                    unbox<unsigned>(column), unbox<unsigned>(line), surface.cellSize));
+        }
+    return result;
+}
+
+void Screen::eraseForSixel(CellLocation position,
+                           SixelBackground const& part,
+                           CellOpacity opacity,
+                           ImageSize cellSize)
+{
+    auto cell = at(position);
+    if (part.coversCell(cellSize))
+    {
+        // Only this cell's image goes: a wide or tall character may reach to where there is no background.
+        eraseTextAt(position);
+        cell.clearImageFragment();
+        if (_cursor.hyperlink != HyperlinkId {})
+            cell.setHyperlink(_cursor.hyperlink);
+        return;
+    }
+    // Of a cell covered in part there is no text to erase a part of, only pixels of an earlier image. What is
+    // not covered stays, but text the earlier image hid must not come to light.
+    auto below = pixelsToKeep(cell.imageFragment(), cellSize);
+    if (!below)
+        return;
+    auto const pixelsOf = [&](Image::Data& data) {
+        return SixelCellPixels { data, OneCell.columns, LineOffset(0), ColumnOffset(0), cellSize };
+    };
+    if (pixelsOf(*below).opacity() == CellOpacity::Opaque)
+        eraseTextAt(position);
+    // keepImagesBelow() has put what stays into the image already, if that paints the cell.
+    if (opacity != CellOpacity::Transparent)
+        return;
+    auto pixels = Image::Data(below->size());
+    pixelsOf(pixels).underlay(*below, part);
+    cell.setImageFragment(rasterizeSixel(cellSize, std::move(pixels), OneCell, cellSize), {});
+}
+
+CellOpacity Screen::SixelDrawing::opacityAt(LineOffset line, ColumnOffset column) const noexcept
+{
+    return line < boxed_cast<LineOffset>(cells.lines) && column < boxed_cast<ColumnOffset>(cells.columns)
+               ? opacity[cellIndex(cells, line, column)]
+               : CellOpacity::Transparent;
+}
+
+void Screen::eraseSixelLine(SixelDrawing const& drawing, LineOffset imageLine, LineOffset line)
+{
+    // The background is the cell's own, so whatever is behind the page shows there and a changed palette
+    // applies: covering a cell is erasing it. Behind opaque pixels that would not be seen.
+    for (auto const column: core::views::iotaAs<ColumnOffset>(*drawing.surface.columns))
+    {
+        auto const cellSize = drawing.surface.cellSize;
+        auto const part =
+            drawing.background.within(unbox<unsigned>(column), unbox<unsigned>(imageLine), cellSize);
+        if (part.empty())
+            break; // nor does it cover what is right of here
+        if (auto const opacity = drawing.opacityAt(imageLine, column); opacity != CellOpacity::Opaque)
+            eraseForSixel(
+                { .line = line, .column = drawing.surface.origin.column + column }, part, opacity, cellSize);
+    }
+    notePlaceholderRowChanged(line);
+}
+
+void Screen::drawSixelLine(SixelDrawing const& drawing, LineOffset imageLine, LineOffset line)
+{
+    for (auto const column:
+         core::views::iotaAs<ColumnOffset>(std::min(*drawing.surface.columns, *drawing.cells.columns)))
+    {
+        if (drawing.opacityAt(imageLine, column) == CellOpacity::Transparent)
+            continue;
+        auto cell = at(line, drawing.surface.origin.column + column);
+        cell.setImageFragment(drawing.raster, { .line = imageLine, .column = column });
+        // A cell's own hyperlink stays: an image is drawn over the text, it does not replace it.
+        if (_cursor.hyperlink != HyperlinkId {})
+            cell.setHyperlink(_cursor.hyperlink);
+    }
+}
+
+void Screen::placeSixel(SixelSurface const& surface, SixelPiece piece)
+{
+    auto const cellHeight = unbox<unsigned>(surface.cellSize.height);
+    auto drawing = SixelDrawing { .surface = surface,
+                                  .background = piece.background,
+                                  .cells = piece.cells(surface.cellSize),
+                                  .opacity = keepImagesBelow(surface, piece),
+                                  .raster = nullptr };
+    if (!piece.data.empty())
+        drawing.raster = rasterizeSixel(piece.size, std::move(piece.data), drawing.cells, surface.cellSize);
+
+    for (auto const line: core::views::iotaAs<LineOffset>(*surface.lines))
+    {
+        eraseSixelLine(drawing, line, surface.origin.line + line);
+        drawSixelLine(drawing, line, surface.origin.line + line);
+    }
+
+    // With sixel scrolling disabled "the text cursor does not change" (VT340 manual, vol. 2, §14.4.2).
+    if (surface.scrolls == SixelScrolls::No)
         return;
 
-    // An image that covers no cell is not drawn, so renderImage() left the cursor where it was rather than
-    // on a last image row the band row below could be measured from.
-    if (extent->lines == LineCount(0) || extent->columns == ColumnCount(0))
-        return;
+    auto const bottom = surface.bounds.vertical.to;
+    auto const linesToScroll =
+        sixelLinesToScroll({ .available = unbox<uint64_t>(surface.lines) * cellHeight,
+                             .height = unbox<uint64_t>(surface.bounds.vertical.length()) * cellHeight,
+                             .cellHeight = cellHeight },
+                           piece.lastBandTop,
+                           piece.bandHeight);
+
+    // Line by line, so that what leaves the page reaches the scrollback with its part of the image.
+    if (linesToScroll > LineCount(0))
+        placeCursor({ .line = bottom, .column = surface.origin.column });
+    for (auto const scrolled: core::views::iotaAs<LineOffset>(*linesToScroll))
+    {
+        linefeed(surface.origin.column);
+        eraseSixelLine(drawing, boxed_cast<LineOffset>(surface.lines) + scrolled, bottom);
+        drawSixelLine(drawing, boxed_cast<LineOffset>(surface.lines) + scrolled, bottom);
+    }
 
     // With sixel scrolling enabled, leaving sixel mode sets "the text cursor ... to the current sixel
     // cursor position" (VT340 manual, vol. 2, §14.4.1,
@@ -3200,20 +3426,17 @@ void Screen::sixelImage(ImageSize pixelSize, LineOffset lastBandTop, Image::Data
     // A band can begin a row above the image's bottom edge: with 20-pixel cells, a 21-pixel image covers
     // two rows, but its last band begins at pixel 18, in the first. The cursor then ends a row higher,
     // as measured on a real VT340 (https://github.com/hackerb9/vt340test/blob/main/glitches.md).
-    //
-    // renderImage() left the cursor on the image's last row, which scrolling may have moved to the bottom
-    // margin, so the image's top is found from there. After a trailing Graphics New Line the last band
-    // begins below the image, and the cursor moves down to it with line feeds, scrolling at the bottom
-    // margin as sixel scrolling does.
-    auto const lastImageRow = logicalCursorPosition().line;
-    auto const imageTop = lastImageRow - (boxed_cast<LineOffset>(extent->lines) - 1);
-    auto const bandRow = LineOffset::cast_from(unbox(lastBandTop) / unbox(_terminal->cellPixelSize().height));
-    auto const targetRow = imageTop + bandRow;
-    if (targetRow <= lastImageRow)
-        moveCursorTo(std::max(targetRow, LineOffset(0)), topLeft.column);
-    else
-        for ([[maybe_unused]] auto const _: core::times(unbox(targetRow - lastImageRow)))
-            linefeed(topLeft.column);
+    auto const bandLine = LineOffset::cast_from(piece.lastBandTop / cellHeight);
+    auto const imageTop = surface.origin.line - boxed_cast<LineOffset>(linesToScroll);
+    placeCursor(
+        { .line = std::clamp(imageTop + bandLine, LineOffset(0), bottom), .column = surface.origin.column });
+}
+
+void Screen::placeCursor(CellLocation position)
+{
+    _cursor.wrapPending = false;
+    _cursor.position = clampToScreen(position);
+    updateCursorIterator();
 }
 
 shared_ptr<Image const> Screen::uploadImage(ImageFormat format, ImageSize imageSize, Image::Data&& pixmap)
@@ -3241,14 +3464,24 @@ void Screen::renderImage(shared_ptr<Image const> image,
     gridSize.lines = std::max(gridSize.lines, LineCount(0));
     gridSize.columns = std::max(gridSize.columns, ColumnCount(0));
 
-    auto const linesAvailable = pageSize().lines - topLeft.line.as<LineCount>();
+    // An image that scrolls does so at the bottom margin, as text would, unless it starts below it. @p
+    // topLeft is a place on the page, whatever the origin mode, and so is everything worked out from it.
+    auto const bottom = autoScroll && topLeft.line <= margin().vertical.to
+                            ? margin().vertical.to
+                            : boxed_cast<LineOffset>(pageSize().lines) - 1;
+    auto const linesAvailable = boxed_cast<LineCount>(bottom - topLeft.line) + 1;
     auto const linesToBeRendered = std::min(gridSize.lines, linesAvailable);
     auto const columnsAvailable = pageSize().columns - topLeft.column;
     auto const columnsToBeRendered = ColumnCount(std::min(columnsAvailable, gridSize.columns));
-    auto const gapColor = RGBAColor { vtbackend::apply(_terminal->colorPalette(),
-                                                       _cursor.graphicsRendition.backgroundColor,
-                                                       ColorTarget::Background,
-                                                       ColorMode::Normal) };
+    // What the image leaves free of its cells is painted in the background it was placed with. The default
+    // background is left to the cells instead: a background image or a translucent window shows through
+    // there, where an opaque fill would stand out as a border along the image.
+    auto const background = _cursor.graphicsRendition.backgroundColor;
+    auto const gapColor =
+        isDefaultColor(background)
+            ? RGBAColor { 0, 0, 0, 0 }
+            : RGBAColor { vtbackend::apply(
+                  _terminal->colorPalette(), background, ColorTarget::Background, ColorMode::Normal) };
 
     auto const rasterizedImage = make_shared<RasterizedImage>(std::move(image),
                                                               alignmentPolicy,
@@ -3260,13 +3493,6 @@ void Screen::renderImage(shared_ptr<Image const> image,
                                                               imageOffset,
                                                               imageSize,
                                                               kittyPlacementId);
-
-    // Where the cursor goes, relative to the image's top row: below the rendered rows, or on the last.
-    auto const goesBelowImage =
-        cursorPolicy == ImageCursorPolicy::BelowImage || cursorPolicy == ImageCursorPolicy::OnLastImageRow;
-    auto const cursorLineOffset = cursorPolicy == ImageCursorPolicy::OnLastImageRow
-                                      ? boxed_cast<LineOffset>(linesToBeRendered) - 1
-                                      : boxed_cast<LineOffset>(linesToBeRendered);
 
     // Both extents have to be positive before the grid is walked: the iterator's makeOffset() divides
     // by the column count, which a cursor sitting in the pending-wrap column reduces to zero.
@@ -3284,8 +3510,8 @@ void Screen::renderImage(shared_ptr<Image const> image,
         {
             case ImageCursorPolicy::Stay: break;
             case ImageCursorPolicy::BelowImage:
-            case ImageCursorPolicy::OnLastImageRow:
-                moveCursorTo(topLeft.line + cursorLineOffset, topLeft.column);
+                placeCursor({ .line = topLeft.line + boxed_cast<LineOffset>(linesToBeRendered),
+                              .column = topLeft.column });
                 break;
             case ImageCursorPolicy::AdvancePastImage:
                 advanceCursorPastImage(
@@ -3299,6 +3525,8 @@ void Screen::renderImage(shared_ptr<Image const> image,
     if (linesToBeRendered != gridSize.lines && autoScroll)
     {
         auto const remainingLineCount = gridSize.lines - linesToBeRendered;
+        // Where line feeds scroll, rather than only move the cursor.
+        placeCursor({ .line = bottom, .column = topLeft.column });
         for (auto const lineOffset: core::times(*remainingLineCount))
         {
             linefeed(topLeft.column);
@@ -3307,19 +3535,23 @@ void Screen::renderImage(shared_ptr<Image const> image,
                 auto const fragOffset =
                     CellLocation { .line = boxed_cast<LineOffset>(linesToBeRendered) + lineOffset,
                                    .column = columnOffset };
-                auto cell = at(boxed_cast<LineOffset>(pageSize().lines) - 1, topLeft.column + columnOffset);
+                auto cell = at(bottom, topLeft.column + columnOffset);
                 cell.setImageFragment(rasterizedImage, fragOffset);
                 cell.setHyperlink(_cursor.hyperlink);
             };
         }
-        // After auto-scroll, the cursor is on the last image row, where OnLastImageRow wants it.
         if (cursorPolicy == ImageCursorPolicy::BelowImage)
             linefeed(topLeft.column);
+        else
+            // It stays on the text it was on, as long as that is on the page.
+            placeCursor(
+                { .line = std::max(topLeft.line - boxed_cast<LineOffset>(remainingLineCount), LineOffset(0)),
+                  .column = topLeft.column });
     }
 
     // Move ANSI text cursor to the correct column after image placement.
-    if (goesBelowImage)
-        moveCursorToColumn(topLeft.column);
+    if (cursorPolicy == ImageCursorPolicy::BelowImage)
+        placeCursor({ .line = _cursor.position.line, .column = topLeft.column });
 }
 
 namespace
@@ -5731,14 +5963,9 @@ std::optional<MulticellBlock> Screen::multicellBlockAt(CellLocation position) co
     return MulticellBlock { .origin = origin, .columns = columns, .rows = rows };
 }
 
-void Screen::eraseMulticellBlockAt(CellLocation position)
+template <typename Visitor>
+void Screen::forEachCellOf(MulticellBlock const& block, Visitor visit)
 {
-    // Half a glyph is not a thing that can be drawn, so touching any part of a block destroys all of
-    // it. kitty's nuke_multicell_char_at() does the same.
-    auto const block = multicellBlockAt(position);
-    if (!block)
-        return;
-
     // The extent to erase is the BLOCK's, so the only legitimate bound on it is the page. Stopping at
     // lastWritableColumn() bounded the erase by the cursor's margins instead: a block reaching past
     // the current right margin -- trivially arranged by writing it, then narrowing the margins with
@@ -5746,9 +5973,9 @@ void Screen::eraseMulticellBlockAt(CellLocation position)
     // continuation flag and its scale while the head that explained them was gone. Those are exactly
     // the orphans this function exists to prevent, created by the cleanup itself.
     auto const lastColumn = boxed_cast<ColumnOffset>(pageSize().columns) - 1;
-    for (auto const row: std::views::iota(0, block->rows))
+    for (auto const row: std::views::iota(0, block.rows))
     {
-        auto const lineOffset = block->origin.line + LineOffset::cast_from(row);
+        auto const lineOffset = block.origin.line + LineOffset::cast_from(row);
         if (lineOffset >= boxed_cast<LineOffset>(pageSize().lines))
             break;
         // changingLineAt, because multicellBlockAt() deliberately walks up into the SCROLLBACK to
@@ -5758,14 +5985,31 @@ void Screen::eraseMulticellBlockAt(CellLocation position)
         // to a daemon-attached client, which kept rendering the destroyed top half of the block in
         // its scrollback for good, while the local window showed it correctly.
         auto& target = grid().changingLineAt(lineOffset);
-        for (auto const i: std::views::iota(0, block->columns))
+        for (auto const i: std::views::iota(0, block.columns))
         {
-            auto const column = block->origin.column + ColumnOffset::cast_from(i);
+            auto const column = block.origin.column + ColumnOffset::cast_from(i);
             if (column > lastColumn)
                 break;
-            target.useCellAt(column).reset(_cursor.graphicsRendition);
+            visit(target.useCellAt(column));
         }
     }
+}
+
+void Screen::eraseMulticellBlockAt(CellLocation position)
+{
+    // Half a glyph is not a thing that can be drawn, so touching any part of a block destroys all of
+    // it. kitty's nuke_multicell_char_at() does the same.
+    if (auto const block = multicellBlockAt(position))
+        forEachCellOf(*block, [this](CellProxy cell) { cell.reset(_cursor.graphicsRendition); });
+}
+
+void Screen::eraseTextAt(CellLocation position)
+{
+    auto cell = at(position);
+    if (cellCouldBelongToMulticell(cell))
+        if (auto const block = multicellBlockAt(position))
+            forEachCellOf(*block, [](CellProxy part) { part.resetKeepingImage(); });
+    cell.resetKeepingImage();
 }
 
 bool Screen::cellCouldBelongToMulticell(ConstCellProxy cell) noexcept
@@ -9629,7 +9873,13 @@ unique_ptr<ParserExtension> Screen::hookSixel(Sequence const& seq)
     auto const pa = seq.paramOr(0, 1);
     auto const pb = seq.paramOr(1, 2);
 
-    auto const transparentBackground = pb == 1;
+    // P2 0 and 2 (and an omitted one) set the pixels specified as 0 to "the current background color"; with 1
+    // they "remain at their current color" (VT340 manual, vol. 2, §14.2.1). On a VT340 the background is
+    // color map entry 0, and text has the same one
+    // (https://github.com/hackerb9/vt340test/blob/main/j4james/color_selection.sh). Here text has a
+    // background of its own, and the image is erased to that. In reverse screen mode it is therefore the
+    // reversed one, where a VT340 keeps to entry 0.
+    auto const backgroundSelect = pb == 1 ? SixelBackgroundSelect::Keep : SixelBackgroundSelect::Erase;
 
     // A string drawing with the shared registers redefines them as it goes: a replay of it after a state
     // handover starts from them as they are now.
@@ -9639,16 +9889,16 @@ unique_ptr<ParserExtension> Screen::hookSixel(Sequence const& seq)
     _sixelImageBuilder = make_unique<SixelImageBuilder>(
         _terminal->maxImageSize(),
         SixelAspectRatio { .vertical = sixelAspectVertical(pa), .horizontal = 1 },
-        transparentBackground ? RGBAColor { 0, 0, 0, 0 } : _terminal->colorPalette().defaultBackground,
+        backgroundSelect,
         _terminal->usePrivateColorRegisters()
             ? make_shared<SixelColorPalette>(_terminal->maxSixelColorRegisters(),
                                              std::clamp(_terminal->maxSixelColorRegisters(), 0u, 16384u))
-            : _terminal->sixelColorPalette());
+            : _terminal->sixelColorPalette(),
+        [this]() { sixelImageFull(*_sixelImageBuilder); });
 
     return make_unique<SixelParser>(*_sixelImageBuilder, [this]() {
         _terminal->dropSixelRegistersAtHook();
-        sixelImage(
-            _sixelImageBuilder->size(), _sixelImageBuilder->bandTop(), std::move(_sixelImageBuilder->data()));
+        sixelImage(*_sixelImageBuilder);
     });
 }
 

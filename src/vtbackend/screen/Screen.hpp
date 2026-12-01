@@ -66,6 +66,10 @@ namespace vtbackend
 class ImageFragmentResolver;
 class ImageTableBuilder;
 class SixelImageBuilder;
+struct SixelPiece;
+struct SixelBackground;
+enum class SixelScrolls : uint8_t;
+enum class CellOpacity : uint8_t;
 class Terminal;
 struct KittyScreenState;
 struct ScreenState;
@@ -211,9 +215,6 @@ enum class ImageCursorPolicy : uint8_t
     Stay,
     /// The cursor moves to the image's left column, on the line below it (GIP `u`, iTerm2).
     BelowImage,
-    /// The cursor moves to the image's left column, on its last row; an image that scrolls leaves it on
-    /// the bottom margin (Sixel, whose handler then moves it up to the row its final band starts on).
-    OnLastImageRow,
     /// The cursor moves right past the image, on its last row (kitty without `C=1`), walking down by
     /// index so a DECSTBM region scrolls at its bottom margin. The right edge is the one text wraps at:
     /// the right margin inside a DECLRMM band, else the last page column. The spec leaves a cursor pushed
@@ -628,6 +629,14 @@ class Screen final: public SequenceHandler, public capabilities::StaticDatabase
     /// it covers, and wherever within it @p position happens to be.
     void eraseMulticellBlockAt(CellLocation position);
 
+    /// Calls @p visit with each cell of @p block that is on the page or in the scrollback.
+    template <typename Visitor>
+    void forEachCellOf(MulticellBlock const& block, Visitor visit);
+
+    /// Empties the cell at @p position and, if it is a part of a block, all of that. No cell loses the image
+    /// it shows.
+    void eraseTextAt(CellLocation position);
+
     /// Erases every multi-cell block overlapping @p line between @p from and @p to inclusive.
     ///
     /// A block cannot survive a sideways shift. insertChars()/deleteChars() move one line's cells and
@@ -878,13 +887,81 @@ class Screen final: public SequenceHandler, public capabilities::StaticDatabase
     void singleShiftSelect(CharsetTable table);
     void requestPixelSize(RequestPixelSize area);
     void requestCharacterSize(RequestPixelSize area);
-    /// Places a finished sixel image at the cursor and moves the text cursor to the row of the final sixel
-    /// band, as the VT340 manual defines (vol. 2, §14.4,
-    /// https://vt100.net/docs/vt3xx-gp/chapter14.html#S14.4).
-    /// @param pixelSize The image's size in pixels.
-    /// @param lastBandTop The pixel row the final sixel band starts on (SixelImageBuilder::bandTop()).
-    /// @param rgbaData The image's pixels.
-    void sixelImage(ImageSize pixelSize, LineOffset lastBandTop, Image::Data&& rgbaData);
+    /// Places a finished sixel image at the cursor, scrolling to make room for its last band, and moves the
+    /// text cursor to the row of that band. The VT340 manual has it set to "the current sixel cursor
+    /// position" (vol. 2, §14.4, https://vt100.net/docs/vt3xx-gp/chapter14.html#S14.4).
+    /// @param builder The finalized image. Its pixels are moved from.
+    void sixelImage(SixelImageBuilder& builder);
+
+    /// Places the part of a sixel image that is complete while the image is still being received, because it
+    /// has grown as tall as an image may be. The VT340 manual does not limit the height of an image that
+    /// scrolls, so one that is taller is drawn as a stack of them.
+    /// @param builder The image. What is placed is taken from it.
+    void sixelImageFull(SixelImageBuilder& builder);
+
+    /// Where a sixel image goes, and the room it has there.
+    struct SixelSurface
+    {
+        SixelScrolls scrolls {}; ///< Whether the image may scroll it.
+        Margin bounds;           ///< The area of the page the image is kept inside of.
+        CellLocation origin;     ///< The image's top left cell.
+        LineCount lines;         ///< Lines from there to the bottom of the bounds.
+        ColumnCount columns;     ///< Columns from there to the right of them.
+        ImageSize cellSize;      ///< The size of a cell.
+
+        /// @return the size in pixels.
+        [[nodiscard]] ImageSize pixels() const noexcept;
+    };
+
+    /// @return where a sixel image would go now, or nothing if it would not be drawn.
+    [[nodiscard]] std::optional<SixelSurface> sixelSurface() const;
+
+    /// Draws a piece of a sixel image, scrolls for it and places the cursor.
+    /// @param surface Where it goes.
+    /// @param piece   The piece.
+    void placeSixel(SixelSurface const& surface, SixelPiece piece);
+
+    /// What drawing a piece of a sixel image takes, row by row.
+    struct SixelDrawing;
+
+    /// Puts the pixels of earlier images where a piece drawn over them is transparent.
+    /// @param surface Where the piece goes.
+    /// @param piece   The piece.
+    /// @return how much of each of the piece's cells it paints itself, line by line.
+    [[nodiscard]] std::vector<CellOpacity> keepImagesBelow(SixelSurface const& surface, SixelPiece& piece);
+
+    /// Draws a line of a piece of a sixel image.
+    /// @param drawing   The piece.
+    /// @param imageLine The line of it.
+    /// @param line      The line of the page it goes to.
+    void drawSixelLine(SixelDrawing const& drawing, LineOffset imageLine, LineOffset line);
+
+    /// Erases what the background covers of a line of a piece of a sixel image.
+    /// @param drawing   The piece.
+    /// @param imageLine The line of it.
+    /// @param line      The line of the page it goes to.
+    void eraseSixelLine(SixelDrawing const& drawing, LineOffset imageLine, LineOffset line);
+
+    /// Erases what a sixel image's background covers of a cell: all of it, or the pixels an earlier image has
+    /// there.
+    /// @param position The cell.
+    /// @param part     The part of the background in it.
+    /// @param opacity  How much of the cell the image paints.
+    /// @param cellSize The size of a cell.
+    void eraseForSixel(CellLocation position,
+                       SixelBackground const& part,
+                       CellOpacity opacity,
+                       ImageSize cellSize);
+
+    /// Uploads pixels that cover whole cells.
+    [[nodiscard]] std::shared_ptr<RasterizedImage const> rasterizeSixel(ImageSize size,
+                                                                        Image::Data&& data,
+                                                                        GridSize span,
+                                                                        ImageSize cellSize);
+
+    /// Moves the cursor, origin mode and margins aside.
+    /// @param position Where to, kept on the page.
+    void placeCursor(CellLocation position);
 
     /// Logs, the first time only, that an image was dropped because the cell size in pixels is unknown. In a
     /// daemon session it never is: the daemon's terminal is not told the client's cell size.

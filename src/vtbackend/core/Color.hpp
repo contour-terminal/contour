@@ -176,6 +176,16 @@ namespace detail
             return p + ((q - p) * ((2. / 3) - t) * 6);
         return p;
     }
+
+    /// Converts a normalized HSL color to red, green and blue, each normalized to [0, 1].
+    constexpr std::array<double, 3> hslChannels(double h, double s, double l) noexcept
+    {
+        if (s == 0)
+            return { l, l, l };
+        auto const q = l < 0.5 ? l * (1 + s) : l + s - (l * s);
+        auto const p = (2 * l) - q;
+        return { hue2rgb(p, q, h + (1. / 3)), hue2rgb(p, q, h), hue2rgb(p, q, h - (1. / 3)) };
+    }
 } // namespace detail
 
 /// Converts a normalized HSL colour to RGB.
@@ -183,34 +193,32 @@ namespace detail
 /// @return The converted RGB colour.
 constexpr RGBColor hslToRgb(double h, double s, double l) noexcept
 {
-    if (s == 0)
-    {
-        auto const grayscale = static_cast<uint8_t>(l * 255.);
-        return RGBColor { grayscale, grayscale, grayscale };
-    }
-    auto const q = l < 0.5 ? l * (1 + s) : l + s - (l * s);
-    auto const p = (2 * l) - q;
-    return RGBColor { static_cast<uint8_t>(detail::hue2rgb(p, q, h + (1. / 3)) * 255),
-                      static_cast<uint8_t>(detail::hue2rgb(p, q, h) * 255),
-                      static_cast<uint8_t>(detail::hue2rgb(p, q, h - (1. / 3)) * 255) };
+    auto const [red, green, blue] = detail::hslChannels(h, s, l);
+    return RGBColor { static_cast<uint8_t>(red * 255),
+                      static_cast<uint8_t>(green * 255),
+                      static_cast<uint8_t>(blue * 255) };
 }
 
 /// Converts a DEC HLS colour to RGB, as used by both the Sixel and ReGIS colour introducers.
 ///
 /// DEC places blue at hue 0 deg; the -120 deg offset rotates that onto the standard HSL wheel so both
 /// graphics protocols render identical colours. The parameters arrive off the wire unclamped and are
-/// saturated to their defined ranges first (converting an out-of-range double to @c uint8_t is UB).
+/// saturated to their defined ranges first (converting an out-of-range double to @c uint8_t is UB). Levels
+/// round to the nearest; the VT340 manual does not say how they are converted.
 /// @param hueDeg Hue angle in degrees (0..360).
 /// @param lightnessPct Lightness as a percentage (0..100).
 /// @param saturationPct Saturation as a percentage (0..100).
 /// @return The converted RGB colour.
 constexpr RGBColor decHlsToRgb(unsigned hueDeg, unsigned lightnessPct, unsigned saturationPct) noexcept
 {
-    auto const shifted = static_cast<double>(std::min(hueDeg, 360u)) - 120.0;
-    auto const h = (shifted < 0 ? 360.0 + shifted : shifted) / 360.0;
+    auto const h = static_cast<double>((std::min(hueDeg, 360u) + 240u) % 360u) / 360.0;
     auto const s = static_cast<double>(std::min(saturationPct, 100u)) / 100.0;
     auto const l = static_cast<double>(std::min(lightnessPct, 100u)) / 100.0;
-    return hslToRgb(h, s, l);
+    auto const [red, green, blue] = detail::hslChannels(h, s, l);
+    auto constexpr Nearest = [](double value) {
+        return static_cast<uint8_t>((static_cast<unsigned>(value * 510.) + 1) / 2);
+    };
+    return RGBColor { Nearest(red), Nearest(green), Nearest(blue) };
 }
 
 /// The VT340 default 16-colour palette, shared by the Sixel and ReGIS graphics subsystems.

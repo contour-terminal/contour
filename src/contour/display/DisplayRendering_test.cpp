@@ -481,6 +481,36 @@ TEST_CASE("display: a scaled block draws at its full height", "[display][render]
     CHECK(scaled.width() >= ordinary.width() * 3 / 2);
 }
 
+TEST_CASE("display: the cells a sixel image only partly covers show their own background",
+          "[display][render]")
+{
+    REQUIRE_DISPLAY_OR_SKIP();
+    DisplayHarness h;
+
+    // Red, six pixels tall over one and a half cells. The default background then changes: a gap painted at
+    // placement time would keep the old one.
+    auto const metrics = h.display->gridMetrics();
+    auto const cellWidth = metrics.cellSize.width.as<int>();
+    auto const cellHeight = metrics.cellSize.height.as<int>();
+    // In the pixels the image is laid out in, which need not be those of the frame.
+    auto const layoutCellWidth = h.session->terminal().cellPixelSize().width.as<int>();
+    auto const imageWidth = layoutCellWidth + (layoutCellWidth / 2);
+    REQUIRE(cellHeight >= 10);
+    h.feedAndSettle("\033[?25l\033[2J\033[H"sv);
+    h.feedAndSettle(std::format("\033P0;1q\"1;1;{};6#1;2;100;0;0#1!{}~\033\\", imageWidth, imageWidth));
+    h.feedAndSettle("\033]11;#204060\033\\"sv);
+    auto const frame = h.pump();
+
+    auto const at = [&](int x, int y) {
+        return frame.pixel(metrics.pageMargin.left + x, metrics.pageMargin.top + y);
+    };
+    auto const background = at(5 * cellWidth, 5 * cellHeight);
+    INFO("cell " << cellWidth << "x" << cellHeight << ", image width " << imageWidth);
+    CHECK(qRed(at(2, 2)) > 200);
+    CHECK(at((2 * cellWidth) - 2, 2) == background); // right of the image, in its last cell
+    CHECK(at(2, cellHeight - 2) == background);      // below the image, in its cell
+}
+
 TEST_CASE("display: a kitty placeholder picture shows the fitted image with the cell background around it",
           "[display][render][kitty]")
 {

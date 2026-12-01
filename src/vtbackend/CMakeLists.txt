@@ -156,6 +156,7 @@ set(vtbackend_HEADERS
     screen/Settings.hpp
     vt/SgrWriter.hpp
     graphics/SixelParser.hpp
+    graphics/SixelPiece.hpp
     grid/SoAClusterWriter.hpp
     shell/StableIdSet.hpp
     screen/StatusLineBuilder.hpp
@@ -282,6 +283,7 @@ set(vtbackend_SOURCES
     grid/SoAClusterWriter.cpp
     vt/Sequence.cpp
     graphics/SixelParser.cpp
+    graphics/SixelPiece.cpp
     graphics/regis/ReGISColor.cpp
     graphics/regis/ReGISRasterizer.cpp
     graphics/regis/ReGISContext.cpp
@@ -514,6 +516,7 @@ if(LIBTERMINAL_TESTING)
         grid/LineSoA_test.cpp
         grid/SoAClusterWriter_test.cpp
         graphics/SixelParser_test.cpp
+        graphics/SixelPiece_test.cpp
         graphics/regis/ReGISScreen_test.cpp
         graphics/regis/ReGISTables_test.cpp
         graphics/regis/ReGISColor_test.cpp

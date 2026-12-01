@@ -286,8 +286,8 @@ TEST_CASE("Surface.frameIsolation.conformanceLevel", "[surface]")
 TEST_CASE("Surface.sixel", "[surface]")
 {
     auto fixture = SurfaceFixture { 10 };
-    // 16 by 6 pixels of red: two cells of the first row.
-    fixture.surface.feed("\033Pq#0;2;100;0;0#0!16~\033\\");
+    // 16 by 6 pixels of red on a transparent background: two cells of the first row.
+    fixture.surface.feed("\033P0;1q\"1;1#0;2;100;0;0#0!16~\033\\");
 
     auto snapshot = fixture.surface.snapshot(1);
     REQUIRE(snapshot.lines.size() == 1);
@@ -411,7 +411,7 @@ TEST_CASE("Surface.snapshot.outlivesTheSurface", "[surface]")
     // A frame is handed to another thread and kept there: it must hold nothing of the surface's private
     // terminal, whose image pool's remover would otherwise be called from a dead terminal.
     auto fixture = std::make_unique<SurfaceFixture>(10);
-    fixture->surface.feed("\033Pq#0;2;100;0;0#0!16~\033\\");
+    fixture->surface.feed("\033P0;1q\"1;1#0;2;100;0;0#0!16~\033\\");
     auto snapshot =
         std::make_shared<vtbackend::StatusLineExtensionSnapshot const>(fixture->surface.snapshot(1));
     auto const& fragments = snapshot->lines.at(0).storage().imageFragments;

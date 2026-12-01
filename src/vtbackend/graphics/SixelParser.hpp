@@ -3,6 +3,7 @@
 
 #include <vtbackend/core/Color.hpp>
 #include <vtbackend/core/Primitives.hpp>
+#include <vtbackend/graphics/SixelPiece.hpp>
 
 #include <vtparser/ParserExtension.hpp>
 
@@ -10,7 +11,9 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -59,8 +62,8 @@ struct SixelAspectRatio
 /// picking a constant is what lets a 4K display use the ratios it can actually show while a small
 /// one stays correspondingly tight.
 /// @param surfaceHeight the pixel height of the surface the image may occupy -- the builder's
-///                      maximum image size, not the possibly narrower canvasSize() a previous
-///                      raster attribute left behind.
+///                      maximum image size, not the possibly smaller size a raster attribute
+///                      declared.
 /// @return the bound, never below 1.
 [[nodiscard]] constexpr unsigned maxSixelAspectRatio(Height surfaceHeight) noexcept
 {
@@ -354,6 +357,9 @@ class SixelParser: public ParserExtension
   private:
     State _state = State::Ground;
 
+    /// The largest value a parameter takes. A larger one reads as this.
+    static constexpr unsigned MaxParamValue = 65535;
+
     /// The largest parameter count any sixel command tells apart.
     ///
     /// A colour definition takes five; a raster attribute four. Every reader tests the gathered
@@ -390,16 +396,14 @@ constexpr SixelParser::Table SixelParser::Table::get() noexcept
     // which is why the rules below may be written in any order.
     auto constexpr Sixels = Range { .first = 63, .last = 126 };
 
-    // The catch-all, laid down first so the specific rules below overwrite it. In Ground an unnamed
-    // byte is simply ignored; anywhere else it aborts back to Ground -- firing that state's exit
-    // action, which is how a half-finished introducer still submits what it gathered.
+    // The catch-all, laid down first so the specific rules below overwrite it. An unnamed byte is ignored
+    // wherever it is, so that a line break an encoder puts between the digits of a parameter does not end
+    // it. Nor does it on a VT340
+    // (https://github.com/hackerb9/vt340test/blob/main/j4james/unexpected.sh).
     for (auto const s: std::views::iota(size_t { 1 }, StateCount))
     {
         auto const state = static_cast<State>(s);
-        if (state == State::Ground)
-            t.event(state, Action::Ignore, AllBytes);
-        else
-            t.transition(state, State::Ground, Action::Ignore, AllBytes);
+        t.event(state, Action::Ignore, AllBytes);
     }
 
     // Pixel data. In Ground it paints and stays; anywhere else it first aborts the pending
@@ -424,6 +428,7 @@ constexpr SixelParser::Table SixelParser::Table::get() noexcept
 
     // Parameters.
     t.event(State::RepeatIntroducer, Action::Param, Digits);
+    t.event(State::RepeatIntroducer, Action::ParamSeparator, uint8_t { ';' }); // only the first one counts
     t.event(State::RasterSettings, Action::Param, Digits);
     t.event(State::RasterSettings, Action::ParamSeparator, uint8_t { ';' });
     t.event(State::ColorIntroducer, Action::Param, Digits);
@@ -471,6 +476,9 @@ class SixelColorPalette
     }
 
   private:
+    /// Gives the registers from @p first on the colors they start with.
+    void restoreDefaults(size_t first) noexcept;
+
     std::vector<RGBColor> _palette;
     unsigned int _maxSize;
 };
@@ -483,36 +491,32 @@ class SixelImageBuilder: public SixelParser::Events
   public:
     using Buffer = std::vector<uint8_t>;
 
+    /// Called when no further band fits the maximum image height, so that the receiver can make room with
+    /// takeRows(). Bands are ignored if it does not.
+    using OnFull = std::function<void()>;
+
+    /// The color register an image draws with until it selects one: the last of the VT340's 16. The manual
+    /// does not say which it is.
+    static constexpr unsigned InitialColor = 15;
+
     SixelImageBuilder(ImageSize maxSize,
                       SixelAspectRatio aspect,
-                      RGBAColor backgroundColor,
-                      std::shared_ptr<SixelColorPalette> colorPalette);
+                      SixelBackgroundSelect backgroundSelect,
+                      std::shared_ptr<SixelColorPalette> colorPalette,
+                      OnFull onFull = {});
 
     [[nodiscard]] ImageSize maxSize() const noexcept { return _maxSize; }
     [[nodiscard]] ImageSize size() const noexcept { return _size; }
 
-    /// The bounds every pixel write is clamped against.
-    ///
-    /// Once a raster attribute has declared an explicit size, that size *is* the canvas and nothing
-    /// may be written outside it. Without one the image grows on demand, so the canvas is the
-    /// maximum permitted image size. This is the single authority for "may I write here?" — the
-    /// pixel buffer's own geometry always follows it, never the other way round.
-    [[nodiscard]] ImageSize canvasSize() const noexcept { return _explicitSize ? _size : _maxSize; }
     [[nodiscard]] unsigned aspectRatio() const noexcept { return _aspectRatio; }
 
-    /// The color pixels are currently painted with.
-    ///
-    /// Resolved once in setColor()/useColor() rather than per pixel: this sits in the innermost
-    /// loop, where looking it up cost a shared_ptr dereference, a size() load and an integer
-    /// division for a value that only changes on a '#'.
-    [[nodiscard]] RGBColor currentColor() const noexcept { return _currentColorValue; }
+    /// The color pixels would currently be painted with.
+    [[nodiscard]] RGBColor currentColor() const noexcept { return _colors->at(_currentColor); }
 
-    [[nodiscard]] RGBAColor at(CellLocation coord) const noexcept;
+    [[nodiscard]] RGBAColor at(CellLocation coord) const;
 
     [[nodiscard]] Buffer const& data() const noexcept { return _buffer; }
     [[nodiscard]] Buffer& data() noexcept { return _buffer; }
-
-    void clear(RGBAColor fillColor);
 
     void setColor(unsigned index, RGBColor const& color) override;
     void useColor(unsigned index) override;
@@ -531,10 +535,42 @@ class SixelImageBuilder: public SixelParser::Events
     /// not limit the size of the image defined by the sixel data" (VT340 manual, vol. 2, §14.3.2,
     /// https://vt100.net/docs/vt3xx-gp/chapter14.html#S14.3.2). The text cursor is placed by it once
     /// the image is done.
-    /// @return The band's top pixel row, at most the maximum image height.
+    /// @return The band's top pixel row, from the top of what takeRows() has left, and at most the maximum
+    ///         image height.
     [[nodiscard]] LineOffset bandTop() const noexcept { return _bandTop; }
 
-  private:
+    /// The area the image's background covers.
+    ///
+    /// It starts on the band the first sixel arrives on, as it does on a VT340
+    /// (https://github.com/hackerb9/vt340test/blob/main/j4james/background_select.sh), and is as large as
+    /// raster attributes declared before the first sixel, and reaches to the edge of
+    /// @p surface in a dimension they did not declare. The VT340 manual says that "the VT300 uses Ph and Pv
+    /// to erase the background when P2 is set to 0 or 2" (vol. 2, §14.3.2), but not what it does without
+    /// them. Then it goes to the edge of the page or the margins, even for an image with no sixels at all.
+    ///
+    /// The manual has scrolling occur "when the sixel active position reaches the bottom margin of the
+    /// graphics page" (§14.4.1). A declared size moves no active position, so it does not scroll, and the
+    /// background it asks for ends where the surface does. Bands do scroll, and the rows that exposes are
+    /// covered from the first such band down to the end of a cell row.
+    /// @param surface    pixels from the image's top left to the right and bottom edges, before scrolling.
+    /// @param cellHeight height of a cell row in pixels; not zero.
+    /// @param scrolls    whether bands that reach below the surface scroll it.
+    [[nodiscard]] SixelBackground background(ImageSize surface,
+                                             Height cellHeight,
+                                             SixelScrolls scrolls) const noexcept;
+
+    /// Takes the whole image. Call it after finalize().
+    /// @param background the area to erase, as background() gave it.
+    /// @param cellSize   the size of a cell; neither dimension zero.
+    [[nodiscard]] SixelPiece takeAll(SixelBackground const& background, ImageSize cellSize);
+
+    /// Takes the cell rows that lie above the current band, which nothing can paint on any more, and moves
+    /// what is left of the image up by them.
+    /// @param background the area to erase, as background() gave it.
+    /// @param cellSize   the size of a cell; neither dimension zero.
+    /// @return the piece, or nothing when no whole cell row is complete.
+    [[nodiscard]] std::optional<SixelPiece> takeRows(SixelBackground const& background, ImageSize cellSize);
+
     /// @return the height of one sixel band in pixel rows.
     ///
     /// 64-bit for the same reason render() and bandRows() are: the width is what makes the
@@ -546,15 +582,15 @@ class SixelImageBuilder: public SixelParser::Events
         return uint64_t { SixelBitCount } * _aspectRatio;
     }
 
+  private:
     /// Assigns the image's size, clamped to the maximum it may occupy.
     ///
-    /// `_size <= _maxSize` is what canvasSize(), reserve() and every write guard rest on, and _size
-    /// is the choke point rather than reshape() because _size and data() leave the class together
-    /// into ImagePool::create(), which checks no relationship between them. render() writes _size
+    /// `_size <= _maxSize` is what reserve() and every write guard rest on, and _size is the choke
+    /// point rather than reshape() because _size and data() leave the class together into
+    /// ImagePool::create(), which checks no relationship between them. render() writes _size
     /// directly and does not come through here; its growth is bounded structurally instead, by the
-    /// same canvasSize() its write guard uses.
-    /// @param requested the size the stream asked for, each axis already narrowed to 32 bits --
-    ///                  see saturatingScale() for the one product that has to get there safely.
+    /// same _maxSize its write guard uses.
+    /// @param requested the size the stream asked for, each axis already narrowed to 32 bits.
     void setSize(ImageSize requested) noexcept;
 
     /// Re-lays the pixel buffer out to @p newStride pixels per row and @p newRows rows.
@@ -563,13 +599,13 @@ class SixelImageBuilder: public SixelParser::Events
     /// buffer's geometry can only ever change through it.
     /// @param newStride pixels per row of the new layout.
     /// @param newRows number of rows the new layout must back.
+    /// What the old layout did not have is transparent.
     void reshape(unsigned newStride, unsigned newRows);
 
     /// Ensures the buffer physically backs pixel (@p columns - 1, @p rows - 1), growing it
     /// geometrically if not.
     ///
-    /// On the explicit-raster path this always early-returns: the write guard has already
-    /// established that the pixel lies inside the raster, which storage exactly covers.
+    /// Inside a declared raster this always early-returns, since storage covers the raster.
     void reserve(unsigned columns, unsigned rows);
 
     /// Fills @p dst, a run of consecutive RGBA pixels, with @p color.
@@ -585,28 +621,103 @@ class SixelImageBuilder: public SixelParser::Events
     /// @param pixel the bit's first row, already offset to the target column.
     /// @param rowBytes distance between consecutive pixel rows.
     /// @param color the color to write.
-    void paintBit(uint8_t* pixel, size_t rowBytes, RGBColor color) const noexcept;
+    void paintBit(uint8_t* pixel, size_t rowBytes, RGBAColor color) const noexcept;
 
-    /// Where the current sixel band's six bits land in the pixel buffer.
-    struct BandRows
-    {
-        /// The bits whose pixel rows all fall inside the canvas. Masking a sixel by this is what
-        /// replaces a per-bit bounds check: an overhanging bit is simply not in the set to walk.
-        unsigned fittingBits = 0;
-        /// Byte offset of each fitting bit's first pixel row from the buffer's start.
-        std::array<size_t, SixelBitCount> rowOffsets {};
-    };
+    /// Where each of a band's six bits begins: the byte offset of its first pixel row in the buffer.
+    using BandRows = std::array<size_t, SixelBitCount>;
 
-    /// Works out which of the band's bits land on the canvas, and where each one's rows begin.
-    ///
-    /// Both answers depend only on the sixel cursor's line and the canvas, so they hold for every
-    /// column of a run. Establishing them once per run is what the batched paths exist to do --
-    /// render() re-derives them per set bit per column.
+    /// @return the current band's row offsets, which hold for every column of a run.
     [[nodiscard]] BandRows bandRows() const noexcept;
+
+    /// Copies the painted cells out of the first @p rows pixel rows, whose registers have been resolved.
+    [[nodiscard]] SixelPiece copyPiece(SixelBackground const& background,
+                                       ImageSize cellSize,
+                                       unsigned rows) const;
+
+    /// The alpha of a pixel that does not hold a color yet but the register it was painted with.
+    ///
+    /// Redefining a register recolors what the image has painted with it so far. Of the VT300's output map
+    /// the manual says that "you do not have to redraw an image to change its color" (vol. 2, chapter 2).
+    /// Here it goes no further than the image being drawn, so the registers
+    /// an image ends with are what it keeps. The value is one no other pixel has: any
+    /// other is transparent.
+    static constexpr uint8_t RegisterAlpha = 0xFE;
+
+    /// @return the pixel that stands for the register currently painted with.
+    [[nodiscard]] RGBAColor currentPixel() const noexcept
+    {
+        return RGBAColor { static_cast<uint8_t>(_currentColor & 0xFF),
+                           static_cast<uint8_t>((_currentColor >> 8) & 0xFF),
+                           static_cast<uint8_t>((_currentColor >> 16) & 0xFF),
+                           RegisterAlpha };
+    }
+
+    /// The pixel of every register's color, as a word in memory order.
+    using RegisterPixels = std::vector<uint32_t>;
+
+    /// @return the pixels of the current colors of the registers that have been painted with, as far as the
+    ///         highest one.
+    [[nodiscard]] RegisterPixels registerPixels() const;
+
+    /// Gives each pixel that stands for a register the color the register has now.
+    /// @param pixels    RGBA; consecutive pixels.
+    /// @param registers as registerPixels() gave them.
+    static void resolveRegisters(std::span<uint8_t> pixels, RegisterPixels const& registers) noexcept;
+
+    /// Resolves the registers of what is painted in the rows above @p rows.
+    void resolvePainted(unsigned rows);
+
+    /// Forgets the pixels, leaving an image nothing has been painted on.
+    void releaseStorage() noexcept;
+
+    /// The entry of _assigned for a color number that this image has not defined.
+    static constexpr unsigned Unassigned = std::numeric_limits<unsigned>::max();
+
+    /// @return the register a color number stands for: the one a definition in this image assigned it, or the
+    ///         one of that number.
+    /// @param number the color number; less than _registerCount.
+    [[nodiscard]] unsigned registerOf(unsigned number) const noexcept
+    {
+        return number < _assigned.size() && _assigned[number] != Unassigned ? _assigned[number] : number;
+    }
+
+    /// Records that a sixel has arrived.
+    /// @return whether there is anywhere to paint it.
+    [[nodiscard]] bool acceptSixels() noexcept
+    {
+        if (_progress == Progress::Started)
+        {
+            _progress = Progress::Painting;
+            _backgroundTop = _bandTop.as<unsigned>();
+        }
+        return _progress != Progress::Full;
+    }
+
+    /// @return the row the background starts on, as far as it is known.
+    [[nodiscard]] unsigned backgroundTop() const noexcept
+    {
+        return _backgroundTop.value_or(_bandTop.as<unsigned>());
+    }
+
+    /// Records that sixels were painted on the sixel cursor's band.
+    /// @param bits  the sixel bits painted, in any of their columns.
+    /// @param right the column right of the last one.
+    void markPainted(unsigned bits, unsigned right) noexcept;
+
+    /// Tests whether @p columns columns at the sixel cursor lie inside the image with all six bits, so
+    /// that painting them can neither grow nor clip anything.
+    ///
+    /// This is what the batched paths require. A run it does not hold for goes through render(), one
+    /// column at a time.
+    /// @param columns number of columns the run covers.
+    [[nodiscard]] bool containsRun(size_t columns) const noexcept;
 
   private:
     ImageSize const _maxSize;
     std::shared_ptr<SixelColorPalette> _colors;
+    /// How many registers color numbers are taken modulo. Not zero, and the palette's limit as it was when
+    /// the image began: pixels hold registers, so a changed limit may not put one out of range.
+    unsigned const _registerCount;
     ImageSize _size;
     Buffer _buffer; /// RGBA buffer
     /// Pixels per buffer row. The single authority for "where does row y start?".
@@ -614,19 +725,54 @@ class SixelImageBuilder: public SixelParser::Events
     unsigned _stride = 0;
     /// Rows currently backed by _buffer. The single authority for what storage exists.
     unsigned _allocatedHeight = 0;
-    /// The background last passed to clear(); newly exposed storage is filled with it.
-    RGBAColor _fillColor {};
+    /// Whether the image has a background.
+    SixelBackgroundSelect const _backgroundSelect;
     CellLocation _sixelCursor {};
     /// The pixel row the current band starts on, advanced by every Graphics New Line. Unlike
-    /// _sixelCursor it is not held inside the canvas, and it stops only at the maximum image height.
+    /// _sixelCursor it is not held inside the canvas, and it stops only at the maximum image height. Counts
+    /// from the top of what takeRows() has left.
     LineOffset _bandTop {};
+    /// The register each color number has been assigned by a definition in this image, or Unassigned. As long
+    /// as the highest number defined needs.
+    std::vector<unsigned> _assigned;
+    /// How many color numbers have been assigned a register.
+    unsigned _assignedCount = 0;
+    /// How many registers there are to assign. Not zero, and no more than _registerCount. An application sets
+    /// it (XTSMGRAPHICS).
+    unsigned const _assignableCount;
+    /// The register currently painted with.
     unsigned _currentColor = 0;
-    /// _colors->at(_currentColor), memoized. Stable while the palette only grows.
-    RGBColor _currentColorValue {};
-    bool _explicitSize = false;
-    /// Guards against finalize() running twice: SixelParser::done() calls it unconditionally, and
-    /// re-compacting an already-compacted buffer would read past its end.
-    bool _finalized = false;
+    /// The highest register painted with, or about to be.
+    unsigned _highestRegister = 0;
+    /// A size raster attributes declare, each dimension on its own.
+    struct DeclaredSize
+    {
+        std::optional<unsigned> width;
+        std::optional<unsigned> height;
+    };
+    /// The size declared so far. Bounds the background, not what may be painted.
+    DeclaredSize _declaredSize {};
+    /// What _declaredSize was when the first sixel arrived, less what takeRows() took. The background is
+    /// drawn then, and a raster attribute after it has no effect on it.
+    DeclaredSize _backgroundSize {};
+    /// The row the first sixel arrived on, less what takeRows() took. The background starts there.
+    std::optional<unsigned> _backgroundTop;
+    /// Once takeRows() has taken rows of the background's bands: the row the rest of them starts on.
+    std::optional<unsigned> _bandsFrom;
+
+    /// How far along the image is.
+    enum class Progress : uint8_t
+    {
+        Started = 0, ///< No sixel has arrived, not even a blank one.
+        Painting,    ///< Sixels arrive.
+        Full,        ///< The last band did not fit the maximum image height: sixels have nowhere to go.
+    };
+    Progress _progress = Progress::Started;
+    /// The pixel row below the lowest one painted, or zero.
+    unsigned _paintedBottom = 0;
+    /// The pixel column right of the rightmost one painted, or zero.
+    unsigned _paintedRight = 0;
+    OnFull _onFull;
     /// Vertical scaling in pixel rows per sixel bit, bounded by maxSixelAspectRatio(): vt3xx rounds
     /// the given pan/pad up to the nearest integer, so 1:3 = 0.33 becomes 1.
     unsigned _aspectRatio;
