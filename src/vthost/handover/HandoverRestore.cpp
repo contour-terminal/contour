@@ -219,6 +219,11 @@ void SessionHost::adoptHandoverSession(HandoverSession& session)
     // taken from the captured state, so that the state restores into a terminal of its own shape. A state
     // that cannot be read restores nothing: the terminal is fresh, at the PTY's size.
     auto base = handoverBaseSettings(session);
+    // Under the preference the session was seeded with, as a session born now is (seedSession): a screen that
+    // restores overlays its own palette on this, one that is refused runs on it, and a client stating the
+    // preference again re-seeds nothing (applyColorPreference).
+    if (session.colorPreference)
+        seedColorPalette(base, session.profileName, *session.colorPreference);
     auto const state = vtbackend::decodeTerminalState(session.terminalState);
     auto settings = state.and_then(
         [&](vtbackend::TerminalState const& captured) { return vtbackend::settingsFor(captured, base); });
