@@ -88,7 +88,17 @@ Key Release | `3`
 
 ### Report alternate keys
 
-TODO ...
+With this flag enabled, a character key's code carries up to two more sub-parameters,
+separated by colons: `{key}:{shifted key}:{base layout key}`.
+
+- **Shifted key** is the character the key produced with Shift held, sent only while Shift is
+  held and it differs from the key: Shift+3 on a US keyboard is `51:35`.
+- **Base layout key** is the character the same physical key produces on a standard US keyboard,
+  sent only when it is known and differs from the key. It is what lets an application recognise a
+  shortcut on a non-Latin layout: Ctrl+С on a Ukrainian keyboard is `CSI 1089::99;5u`, with the
+  shifted field left empty.
+
+Functional keys carry neither.
 
 ### Report all keys as control sequence
 

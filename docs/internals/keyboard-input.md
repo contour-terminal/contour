@@ -86,11 +86,39 @@ back the `Captured ...` lines with their platform, keyboard layout and the bytes
 * **Wayland has no live keymap.** Qt does not expose the compositor's keymap, so the unshifted key is read
   through the keysym table (below).
 * **A rewrite of the XKB keymap on X11 is not followed** until Contour restarts (below).
+* **On Wayland a shifted key is unshifted only where it is a US key.** Without a live keymap, a shifted
+  keysym that the US keymap types shifted on the same keycode is read back through the US keymap's level 0
+  (Shift+3 is `3`, reported `51:35` as kitty does). Elsewhere the event's own keysym stands: a German Shift+3
+  reports `§`, with the base layout key `3` beside it.
 * **The macOS input-method bypass is unverified on hardware.** The decision (`inputMethodRouteFor`) is
   table-tested, but whether Qt lets a held key skip the input method per keystroke has only been checked
   by reading Qt, not on a Mac.
 * The macOS and Windows normalizers are pinned by recorded-event tests written from what Qt is believed to
   deliver; the macOS and Windows CI runners are what confirms those rows.
+
+## The base layout key
+
+The kitty protocol's report-alternate-keys flag adds a key's *base layout key*: the character the same
+physical key produces on a standard US keyboard, which lets an application read Ctrl+С on a Ukrainian layout
+as Ctrl+C (`CSI 1089::99;5u`, #2435). `KeyboardLayout::baseLayoutKeyOf()` answers it from each platform's
+positional key identifier, never from the active layout:
+
+| Platform | Positional identifier | Read against |
+|----------|-----------------------|--------------|
+| X11, Wayland | XKB keycode (`nativeScanCode`) | a US keymap compiled from names (`evdev`/`pc105`/`us`) |
+| macOS | Carbon key code (`nativeVirtualKey`) | the US ANSI table (`MacUsAnsiKeyCodes`) |
+| Windows | PC/AT scan code (`nativeScanCode`) | the US scan-code table (`Win32UsScanCodes`) |
+
+The US keymap is compiled once, needs no display, and therefore serves Wayland too. Windows reads the scan
+code rather than the VK code because a VK code follows the layout: AZERTY moves `VK_A` to the key a US
+keyboard calls Q. A key none of them names reports 0, and the encoder then leaves the field out, as it does
+when the base layout key equals the key code.
+
+The two Windows and macOS tables are US ANSI, so the ISO keyboard's extra key is not named alike: XKB's
+`pc105` keymap answers it (`<`), the Windows table has no row for its scan code (0x56), and on an ISO Mac,
+whose key codes swap the section and grave keys, the key left of `1` is unnamed and the key left of `Z`
+reads as `` ` ``. Telling ANSI from ISO hardware on macOS needs `KBGetLayoutType()`; until then these
+keys are known to differ.
 
 ## Where the live XKB keymap comes from
 
@@ -98,7 +126,7 @@ The kitty keyboard protocol's `unshifted-key` field names the character a key ty
 held. On X11 and Wayland a Qt key event carries the keysym the key produced -- the *shifted* one while
 Shift is down, so Shift+3 reports `#` -- and the XKB keycode of the key in `nativeScanCode`. The
 unshifted character is therefore the keysym the *keymap* has for that keycode at shift level 0 of the
-active group, which `XkbKeymap::levelZeroKeysymOf()` answers. `KeysymTable.hpp` turns it into a
+active group, which `XkbKeymap::keysymOf(keycode, group, ShiftLevel::Unshifted)` answers. `KeysymTable.hpp` turns it into a
 codepoint, and is also what reads a keysym when no keymap is reachable.
 
 ### What was investigated
@@ -125,7 +153,7 @@ state: no `xkb_state` is made, and nothing is asked of the server per key.
 index) in bits 13 and 14, and Qt's xcb plugin passes that state through unchanged as
 `QKeyEvent::nativeModifiers()` (`QXcbKeyboard::handleKeyEvent` hands `e->state` to the `QKeyEvent`).
 `XkbKeyboardPlatform` decodes it (`xcbGroupOf()`), puts it in `NativeKeyCode::group`, and the layout asks
-`XkbKeymap::levelZeroKeysymOf(keycode, group)`, which looks up
+`XkbKeymap::keysymOf(keycode, group, ShiftLevel::Unshifted)`, which looks up
 `xkb_keymap_key_get_syms_by_level(keymap, keycode, group, 0)` with the group clamped to the last one the
 key has (`xkb_keymap_num_layouts_for_key`). A lookup therefore allocates nothing and never blocks the GUI
 thread, and a switch between configured layouts is followed because the next event says so. An earlier
@@ -143,7 +171,9 @@ today, so that needs an event filter (`QAbstractNativeEventFilter`) on the xcb c
 descriptor on `wl_keyboard`, which Qt's plugin consumes privately. `QWaylandApplication` exposes only
 the `xkb_context`, which is a factory and holds no keymap. Wayland therefore falls back to reading the
 event's own keysym through the table: right for every key held without Shift, and for a shifted one only
-where the shifted and unshifted characters coincide. This is a known gap, not a claim.
+where the shifted and unshifted characters coincide -- or where the US keymap, which the base layout key
+compiles anyway, types that shifted keysym on that keycode, in which case its level 0 is taken. This is a
+known gap, not a claim.
 
 `makeLiveXkbKeymap()` returns `nullptr` under any Qt platform that is not xcb, and under no Qt
 application at all, so offscreen runs and Wayland take the same fallback path.
