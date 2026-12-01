@@ -6,14 +6,22 @@
 #include <vtbackend/state/StateFields.hpp>
 
 #include <core/Assert.hpp>
+#include <core/Utils.hpp>
+#include <core/log/LogStore.hpp>
 
 #include <algorithm>
+#include <format>
 #include <iterator>
 #include <limits>
 #include <new>
+#include <optional>
 #include <ranges>
 #include <set>
 #include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 namespace vtbackend
 {
@@ -91,27 +99,47 @@ namespace
                && location.column <= boxed_cast<ColumnOffset>(grid.pageSize.columns);
     }
 
+    /// Logs which check or stage refused a terminal state: the error alone is "a value is out of range", of
+    /// some thirty, and cannot tell a page's grid from the image table.
+    /// @return The failure to hand back.
+    StateFailure refuse(std::string_view what, StateDecodeError error = StateDecodeError::InvalidValue)
+    {
+        errorLog()("Terminal state refused: {} (error {})", what, std::to_underlying(error));
+        return StateFailure { error };
+    }
+
     /// Rejects every enumerator and flag of a state this build has no wire name for: whatever indexes by one
     /// (a palette's tints, a status display switch) then never meets one out of range.
     class EnumChecker
     {
       public:
         template <typename T>
-        void operator()(uint32_t /*id*/, T const& value)
+        void operator()(uint32_t id, T const& value)
         {
-            check(value);
+            descend(id, value);
         }
 
         template <typename T>
-        void operator()(uint32_t /*id*/, T const& value, std::string_view /*name*/)
+        void operator()(uint32_t id, T const& value, std::string_view /*name*/)
         {
-            check(value);
+            descend(id, value);
         }
 
         void fail(StateDecodeError /*error*/) noexcept { _isListed = false; }
 
         /// @return Whether every enumerator met is listed.
         [[nodiscard]] bool isListed() const noexcept { return _isListed; }
+
+        /// @return The wire ids of the fields leading to the first unlisted value, outermost first, as
+        ///         "1.4.2"; empty while every value is listed.
+        [[nodiscard]] std::string pathToUnlisted() const
+        {
+            return _isListed ? std::string {}
+                             : core::joinWith(_path | std::views::transform([](uint32_t id) {
+                                                  return std::to_string(id);
+                                              }),
+                                              ".");
+        }
 
         template <typename T>
         void check(T const& value)
@@ -160,7 +188,21 @@ namespace
         }
 
       private:
+        /// Checks the value of the field @p id. The path stays at the field that failed: the frames above it
+        /// find the checker unlisted and leave it be.
+        template <typename T>
+        void descend(uint32_t id, T const& value)
+        {
+            if (!_isListed)
+                return;
+            _path.push_back(id);
+            check(value);
+            if (_isListed)
+                _path.pop_back();
+        }
+
         bool _isListed = true;
+        std::vector<uint32_t> _path {};
     };
 } // namespace
 
@@ -585,26 +627,43 @@ TerminalState Terminal::captureState() const
 
 std::expected<void, StateDecodeError> Terminal::validateRestore(TerminalState const& state) const
 {
-    auto const fails = [](std::expected<void, StateDecodeError> const& result) {
-        return !result.has_value();
-    };
     auto const& paging = state.paging;
     auto const& construction = state.construction;
     auto checker = EnumChecker {};
     checker.check(state);
-    if (!checker.isListed() || state.pages.size() != _pages.size()
-        || construction != constructionOf(_settings, _pages[0]->grid().historyLimits())
-        || !isPage(paging.cursorPage) || !isPage(paging.displayedPage)
-        || !isPage(paging.cursorPageBeforeAlternate) || !isPage(paging.displayedPageBeforeAlternate)
-        || !std::ranges::all_of(paging.savedCursorPage, isPage)
-        || state.titles.titleModes >= (1U << TitleModeFeatureCount) || state.session.pointerShapes.empty()
-        || state.session.programStatus.size() > _programStatus.maxRecords()
-        || state.inFlightTailOverflowed != TailCompleteness::Complete
-        || state.colors.saved.size() > MaxColorPaletteSaveStackSize
-        || state.colors.lastSaved > state.colors.saved.size()
-        // A capture is taken between two parses, where no macro runs.
-        || !state.macros.running.empty())
-        return StateFailure { StateDecodeError::InvalidValue };
+
+    if (!checker.isListed())
+        return refuse(std::format("enumerator without a wire name, in field {}", checker.pathToUnlisted()));
+    if (state.pages.size() != _pages.size())
+        return refuse("page count");
+    if (construction != constructionOf(_settings, _pages[0]->grid().historyLimits()))
+        return refuse("construction settings");
+    // Later checks index by what earlier ones vouched for, so each runs only once the one before it held.
+    if (!isPage(paging.cursorPage))
+        return refuse("cursor page");
+    if (!isPage(paging.displayedPage))
+        return refuse("displayed page");
+    if (!isPage(paging.cursorPageBeforeAlternate))
+        return refuse("cursor page before alternate screen");
+    if (!isPage(paging.displayedPageBeforeAlternate))
+        return refuse("displayed page before alternate screen");
+    if (!std::ranges::all_of(paging.savedCursorPage, isPage))
+        return refuse("saved cursor pages");
+    if (state.titles.titleModes >= (1U << TitleModeFeatureCount))
+        return refuse("title modes");
+    if (state.session.pointerShapes.empty())
+        return refuse("pointer shapes");
+    if (state.session.programStatus.size() > _programStatus.maxRecords())
+        return refuse("program status records");
+    if (state.inFlightTailOverflowed != TailCompleteness::Complete)
+        return refuse("in-flight tail");
+    if (state.colors.saved.size() > MaxColorPaletteSaveStackSize)
+        return refuse("color palette save stack");
+    if (state.colors.lastSaved > state.colors.saved.size())
+        return refuse("color palette save stack top");
+    // A capture is taken between two parses, where no macro runs.
+    if (!state.macros.running.empty())
+        return refuse("macro running");
 
     // Only the page the cursor is on has the terminal's size, less the status line it shows: a resize leaves
     // the others as they are until they are switched to.
@@ -623,27 +682,46 @@ std::expected<void, StateDecodeError> Terminal::validateRestore(TerminalState co
         return column >= ColumnOffset(0) && column < boxed_cast<ColumnOffset>(cursorGrid.pageSize.columns);
     };
     auto const& selection = state.interaction.selection;
-    if (cursorGrid.pageSize != construction.pageSize - statusLines
-        || state.hostWritableStatusLine.grid.pageSize != statusPage
-        || !isIndicatorPage(state.indicatorStatusLine.grid.pageSize)
-        || unbox<int64_t>(paging.scrollOffset) < 0
-        || unbox<int64_t>(paging.scrollOffset)
-               > unbox<int64_t>(displayedGrid.linesUsed) - unbox<int64_t>(displayedGrid.pageSize.lines)
-        || !isInside(state.margins.mainDisplay, cursorGrid.pageSize)
-        || !isInside(state.margins.hostWritable, statusPage) || !isInside(state.margins.indicator, statusPage)
-        || !std::ranges::all_of(state.margins.tabs, isTab) || !std::ranges::is_sorted(state.margins.tabs)
-        || (selection
-            && (!isSelectable(selection->from, cursorGrid) || !isSelectable(selection->to, cursorGrid))))
-        return StateFailure { StateDecodeError::InvalidValue };
+    if (cursorGrid.pageSize != construction.pageSize - statusLines)
+        return refuse("cursor page size");
+    if (state.hostWritableStatusLine.grid.pageSize != statusPage)
+        return refuse("host-writable status line size");
+    if (!isIndicatorPage(state.indicatorStatusLine.grid.pageSize))
+        return refuse("indicator status line size");
+    if (unbox<int64_t>(paging.scrollOffset) < 0)
+        return refuse("scroll offset below zero");
+    if (unbox<int64_t>(paging.scrollOffset)
+        > unbox<int64_t>(displayedGrid.linesUsed) - unbox<int64_t>(displayedGrid.pageSize.lines))
+        return refuse("scroll offset beyond the history");
+    if (!isInside(state.margins.mainDisplay, cursorGrid.pageSize))
+        return refuse("main display margin");
+    if (!isInside(state.margins.hostWritable, statusPage))
+        return refuse("host-writable margin");
+    if (!isInside(state.margins.indicator, statusPage))
+        return refuse("indicator margin");
+    if (!std::ranges::all_of(state.margins.tabs, isTab))
+        return refuse("tab stops");
+    if (!std::ranges::is_sorted(state.margins.tabs))
+        return refuse("tab stops order");
+    if (selection && (!isSelectable(selection->from, cursorGrid) || !isSelectable(selection->to, cursorGrid)))
+        return refuse("selection");
 
-    if (fails(Modes::validateState(state.modes)) || fails(_hyperlinks.validateState(state.hyperlinks))
-        || fails(InputGenerator::validateState(state.input))
-        || fails(_commandBlocks.validateState(state.shell.commandBlocks))
-        || fails(SemanticBlockTracker::validateState(state.shell.semanticBlocks))
-        || fails(_contexts.validateState(state.shell.contexts))
-        || fails(ViCommands::validateState(state.interaction.viCommands))
-        || fails(DesktopNotificationManager::validateState(state.notifications)))
-        return StateFailure { StateDecodeError::InvalidValue };
+    if (!Modes::validateState(state.modes))
+        return refuse("modes");
+    if (!_hyperlinks.validateState(state.hyperlinks))
+        return refuse("hyperlinks");
+    if (!InputGenerator::validateState(state.input))
+        return refuse("input generator");
+    if (!_commandBlocks.validateState(state.shell.commandBlocks))
+        return refuse("command blocks");
+    if (!SemanticBlockTracker::validateState(state.shell.semanticBlocks))
+        return refuse("semantic blocks");
+    if (!_contexts.validateState(state.shell.contexts))
+        return refuse("contexts");
+    if (!ViCommands::validateState(state.interaction.viCommands))
+        return refuse("vi commands");
+    if (!DesktopNotificationManager::validateState(state.notifications))
+        return refuse("desktop notifications");
     return {};
 }
 
@@ -664,32 +742,33 @@ std::expected<void, StateDecodeError> Terminal::restoreState(TerminalState const
             return valid;
         auto table = RestoredImageTable::build(_imagePool, state.images);
         if (!table)
-            return StateFailure { table.error() };
+            return refuse("image table", table.error());
         images = std::move(*table);
         auto fonts = stageSoftFontStates(state.keyStrings.softFonts);
         if (!fonts)
-            return StateFailure { fonts.error() };
+            return refuse("soft fonts", fonts.error());
         softFonts = std::move(*fonts);
         screens.reserve(_pages.size() + 2);
-        auto const stage = [&](Screen const& screen, ScreenState const& screenState) {
+        auto const stage = [&](Screen const& screen,
+                               ScreenState const& screenState) -> std::expected<void, StateDecodeError> {
             auto staged = screen.stageRestore(screenState, *images);
             if (!staged)
-                return std::expected<void, StateDecodeError> { StateFailure { staged.error() } };
+                return StateFailure { staged.error() };
             screens.push_back(*std::move(staged));
-            return std::expected<void, StateDecodeError> {};
+            return {};
         };
         for (auto const index: std::views::iota(size_t { 0 }, _pages.size()))
             if (auto const done = stage(*_pages[index], state.pages[index]); !done)
-                return done;
+                return refuse(std::format("page {}", index), done.error());
         if (auto const done = stage(_hostWritableStatusLineScreen, state.hostWritableStatusLine); !done)
-            return done;
+            return refuse("host-writable status line", done.error());
         if (auto const done = stage(_indicatorStatusScreen, state.indicatorStatusLine); !done)
-            return done;
+            return refuse("indicator status line", done.error());
     }
     catch (std::bad_alloc const&)
     {
         // The one exception a malformed stream can raise: a size no check above could bound.
-        return StateFailure { StateDecodeError::TooLarge };
+        return refuse("memory for the state", StateDecodeError::TooLarge);
     }
 
     commitRestore(state, *images, screens, std::move(softFonts));
