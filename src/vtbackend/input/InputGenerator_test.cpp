@@ -722,6 +722,77 @@ TEST_CASE("ExtendedKeyboardInputGenerator.CSIu.Shift+3.AlternateKeys", "[termina
     REQUIRE(escape(input.take()) == escape("\033[51:35;2u"sv));
 }
 
+namespace
+{
+/// The key labelled С (U+0441) on a Ukrainian layout, which sits where C does on a US one.
+constexpr auto CyrillicEsKey = KeyIdentity { .unshiftedKey = U'с', .baseLayoutKey = U'c' };
+
+/// @return What @p input sends for one press of @p ch on @p identity, with @p modifiers held.
+[[nodiscard]] std::string keyPress(ExtendedKeyboardInputGenerator& input,
+                                   char32_t ch,
+                                   KeyIdentity identity,
+                                   Modifiers modifiers)
+{
+    input.generateChar(ch, identity, modifiers, KeyboardEventType::Press);
+    return escape(input.take());
+}
+
+/// @return A generator with kitty flags 1 and 4 enabled: disambiguate, report alternate keys.
+[[nodiscard]] ExtendedKeyboardInputGenerator alternateKeysInput()
+{
+    auto input = ExtendedKeyboardInputGenerator {};
+    input.enter(KeyboardEventFlag::DisambiguateEscapeCodes);
+    input.flags().enable(KeyboardEventFlag::ReportAlternateKeys);
+    return input;
+}
+} // namespace
+
+TEST_CASE("ExtendedKeyboardInputGenerator.CSIu.BaseLayoutKey", "[terminal,input]")
+{
+    SECTION("Ctrl+С on a Ukrainian layout names its US key, with an empty shifted field")
+    {
+        auto input = alternateKeysInput();
+        CHECK(keyPress(input, U'с', CyrillicEsKey, Modifier::Control) == escape("\033[1089::99;5u"sv));
+    }
+
+    SECTION("Ctrl+Shift+С carries the shifted and the base layout key")
+    {
+        auto input = alternateKeysInput();
+        CHECK(keyPress(input, U'С', CyrillicEsKey, Modifiers { Modifier::Control, Modifier::Shift })
+              == escape("\033[1089:1057:99;6u"sv));
+    }
+
+    SECTION("a base layout key equal to the key code is omitted")
+    {
+        auto input = alternateKeysInput();
+        CHECK(keyPress(
+                  input, U'c', KeyIdentity { .unshiftedKey = U'c', .baseLayoutKey = U'c' }, Modifier::Control)
+              == escape("\033[99;5u"sv));
+    }
+
+    SECTION("a base layout key given as the key's uppercase label is read as its character")
+    {
+        auto input = alternateKeysInput();
+        CHECK(keyPress(
+                  input, U'c', KeyIdentity { .unshiftedKey = U'c', .baseLayoutKey = U'C' }, Modifier::Control)
+              == escape("\033[99;5u"sv));
+    }
+
+    SECTION("an unknown base layout key is omitted")
+    {
+        auto input = alternateKeysInput();
+        CHECK(keyPress(input, U'с', KeyIdentity { .unshiftedKey = U'с' }, Modifier::Control)
+              == escape("\033[1089;5u"sv));
+    }
+
+    SECTION("without report-alternate-keys the base layout key is not sent")
+    {
+        auto input = ExtendedKeyboardInputGenerator {};
+        input.enter(KeyboardEventFlag::DisambiguateEscapeCodes);
+        CHECK(keyPress(input, U'с', CyrillicEsKey, Modifier::Control) == escape("\033[1089;5u"sv));
+    }
+}
+
 TEST_CASE("ExtendedKeyboardInputGenerator.CSIu.Shift+semicolon", "[terminal,input]")
 {
     auto input = ExtendedKeyboardInputGenerator {};
