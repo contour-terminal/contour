@@ -1056,6 +1056,7 @@ if(CONTOUR_FRONTEND_GUI)
             platform/PortalAppearanceSources_test.cpp
             test/FakeGlobalShortcutsPortal.hpp
             test/FakeSettingsPortal.hpp
+            test/AltGrTableLayout.hpp
             platform/MultimediaEnvironment_test.cpp
             test/BenignQtMessages_test.cpp
             config/GpuSelector_test.cpp
@@ -1083,6 +1084,7 @@ if(CONTOUR_FRONTEND_GUI)
             input/KeyRouter_test.cpp
             input/KeyPipeline_bench_test.cpp
             input/MacKeyboardPlatform_test.cpp
+            input/Win32AltGrLevel_test.cpp
             input/Win32KeyboardPlatform_test.cpp
             input/XkbLayout_test.cpp
             session/KeyCharacterization_test.cpp

@@ -21,6 +21,21 @@ struct NativeKeyCode
     uint32_t group = 0;      ///< X11/Wayland: the XKB group (layout index) in force; the platform decodes it.
 };
 
+/// What a key's AltGr level holds in the active layout.
+enum class AltGrLevel : uint8_t
+{
+    Unknown = 0, //!< The layout cannot tell: no native key, or not the live Windows layout.
+    Empty,       //!< Nothing, or only a control character: Ctrl+Alt is a chord.
+    Character,   //!< A character or a dead key: Ctrl+Alt selected the AltGr level.
+};
+
+/// Which Shift level of a key is asked about.
+enum class ShiftLevel : uint8_t
+{
+    Unshifted = 0, //!< The key as pressed alone.
+    Shifted,       //!< The key with Shift held.
+};
+
 /// Translates a windowing system's native key identifier into the vocabularies the keyboard
 /// protocols transmit — neither of which it is.
 ///
@@ -48,6 +63,11 @@ class KeyboardLayout
     ///         Only Windows has one; everywhere else this is 0, so that a native key identifier
     ///         cannot reach ConPTY's win32-input-mode disguised as a VK code.
     [[nodiscard]] virtual uint32_t win32VirtualKeyOf(NativeKeyCode key) const noexcept = 0;
+
+    /// @param key The native identifiers of the key.
+    /// @param shift The Shift level to look at.
+    /// @return What the key's AltGr (Ctrl+Alt) level holds at @p shift; Unknown unless overridden.
+    [[nodiscard]] virtual AltGrLevel altGrLevelOf(NativeKeyCode key, ShiftLevel shift) const noexcept;
 };
 
 /// @return The KeyboardLayout implementation for the platform this build targets.

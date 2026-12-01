@@ -16,6 +16,10 @@ namespace
     /// such codepoint in a UTF-32 text, and a graphical one: nothing there is a control character.
     constexpr char32_t FirstSupplementaryCodepoint = 0x10000;
 
+    /// The Qt modifier bits that together make Windows' AltGr key, or a Ctrl+Alt chord.
+    constexpr auto CtrlAltBits =
+        static_cast<uint32_t>(Qt::ControlModifier) | static_cast<uint32_t>(Qt::AltModifier);
+
     /// Windows: the lock toggles are sampled by the capture boundary into the Win32 lock bits (ORed into Qt's
     /// mask), and the AltGr key arrives as Ctrl+Alt -- a layout level, which must not reach the encoders as
     /// modifiers, or they would Ctrl-map an AltGr '[' into ESC.
@@ -32,7 +36,7 @@ namespace
                 return detail::inputMethodCommitOf(event, win32LockKeysOf(event.nativeModifiers));
 
             auto chord = chordOf(qtModifiersOf(event.qtModifiers));
-            if (ctrlAltRoleOf(event.qtModifiers, event.text) == CtrlAltRole::AltGr)
+            if (ctrlAltRoleOf(event.qtModifiers, altGrLevelFor(event), event.text) == CtrlAltRole::AltGr)
                 chord = chord.without(AltGrEquivalent);
 
             auto const modifiers =
@@ -48,6 +52,19 @@ namespace
         }
 
       private:
+        /// @return What the layout holds on the event's key at AltGr, asked only when Ctrl and Alt are both
+        ///         held; Unknown otherwise, which ctrlAltRoleOf ignores without both.
+        [[nodiscard]] AltGrLevel altGrLevelFor(NativeKeyEvent const& event) const noexcept
+        {
+            if ((event.qtModifiers & CtrlAltBits) != CtrlAltBits)
+                return AltGrLevel::Unknown;
+            auto const shift = (event.qtModifiers & static_cast<uint32_t>(Qt::ShiftModifier)) != 0
+                                   ? ShiftLevel::Shifted
+                                   : ShiftLevel::Unshifted;
+            return _layout.altGrLevelOf(
+                { .virtualKey = event.nativeVirtualKey, .scanCode = event.nativeScanCode }, shift);
+        }
+
         static constexpr auto AltGrEquivalent =
             vtbackend::Modifiers { vtbackend::Modifier::Alt, vtbackend::Modifier::Control };
 
@@ -55,15 +72,20 @@ namespace
     };
 } // namespace
 
-CtrlAltRole ctrlAltRoleOf(uint32_t qtModifiers, std::u32string_view text) noexcept
+CtrlAltRole ctrlAltRoleOf(uint32_t qtModifiers, AltGrLevel level, std::u32string_view text) noexcept
 {
-    constexpr auto CtrlAltBits =
-        static_cast<uint32_t>(Qt::ControlModifier) | static_cast<uint32_t>(Qt::AltModifier);
     if ((qtModifiers & CtrlAltBits) != CtrlAltBits)
         return CtrlAltRole::Chord;
 
-    // A control character -- Ctrl+Alt+Esc yields 0x1B -- is a chord's product, not a layout's. A layout may
-    // yield several characters (a ligature, or a dead key that did not combine).
+    switch (level)
+    {
+        case AltGrLevel::Character: return CtrlAltRole::AltGr;
+        case AltGrLevel::Empty: return CtrlAltRole::Chord;
+        case AltGrLevel::Unknown: break;
+    }
+
+    // The layout cannot tell. A control character -- Ctrl+Alt+Esc yields 0x1B -- is a chord's product, not a
+    // layout's. A layout may yield several characters (a ligature, or a dead key that did not combine).
     auto const isGraphical = [](char32_t ch) {
         return ch >= FirstSupplementaryCodepoint || (QChar::isPrint(ch) && ch != U' ');
     };

@@ -129,13 +129,18 @@ enum class CtrlAltRole : uint8_t
     AltGr,     //!< Ctrl and Alt selected the AltGr level; they are not modifiers of the result.
 };
 
-/// Classifies a key event's Ctrl+Alt the way Windows itself does: the AltGr level yields graphical
-/// characters, while a genuine Ctrl+Alt chord yields none (or a control character). This is Windows
-/// Terminal's heuristic for the same ambiguity.
+/// Classifies a key event's Ctrl+Alt: the layout's AltGr level either holds a character for the key or
+/// it does not. The text cannot settle it, because Qt fills in the letter for a Ctrl+Alt+letter that
+/// Windows itself sends no character for (Ctrl+Shift+Alt+N reports "N"); it is consulted only where the
+/// layout cannot tell.
 /// @param qtModifiers The event's Qt::KeyboardModifiers bits.
-/// @param text The text the platform produced for the event.
-/// @return AltGr when Ctrl and Alt are both held and @p text is non-empty and wholly graphical, else Chord.
-[[nodiscard]] CtrlAltRole ctrlAltRoleOf(uint32_t qtModifiers, std::u32string_view text) noexcept;
+/// @param level What the layout says the key's AltGr level holds at the event's Shift state.
+/// @param text The text Qt produced for the event; consulted only when @p level is Unknown.
+/// @return AltGr when Ctrl and Alt are both held and @p level is Character, or when @p level is Unknown
+///         and @p text is non-empty and wholly graphical. Otherwise Chord.
+[[nodiscard]] CtrlAltRole ctrlAltRoleOf(uint32_t qtModifiers,
+                                        AltGrLevel level,
+                                        std::u32string_view text) noexcept;
 
 /// The user's settings a keyboard platform decodes events under. Fixed for a platform's life: a new
 /// policy is a new platform (see KeyboardPlatformFactory).

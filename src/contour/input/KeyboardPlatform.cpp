@@ -271,6 +271,12 @@ KeyboardPolicy keyboardPolicyOf(config::TerminalProfile const& profile)
 // Known limitation: the press is rebuilt from the QML KeyEvent, which exposes no nativeModifiers, so they
 // are zero here. A chrome lookup on macOS therefore cannot tell which Option key is held and treats it as
 // the platform treats an unnamed side under option_as_alt left or right.
+//
+// Likewise the event carries no virtual key, so on Windows the layout cannot say whether a key has an AltGr
+// character (KeyboardLayout::altGrLevelOf answers Unknown) and the text rule decides: a Ctrl+Alt chord on a
+// key with no AltGr character, whose Qt text is printable, is still read as AltGr here. That is acceptable:
+// the only caller, WindowController::boundActionsFor via chromeKey, acts solely on focus actions, and no
+// default focus binding is a Ctrl+Alt chord.
 vtbackend::Modifiers chordOfKeyPress(KeyboardPlatform const& platform,
                                      int qtKey,
                                      uint32_t qtModifiers,
