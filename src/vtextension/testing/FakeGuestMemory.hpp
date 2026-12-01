@@ -5,6 +5,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -38,7 +39,15 @@ class FakeGuestMemory final: public abi::IGuestMemory
         return {};
     }
 
-    [[nodiscard]] abi::Result<std::span<std::byte>> view(abi::Address address, uint32_t size) override
+    [[nodiscard]] abi::Result<void> read(abi::Address address, std::span<std::byte> into) override
+    {
+        if (uint64_t { address } + into.size() > _bytes.size())
+            return std::unexpected(ExtensionError::Trapped);
+        std::ranges::copy(std::span { _bytes }.subspan(address, into.size()), into.begin());
+        return {};
+    }
+
+    [[nodiscard]] abi::Result<std::span<std::byte>> writable(abi::Address address, uint32_t size) override
     {
         if (uint64_t { address } + size > _bytes.size())
             return std::unexpected(ExtensionError::Trapped);
@@ -51,8 +60,12 @@ class FakeGuestMemory final: public abi::IGuestMemory
         if (uint64_t { address } + size > _bytes.size())
             return std::unexpected(ExtensionError::OutOfMemory);
         _next = address + size;
+        ++_allocations;
         return address;
     }
+
+    /// @return How often allocate() was called: what a guest's `cabi_realloc` would have been.
+    [[nodiscard]] std::size_t allocations() const noexcept { return _allocations; }
 
     /// Writes @p value at @p address as a little-endian u32, as a guest would.
     void poke(abi::Address address, uint32_t value)
@@ -64,6 +77,7 @@ class FakeGuestMemory final: public abi::IGuestMemory
     std::vector<std::byte> _bytes = std::vector<std::byte>(Size);
     abi::Address _next = 8; ///< Address 0 stays unused, as a guest's null.
     uint64_t _liftBudget;
+    std::size_t _allocations = 0;
 };
 
 } // namespace vtextension::testing

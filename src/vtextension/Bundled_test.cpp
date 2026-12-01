@@ -26,6 +26,7 @@
 #include <vtextension/ExtensionComposition.hpp>
 #include <vtextension/Manifest.hpp>
 #include <vtextension/Runner.hpp>
+#include <vtextension/testing/BundledExtensions.hpp>
 #include <vtextension/testing/Harness.hpp>
 #include <vtextension/testing/RunnerHarness.hpp>
 #include <vtextension/testing/TestModules.hpp>
@@ -33,32 +34,8 @@
 
 using namespace std::chrono_literals;
 using namespace vtextension;
+using vtextension::testing::bundledExtensions;
 using vtextension::testing::RunnerHarness;
-
-namespace
-{
-
-/// One bundled extension: the name a configuration selects it by, which is the name it is installed under.
-struct BundledExtension
-{
-    std::string_view name;                  ///< `<name>.wasm` in the bundled directory.
-    std::string_view artifact;              ///< What cargo calls the module it builds.
-    std::vector<std::string_view> commands; ///< The commands its manifest declares.
-};
-
-/// Every extension Contour ships.
-[[nodiscard]] std::vector<BundledExtension> bundledExtensions()
-{
-    return {
-        { .name = "clock", .artifact = "clock.wasm", .commands = {} },
-        { .name = "git", .artifact = "git.wasm", .commands = { "status" } },
-        { .name = "sysload", .artifact = "sysload.wasm", .commands = { "uptime", "cpu-windows" } },
-        { .name = "agent-status", .artifact = "agent_status.wasm", .commands = {} },
-        { .name = "plasma", .artifact = "plasma.wasm", .commands = {} },
-    };
-}
-
-} // namespace
 
 TEST_CASE("Bundled: an installed extension loads only when a profile declares it", "[vtextension][bundled]")
 {
@@ -188,7 +165,7 @@ constexpr auto DirtyMain = std::string_view { "# branch.oid 0123456789abcdef\n"
 
 TEST_CASE("Bundled: every module declares what it is", "[vtextension][bundled][guest]")
 {
-    auto const backend = vtextension::wasm::makeDefaultBackend();
+    auto const backend = vtextension::wasm::makeDefaultBackend(vtextension::wasm::BackendConfig {});
     for (auto const& extension: bundledExtensions())
     {
         INFO(extension.name);
@@ -208,7 +185,7 @@ TEST_CASE("Bundled: every declared command can be written for both shells", "[vt
     // A command runs through the platform shell (CommandCapture takes one command line), and an argument the
     // shell would interpret is refused rather than quoted: cmd.exe's metacharacters cannot be. So a declared
     // argv must survive both dialects, or the command can never run on that platform.
-    auto const backend = vtextension::wasm::makeDefaultBackend();
+    auto const backend = vtextension::wasm::makeDefaultBackend(vtextension::wasm::BackendConfig {});
     for (auto const& extension: bundledExtensions())
     {
         auto const module = loadModule(*backend, readTestModule(extension.artifact));

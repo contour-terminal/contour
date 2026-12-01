@@ -321,6 +321,9 @@ jobs:
     # the distribution's ncurses packages already, and packaging it again would risk a file conflict on
     # install. (Inferred, not verified: the commit that added the option, 0955d59c8, gives no reason.
     # A host lacking the entry falls back to TERM=xterm-256color per Config.cpp, so the downside is mild.)
+    #
+    # CONTOUR_WASM_RUNTIME=wasmtime: the package's extension host runs the compiling engine, and a Wasmtime
+    # that cannot be used fails this configure rather than shipping the interpreting one silently.
     - name: "cmake"
       run: |
         cmake \
@@ -333,6 +336,7 @@ jobs:
               -D CONTOUR_FRONTEND_GUI=OFF \
               -D CONTOUR_TESTING=ON \
               -D CONTOUR_PACKAGE_TERMINFO=OFF \
+              -D CONTOUR_WASM_RUNTIME=wasmtime \
               -D PEDANTIC_COMPILER_WERROR=OFF \
               -D CMAKE_DISABLE_FIND_PACKAGE_Qt6=ON \
               -D CONTOUR_PRODUCTION_BUILD=ON \
@@ -421,6 +425,11 @@ jobs:
           exit 1
         fi
         test "$(dpkg-deb -f "$deb" Package)" = contour-daemon
+        # The extension host, where contour looks for it: without it no extension runs.
+        if ! dpkg-deb -c "$deb" | grep -Eq '\./usr/libexec/contour/contour-extension-host$'; then
+          echo "::error::contour-daemon does not contain usr/libexec/contour/contour-extension-host"
+          exit 1
+        fi
     # A clean machine is what a user has, and the runner is not one: it carries Qt, the whole build
     # toolchain and more. So the package is installed into a bare ubuntu image. `apt-get install ./file`
     # resolves its Depends from the archive, which is the point: nothing Qt may come with it. The script
@@ -861,9 +870,11 @@ jobs:
           rpm -qpl "$daemon"
           rpm -qpl "$daemon" | grep -qx /usr/bin/contour
           rpm -qpl "$daemon" | grep -qx /usr/lib/systemd/user/contour-daemon.service
+          rpm -qpl "$daemon" | grep -qx /usr/libexec/contour/contour-extension-host
           if rpm -qpl "$daemon" | grep -E "\.desktop$|/icons/|/metainfo/|/app-.*\.d"; then echo "desktop files in contour-daemon"; exit 1; fi
           rpm -qpl "$gui" | grep -qx /usr/bin/contour
           rpm -qpl "$gui" | grep -qx /usr/lib/systemd/user/contour-daemon.service
+          rpm -qpl "$gui" | grep -qx /usr/libexec/contour/contour-extension-host
           rpm -qpl "$gui" | grep -q "\.desktop$"
           rpm -qp --conflicts "$daemon" | grep -qx contour
           rpm -qp --conflicts "$gui" | grep -qx contour-daemon
@@ -918,7 +929,9 @@ jobs:
   # }}}
   # {{{ FreeBSD
   freebsd:
-    if: github.event_name != 'pull_request'
+    # Pull requests skip this hour-long VM job unless they carry the `ci-freebsd` label, which a change to
+    # FreeBSD-only code (a sandbox, a platform layer) asks for so that it runs before the merge queue does.
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci-freebsd')
     concurrency:
       group: ${{ github.ref }}-freebsd
       cancel-in-progress: false
@@ -1100,13 +1113,193 @@ jobs:
             configure
           }
       - name: "Build"
+        id: build
         run: cmake --build --preset macos-ci
+      - name: "Start of the sandbox log"
+        # Where "Sandbox deny log" below starts reading: denials before the tests are not theirs.
+        run: echo "SANDBOX_LOG_START=$(date '+%Y-%m-%d %H:%M:%S')" >> "$GITHUB_ENV"
       - name: "Tests"
         # The suite had 30 minutes and the three checks after it none of their own; one bound for all.
         timeout-minutes: 45
         uses: ./.github/actions/macos-tests
         with:
           preset: macos-ci
+      - name: "Extension host: compiling, signed as it ships, in its sandbox"
+        # The plain configuration runs extensions out of process on the compiling engine, and its suite starts
+        # the extension host as the build leaves it: signed ad hoc, without the hardened runtime. Here the
+        # tree is configured again naming both, so that a missing Wasmtime fails the configure rather than
+        # leaving vtextension_helper_test undefined, and the extension host is signed as the bundle
+        # signs it: hardened runtime, with its one entitlement. Its suite then holds every helper to a
+        # lockdown (the build has macOS's sandbox). The extension host on the interpreting engine, built
+        # beside it, is signed as a bundle on that engine signs it: hardened runtime, no entitlement at all,
+        # and its suite must pass so. Run even when the suite above failed: each result is what the next
+        # fix needs.
+        #
+        # What the entitlement is for is asked of the system first, with the code probe
+        # (process/testing/CodeProbe.cpp), which makes code at run time as the compiling engine does -- maps
+        # memory writable, writes a return into it, turns it read-and-execute, calls it -- and prints the
+        # code-signing flags it ran under. It is signed with the hardened runtime twice: with the extension
+        # host's entitlement, where its code must run, and without, where the hardened runtime must refuse it,
+        # by refusing to make it executable or by killing the probe at its first instruction. What decides
+        # whether the hardened runtime is in force is printed beside and judged: the probe's own flags
+        # (CS_RUNTIME), the runner's System Integrity Protection status, and an AMFI boot argument.
+        #
+        # Then the case below, for the compiling helper alone, the only one that carries the entitlement.
+        # Signed again without it, the helper must fail to run the module, and for the reason the probe
+        # showed: where the probe was killed at its first instruction, the kernel must have refused a page of
+        # anonymous memory -- `in file "<nil>"`, the compiled code -- and no page of a file, which is what a
+        # stale signature would have it refuse; where the probe was refused its mprotect(), no page is. Proof
+        # is also that the one case named ran and failed (a renamed case matching nothing is caught). Each
+        # signing goes to a fresh copy moved over the binary: codesign rewriting in place a binary that
+        # already ran leaves the kernel's cached signature stale, and the next run killed for that.
+        #
+        # Every run's outcome is kept and judged at the end, each failure by its own message, in this order:
+        # the entitlement no longer lets made code run; a suite failed; made code ran without the entitlement,
+        # which the extension host then must not carry; the probe was killed before it ran its code; and then
+        # the unentitled case, as above. Where the hardened runtime is not in force -- GitHub's macOS runners
+        # run with System Integrity Protection off -- no unentitled outcome proves anything: the step says so
+        # in a warning, naming what it saw, and skips the unentitled verdicts. The others still apply. On a
+        # Mac with it on, a developer runs this step's commands by hand (docs/internals/macos-code-signing.md).
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 45
+        env:
+          CONTOUR_TEST_TRACE: "1"
+        run: |
+          set -o pipefail
+          cmake --preset macos-ci -DCONTOUR_EXTENSION_HOST=out-of-process -DCONTOUR_WASM_RUNTIME=wasmtime
+          cmake --build --preset macos-ci --target vtextension_helper_test vtextension_wamr_helper_test \
+              extension_host_code_probe
+          helper=out/macos-ci/src/contour-extension-host/contour-extension-host
+          interpreting=out/macos-ci/src/contour-extension-host/contour-extension-host-wamr
+          codeProbe=out/macos-ci/src/vtextension/wasm/remote/extension_host_code_probe
+          entitlements=support/macOS/contour-extension-host.entitlements
+          suite=out/macos-ci/src/vtextension/wasm/remote/vtextension_helper_test
+          interpretingSuite=out/macos-ci/src/vtextension/wasm/remote/vtextension_wamr_helper_test
+          loads=Process.loadsAndCallsThroughARealHelper
+          fail() { echo "::error::$1"; exit 1; }
+          signAs() {
+              local binary=$1
+              shift
+              cp "$binary" "$binary.signing"
+              codesign --force --sign - --options=runtime "$@" "$binary.signing"
+              mv -f "$binary.signing" "$binary"
+              codesign -d --entitlements - "$binary"
+              # The signature's flags (adhoc, runtime) and identity, as the kernel will read them.
+              codesign -dvv "$binary" 2>&1 | grep -E '^(Executable|Identifier|CodeDirectory|CDHash)' || true
+          }
+          sign() { signAs "$helper" "$@"; }
+
+          echo "== the runner: what decides whether the hardened runtime is enforced"
+          sw_vers || true
+          sip=$(csrutil status 2>&1 || true)
+          bootArgs=$(nvram boot-args 2>/dev/null || true)
+          echo "$sip"
+          echo "boot-args: ${bootArgs:-none}"
+
+          # The code probe, signed one way per run: its output, and how it ended (above 128: a signal).
+          probeAs() {
+              local label=$1
+              shift
+              local copy="$RUNNER_TEMP/code-probe-$label"
+              cp "$codeProbe" "$copy"
+              codesign --force --sign - --options=runtime "$@" "$copy"
+              codesign -dvv "$copy" 2>&1 | grep -E '^CodeDirectory' || true
+              local probeStatus=0
+              "$copy" > "$RUNNER_TEMP/code-probe-$label.txt" 2>&1 || probeStatus=$?
+              echo "exit=$probeStatus" >> "$RUNNER_TEMP/code-probe-$label.txt"
+              echo "== code probe, $label:"
+              cat "$RUNNER_TEMP/code-probe-$label.txt"
+          }
+          probeAs entitled --entitlements "$entitlements"
+          probeAs unentitled
+          unentitledProbe="$RUNNER_TEMP/code-probe-unentitled.txt"
+
+          interpretingStatus=0
+          signAs "$interpreting"
+          "$interpretingSuite" "~[.measure]" || interpretingStatus=$?
+
+          entitledStatus=0
+          sign --entitlements "$entitlements"
+          "$suite" "~[.measure]" || entitledStatus=$?
+
+          sign
+          "$suite" --list-tests "$loads" | tee "$RUNNER_TEMP/listed.txt" || true
+          since=$(date '+%Y-%m-%d %H:%M:%S')
+          status=0
+          "$suite" "$loads" > "$RUNNER_TEMP/unentitled.txt" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/unentitled.txt"
+
+          # The verdicts, once everything above has run and been printed.
+          grep -qx 'made-code=ok' "$RUNNER_TEMP/code-probe-entitled.txt" \
+              || fail "made code does not run under the extension host's entitlement: the compiling engine cannot run"
+          [ "$interpretingStatus" -eq 0 ] || fail "the interpreting extension host's suite failed (exit $interpretingStatus)"
+          [ "$entitledStatus" -eq 0 ] || fail "the compiling extension host's suite failed under its entitlement (exit $entitledStatus)"
+          # In force: the unentitled probe ran with CS_RUNTIME (0x10000), System Integrity Protection is on, and
+          # no boot argument relaxes AMFI.
+          flags=$(sed -n 's/^code-signing=//p' "$unentitledProbe")
+          inForce=yes
+          case "$flags" in
+              0x*) [ $(( flags & 0x10000 )) -ne 0 ] || inForce=no ;;
+              *) inForce=no ;;
+          esac
+          printf '%s\n' "$sip" | grep -q 'enabled' || inForce=no
+          case "$bootArgs" in *amfi*) inForce=no ;; esac
+          # GitHub's macOS runners run with System Integrity Protection off: there no unentitled outcome proves
+          # anything, and the entitlement stays as it is. Said, and the unentitled verdicts skipped.
+          if [ "$inForce" != yes ]; then
+              echo "::warning::the hardened runtime is not in force on this runner (probe flags ${flags:-none}; ${sip:-no SIP status}; boot-args ${bootArgs:-none}): whether the extension host needs its entitlement is not checked here"
+              exit 0
+          fi
+          if grep -qx 'made-code=ok' "$unentitledProbe"; then
+              fail "the hardened runtime ran made code without the entitlement: the extension host does not need it, and must not carry it (the probe runs outside any sandbox; the extension host's profile does not refuse code made executable either)"
+          fi
+          # How the system refused the unentitled probe: a signal as it ran the code (it said the code was made
+          # executable, and gave no answer), or a refused mprotect() (made-code=refused).
+          probeStatus=$(sed -n 's/^exit=//p' "$unentitledProbe")
+          probeKilled=no
+          if [ "$probeStatus" -gt 128 ] && ! grep -q '^made-code=' "$unentitledProbe"; then
+              grep -qx 'made-code-executable=ok' "$unentitledProbe" \
+                  || fail "the unentitled probe was killed before it ran its code (exit $probeStatus): not the hardened runtime's refusal of it"
+              probeKilled=yes
+          fi
+          echo "the unentitled probe was killed as it ran its code: $probeKilled"
+
+          grep -q '^1 matching test case' "$RUNNER_TEMP/listed.txt" || fail "$loads does not name exactly one case"
+          [ "$status" -ne 0 ] || fail "the extension host loaded and ran a module without its entitlement"
+          ! grep -q 'No test cases matched' "$RUNNER_TEMP/unentitled.txt" || fail "$loads matched no case"
+          grep -Eq '^test cases: +1 \|( +0 passed \|)? +1 failed' "$RUNNER_TEMP/unentitled.txt" \
+              || fail "not exactly one case ran and failed"
+          # A refused mprotect() leaves no page for the kernel to refuse: the failed case is the proof there.
+          [ "$probeKilled" = yes ] || exit 0
+          # logd may not have written the kill's lines yet when the helper is reaped: asked again a few times,
+          # a failed ask included (`|| true`, or bash -e would end the step at the first).
+          for attempt in 1 2 3 4 5; do
+              sudo log show --start "$since" --style compact \
+                  --predicate 'eventMessage CONTAINS "rejecting invalid page" AND eventMessage CONTAINS "contour-extensio"' \
+                  > "$RUNNER_TEMP/refused.txt" || true
+              grep -q 'in file "<nil>"' "$RUNNER_TEMP/refused.txt" && break
+              sleep 2
+          done
+          cat "$RUNNER_TEMP/refused.txt"
+          grep -q 'in file "<nil>"' "$RUNNER_TEMP/refused.txt" \
+              || fail "the kernel refused no compiled code of the extension host: its failure was not the entitlement"
+          # One grep on the saved lines, no pipe: exit 1 (no line other than "<nil>") is the only pass, so
+          # neither a SIGPIPE nor a grep error can read as one.
+          grep -F 'rejecting invalid page' "$RUNNER_TEMP/refused.txt" > "$RUNNER_TEMP/rejected.txt" || true
+          status=0
+          grep -vF 'in file "<nil>"' "$RUNNER_TEMP/rejected.txt" || status=$?
+          [ "$status" -eq 1 ] || fail "the kernel refused a page of a file: a stale signature, not the entitlement"
+      - name: "Sandbox deny log"
+        # What the extension host's sandbox profile refused since the tests started, as the kernel logged it:
+        # the operations (and sysctl names) a failing step above needed and the profile does not allow. Only
+        # the extension host's and the probe's, by the names the kernel gives them: their first 16
+        # characters (contour-extensio, which the hostile and WAMR helpers share, and extension_host_p), or
+        # their full names, which both contain.
+        if: failure()
+        run: |
+          sudo log show --start "${SANDBOX_LOG_START:?the tests never started}" --style compact \
+              --predicate 'sender == "Sandbox" AND (eventMessage CONTAINS "contour-extensio" OR eventMessage CONTAINS "extension_host_p")' \
+              || true
   macos_package:
     name: "macOS (package)"
     if: github.event_name != 'pull_request'
@@ -1223,10 +1416,15 @@ jobs:
           # USE_COMPILER_CACHE=OFF: this job has no cache, and a ccache found on the runner would be an empty
           # one on every run.
           #
+          # CONTOUR_WASM_RUNTIME=wasmtime: the bundle's extension host runs the compiling engine, and a Wasmtime
+          # that cannot be used fails this configure rather than shipping the interpreting one silently (the
+          # check the DMG step below then holds the helper's entitlement to).
+          #
           # Attempted twice, for the upstream download failures documented at macOSArm's copy.
           configure() {
             cmake --preset macos-package \
                   -DUSE_COMPILER_CACHE=OFF \
+                  -DCONTOUR_WASM_RUNTIME=wasmtime \
                   -DCODE_SIGN_CERTIFICATE_ID="${{ steps.set_vars.outputs.CODE_SIGN_CERTIFICATE_ID }}" \
                   -DCONTOUR_MACOS_NOTARIZE="${{ steps.set_vars.outputs.NOTARIZE }}" \
                   -DCONTOUR_MACOS_STAPLE_APP="${{ steps.set_vars.outputs.STAPLE_APP }}"
@@ -1307,6 +1505,36 @@ jobs:
           for extension in agent-status clock git plasma sysload; do
             test -f "$MOUNT/contour.app/Contents/Resources/extensions/$extension.wasm"
           done
+          # ...and the extension host that runs them, signed with the one entitlement exactly when its engine
+          # compiles guests to native code: Wasmtime needs allow-unsigned-executable-memory, and an
+          # interpreting one must not carry it. The engine is the one the configure was told, read back. The
+          # app itself never carries it, whatever the engine (its allow-jit and disable-library-validation
+          # are its own). `:-` prints the entitlements as an XML plist; with its whitespace removed, the key
+          # granted reads as the key directly followed by <true/>.
+          HELPER="$MOUNT/contour.app/Contents/Helpers/contour-extension-host"
+          test -x "$HELPER"
+          ENGINE=$(sed -n 's/^CONTOUR_WASM_RUNTIME:[A-Z]*=//p' out/macos-package/CMakeCache.txt)
+          UNSIGNED_MEMORY='<key>com.apple.security.cs.allow-unsigned-executable-memory</key><true/>'
+          grants_unsigned_memory() {
+            [[ "$(tr -d '\n\t ' <<<"$1")" == *"$UNSIGNED_MEMORY"* ]]
+          }
+          HELPER_ENTITLEMENTS=$(codesign -d --entitlements :- "$HELPER")
+          APP_ENTITLEMENTS=$(codesign -d --entitlements :- "$MOUNT/contour.app")
+          ENTITLED=no
+          if grants_unsigned_memory "$HELPER_ENTITLEMENTS"; then
+            ENTITLED=yes
+          fi
+          case "$ENGINE:$ENTITLED" in
+            wasmtime:yes | wamr:no) ;;
+            *)
+              echo "::error::the extension host on engine '$ENGINE' has allow-unsigned-executable-memory: $ENTITLED"
+              exit 1
+              ;;
+          esac
+          if grants_unsigned_memory "$APP_ENTITLEMENTS"; then
+            echo "::error::contour.app's main executable has allow-unsigned-executable-memory"
+            exit 1
+          fi
 
           if [[ "${{ steps.set_vars.outputs.NOTARIZE }}" != 'ON' ]]; then
             echo "::notice::unsigned build (no secrets); skipping Gatekeeper assertions"
@@ -1610,8 +1838,12 @@ jobs:
         shell: pwsh
         # Without a launcher: the runner image's ccache would otherwise be picked up as a cache that is
         # empty on every run.
+        #
+        # The engine is named, not defaulted: the packages' extension host runs the compiling engine, and a
+        # Wasmtime that cannot be used fails this configure rather than shipping the interpreting one
+        # silently.
         run: |
-          cmake --preset $env:CMAKE_PRESET -DUSE_COMPILER_CACHE=OFF
+          cmake --preset $env:CMAKE_PRESET -DUSE_COMPILER_CACHE=OFF -DCONTOUR_WASM_RUNTIME=wasmtime
         env:
           VCPKG_ROOT: "${{ runner.workspace }}/vcpkg"
       - name: "Build"
@@ -1883,9 +2115,10 @@ jobs:
   # {{{ Ubuntu 24.04 CC matrix
   ubuntu_2404_cc_matrix:
     # Each leg queues behind its own previous run on the same ref. Three of the four legs run on master
-    # alone and take over an hour; without this, the legs of consecutive pushes ran side by side and
-    # pull requests waited for a runner. The pull-request leg (Clang on x86) queues too: a newer push's
-    # leg replaces one still pending, so the newest commit always saves the cache.
+    # alone (the two arm legs also on a pull request labelled `ci-arm`) and take over an hour; without
+    # this, the legs of consecutive pushes ran side by side and pull requests waited for a runner. The
+    # pull-request leg (Clang on x86) queues too: a newer push's leg replaces one still pending, so the
+    # newest commit always saves the cache.
     concurrency:
       group: ${{ github.ref }}-ubuntu_2404_cc_matrix-${{ strategy.job-index }}
       cancel-in-progress: false
@@ -1901,8 +2134,15 @@ jobs:
         # requests, which have no consumers but keep the steps exercised.
         # The arm Clang leg is OFF too: it runs on master only, so nothing proves it builds clean with
         # -Werror before merge, whereas the x86 Clang leg is proven by every pull request.
-        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"runner":"ubuntu-24.04","compiler":"Clang 22","cxx":23,"build_type":"Release","qt_version":6,"werror":"ON","artifacts":true}]' || '[{"runner":"ubuntu-24.04","compiler":"GCC 15","cxx":23,"build_type":"Release","qt_version":6,"werror":"OFF","artifacts":true},{"runner":"ubuntu-24.04-arm","compiler":"GCC 15","cxx":23,"build_type":"Release","qt_version":6,"werror":"OFF","artifacts":false},{"runner":"ubuntu-24.04","compiler":"Clang 22","cxx":23,"build_type":"Release","qt_version":6,"werror":"ON","artifacts":false},{"runner":"ubuntu-24.04-arm","compiler":"Clang 22","cxx":23,"build_type":"Release","qt_version":6,"werror":"OFF","artifacts":false}]') }}
-    name: "${{ matrix.runner }} (${{ matrix.compiler }}, C++${{ matrix.cxx }}, Qt${{ matrix.qt_version }})"
+        # Pull requests skip the two arm legs unless they carry the `ci-arm` label, which a change to
+        # aarch64-only code (the extension host's sandbox, a platform layer) asks for so that it runs
+        # before the merge queue does.
+        # `extensions: in-process` marks the one leg that runs status-line extensions inside contour, on
+        # WAMR, rather than in the extension host every system defaults to: the arm GCC leg, so that the
+        # in-process composition is built and its whole suite, e2e included, run. That leg shares no compiler
+        # cache with another, and aarch64's extension-host sandbox stays covered by the arm Clang leg.
+        include: ${{ fromJSON(github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'ci-arm') && '[{"runner":"ubuntu-24.04","compiler":"Clang 22","cxx":23,"build_type":"Release","qt_version":6,"werror":"ON","artifacts":true},{"runner":"ubuntu-24.04-arm","compiler":"GCC 15","cxx":23,"build_type":"Release","qt_version":6,"werror":"OFF","artifacts":false,"extensions":"in-process"},{"runner":"ubuntu-24.04-arm","compiler":"Clang 22","cxx":23,"build_type":"Release","qt_version":6,"werror":"OFF","artifacts":false}]' || '[{"runner":"ubuntu-24.04","compiler":"Clang 22","cxx":23,"build_type":"Release","qt_version":6,"werror":"ON","artifacts":true}]') || '[{"runner":"ubuntu-24.04","compiler":"GCC 15","cxx":23,"build_type":"Release","qt_version":6,"werror":"OFF","artifacts":true},{"runner":"ubuntu-24.04-arm","compiler":"GCC 15","cxx":23,"build_type":"Release","qt_version":6,"werror":"OFF","artifacts":false,"extensions":"in-process"},{"runner":"ubuntu-24.04","compiler":"Clang 22","cxx":23,"build_type":"Release","qt_version":6,"werror":"ON","artifacts":false},{"runner":"ubuntu-24.04-arm","compiler":"Clang 22","cxx":23,"build_type":"Release","qt_version":6,"werror":"OFF","artifacts":false}]') }}
+    name: "${{ matrix.runner }} (${{ matrix.compiler }}, C++${{ matrix.cxx }}, Qt${{ matrix.qt_version }}${{ matrix.extensions == 'in-process' && ', extensions in process' || '' }})"
     runs-on: ${{ matrix.runner }}
     env:
       # PyYAML is pip-installed below; see scripts/check-workflows.py.
@@ -2072,6 +2312,10 @@ jobs:
           CC_NAME=$(echo "${{ matrix.compiler }}" | awk '{ print tolower($1); }')
           CC_VER=$( echo "${{ matrix.compiler }}" | awk '{ print $2; }')
           test "${{ matrix.compiler }}" = "GCC 8"  && EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -DPEDANTIC_COMPILER_WERROR=ON"
+          # The in-process leg (the matrix's `extensions`): contour links the engine itself, WAMR.
+          if [[ "${{ matrix.extensions }}" = "in-process" ]]; then
+              EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -DCONTOUR_EXTENSION_HOST=in-process -DCONTOUR_WASM_RUNTIME=wamr"
+          fi
           test "${CC_NAME}" = "gcc" && CC_EXE="g++"
           # The link of AArch64 GCC objects is what fills the runner; --no-keep-memory
           # tells ld to re-read symbol tables rather than hold them, trading time for RAM.
@@ -2392,6 +2636,22 @@ jobs:
           for extension in agent-status clock git plasma sysload; do
             test -f "squashfs-root/usr/share/contour/extensions/$extension.wasm"
           done
+          # ...and the extension host that runs them, which must start on the clean environment contour gives
+          # it: the AppRun's LD_LIBRARY_PATH does not reach it, so every library it needs is found through its
+          # own RUNPATH or the host's system paths.
+          helper=squashfs-root/usr/libexec/contour/contour-extension-host
+          test -x "$helper"
+          # Its own statement, so that a failing ldd fails the step; and libc must be among what it resolved, so
+          # that an output with nothing in it cannot pass for one with nothing missing.
+          resolved="$(env -i /usr/bin/ldd "$helper" 2>&1)"
+          if ! grep -q 'libc\.so\.6' <<<"$resolved"; then
+            echo "::error::ldd resolved no libc for the extension host: $resolved"
+            exit 1
+          fi
+          if grep 'not found' <<<"$resolved"; then
+            echo "::error::the extension host does not start without the AppImage's environment"
+            exit 1
+          fi
           test -d squashfs-root/usr/qml/QtQuick/Controls
           test -f squashfs-root/usr/plugins/platforms/libqxcb.so
           set +x
@@ -2464,6 +2724,9 @@ jobs:
           # TODO: turn on -Werror again, that requires some code changes.
           EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS"
           EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -DCONTOUR_PACKAGE_TERMINFO=OFF"
+          # The package's extension host runs the compiling engine, and a Wasmtime that cannot be used fails
+          # this configure rather than shipping the interpreting one silently.
+          EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS -DCONTOUR_WASM_RUNTIME=wasmtime"
           BUILD_DIR="build" \
             EXTRA_CMAKE_FLAGS="$EXTRA_CMAKE_FLAGS \
                                -DCMAKE_CXX_STANDARD=$CMAKE_CXX_STANDARD \
@@ -2492,6 +2755,9 @@ jobs:
           OS_VERSION=${OS_OVERRIDE/./_}
           mv -v "./out/gcc-release/Contour-${{ steps.set_vars.outputs.VERSION_STRING }}-Linux-contour.deb" \
                 "contour-${{ steps.set_vars.outputs.VERSION_STRING }}-ubuntu${{ matrix.os_version }}-amd64.deb"
+          # The extension host, where contour looks for it: without it no extension runs.
+          dpkg-deb -c "contour-${{ steps.set_vars.outputs.VERSION_STRING }}-ubuntu${{ matrix.os_version }}-amd64.deb" \
+            | grep -E '\./usr/libexec/contour/contour-extension-host$'
       - name: "Uploading artifact .deb package"
         uses: actions/upload-artifact@v4
         with:
@@ -2509,6 +2775,8 @@ jobs:
           for extension in agent-status clock git plasma sysload; do
             test -f "/usr/share/contour/extensions/$extension.wasm"
           done
+          # The extension host, where contour looks for it.
+          test -x /usr/libexec/contour/contour-extension-host
   # }}}
   # {{{ Ubuntu 24.04: test via valgrind
   test_ubuntu2404_valgrind:

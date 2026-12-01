@@ -60,6 +60,9 @@ using ConfigMap = std::vector<std::pair<std::string, std::string>>;
 ///   `maxRenderBytes`, or a guest that breaks the Canonical ABI) leaves the instance unusable: every
 ///   later call fails with the same error without entering the guest. The host creates a new
 ///   instance to recover.
+/// - **Host deaths.** An instance is created only if the module's breaker admits it
+///   (CompiledExtension::admitHost()); a host death it sees (`HostUnavailable`, while instantiating or from
+///   any call) it reports to that breaker, once. Its other faults are the Runner's to count.
 /// - **Threads.** Calls must not overlap. A thread other than the one that created the first engine
 ///   holds a thread guard of the engine's backend while it calls in; calling in without one is a
 ///   precondition violation. The host services are called on the calling thread, from inside the call.
@@ -78,9 +81,10 @@ class Instance final: private wasm::IHostContext
     ///        instance. The watchdog itself enforces deadlines in real time.
     /// @param limits The limits this instance is held to. Its `memoryBytes` and `stackBytes` must be the
     ///        engine's (@p engine's limits()), whose runtime enforces them; the rest are the instance's.
-    /// @return The instance; `OutOfMemory` if the module needs more memory than @p limits allow,
-    ///         `InvalidComponent` if the runtime cannot instantiate it, or the error a WASI reactor's
-    ///         `_initialize` failed with.
+    /// @return The instance; `HostUnavailable` if the module's host cannot be reached, or keeps dying (its
+    ///         breaker is open, and nothing is instantiated); `OutOfMemory` if the module needs more memory
+    ///         than @p limits allow; `InvalidComponent` if the runtime cannot instantiate it; or the error a
+    ///         WASI reactor's `_initialize` failed with.
     [[nodiscard]] static std::expected<std::unique_ptr<Instance>, ExtensionError> create(
         Engine& engine,
         CompiledExtension const& compiled,
@@ -93,7 +97,8 @@ class Instance final: private wasm::IHostContext
              std::shared_ptr<CompiledExtension const> compiled,
              IHostServices& services,
              core::platform::IClock& clock,
-             ExtensionLimits limits);
+             ExtensionLimits limits,
+             HostAdmission admission);
 
     ~Instance() override;
 
@@ -148,12 +153,32 @@ class Instance final: private wasm::IHostContext
         InProgress,
     };
 
+    /// Whether an entry point's export call is in flight: the only calls whose host functions are prepared
+    /// for (prepareResult()), not those lowering its arguments or the guest's `_initialize`.
+    enum class EntryCall : uint8_t
+    {
+        Idle,
+        Running,
+    };
+
     /// Runs the host function at @p functionIndex of the table every runtime is created with
     /// (detail::hostFunctions()): the world's, or a control verb's. Called by the runtime, synchronously,
     /// from inside a call into the guest.
     /// @return Nothing on success; otherwise the error that faults the call, which makes the guest trap.
     [[nodiscard]] std::expected<void, ExtensionError> callHost(
         std::size_t functionIndex, std::span<uint32_t const> arguments) noexcept override;
+
+    /// Lowers the result of the host function at @p functionIndex ahead of the entry point's export call
+    /// running (HostDelivery::Prepared): `state`'s snapshot, taken as the call begins.
+    /// @return The result; nothing outside an entry point's export call, inside a host call (which no
+    ///         other may enter), for a function that is not prepared, or where it could not be lowered.
+    [[nodiscard]] std::optional<wasm::PreparedResult> prepareResult(
+        std::size_t functionIndex) noexcept override;
+
+    /// Calls an entry point's export, during which its host functions may be prepared for.
+    /// @param call Makes the call.
+    template <typename Call>
+    [[nodiscard]] auto entryCall(Call const& call) -> decltype(call());
 
     /// Instantiates the module and looks its exports up. Called once, by create().
     [[nodiscard]] std::expected<void, ExtensionError> instantiate();
@@ -181,6 +206,9 @@ class Instance final: private wasm::IHostContext
     /// @return Why the call that just failed in the guest failed, given what the runtime reported.
     [[nodiscard]] ExtensionError guestFailure(wasm::CallFailure failure) const noexcept;
 
+    /// Reports @p error to the module's breaker if it is a death of the instance's host, the first time only.
+    void reportHostFault(ExtensionError error) noexcept;
+
     /// Records an error a host function hit: the call it faults fails with it.
     /// @return The error, for the runtime.
     [[nodiscard]] std::unexpected<ExtensionError> failHostCall(ExtensionError error) noexcept;
@@ -198,8 +226,11 @@ class Instance final: private wasm::IHostContext
     Exports _exports;
     std::unique_ptr<GuestMemory> _memory;
     std::optional<ExtensionError> _fault;
+    /// What the instance was admitted under; taken by the one report of its host's death.
+    std::optional<HostAdmission> _admission;
     std::optional<ExtensionError> _hostCallError; ///< What a host function failed with, this call.
     HostCallState _hostCall = HostCallState::Idle;
+    EntryCall _entryCall = EntryCall::Idle;
     core::platform::SteadyTimePoint _deadline; ///< When the current call's deadline expires, by _clock.
 };
 

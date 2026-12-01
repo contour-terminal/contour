@@ -2,11 +2,15 @@
 #include <vtextension/Instance.hpp>
 
 #include <core/Assert.hpp>
+#include <core/Utils.hpp>
 #include <core/platform/Clock.hpp>
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
+#include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
@@ -16,7 +20,9 @@
 
 #include <vtextension/CanonicalAbi.hpp>
 #include <vtextension/ControlImports.hpp>
+#include <vtextension/GuestMemoryReads.hpp>
 #include <vtextension/HostBindings.hpp>
+#include <vtextension/PreparedLowering.hpp>
 #include <vtextension/StatuslineWorld.hpp>
 
 namespace vtextension
@@ -36,12 +42,21 @@ namespace
         return static_cast<uint32_t>(std::max(extent, 0));
     }
 
-    /// The statusline world's host functions: the first rows of the table every runtime is created with.
+    /// The statusline world's host functions: the first rows of the table every runtime is created with. Each
+    /// row says when a backend may run it: `request-frame` only records a wish, so it may run once the call
+    /// returned; `state` stores a snapshot the call cannot change, so it may be answered from one taken as
+    /// the call begins (Instance::prepareResult()); `log` reads its message from guest memory the guest may
+    /// reuse at once, and `run-command` answers what only the host can, so both run when called.
     constexpr auto StatuslineHostFunctions = std::array {
-        wasm::HostFunction {
-            .module = detail::HostImportModule, .name = "request-frame", .parameterCount = 1 },
+        wasm::HostFunction { .module = detail::HostImportModule,
+                             .name = "request-frame",
+                             .parameterCount = 1,
+                             .delivery = wasm::HostDelivery::Deferred },
         wasm::HostFunction { .module = detail::HostImportModule, .name = "log", .parameterCount = 3 },
-        wasm::HostFunction { .module = detail::HostImportModule, .name = "state", .parameterCount = 1 },
+        wasm::HostFunction { .module = detail::HostImportModule,
+                             .name = "state",
+                             .parameterCount = 1,
+                             .delivery = wasm::HostDelivery::Prepared },
         wasm::HostFunction { .module = detail::HostImportModule, .name = "run-command", .parameterCount = 5 },
     };
 
@@ -77,9 +92,9 @@ namespace detail
     }
 } // namespace detail
 
-/// The guest's linear memory as the codec reaches it: every view is bounds-checked by the runtime,
-/// allocations go through the guest's `cabi_realloc` and are checked as well, and what lifting may
-/// spend on the host is bounded per host call.
+/// The guest's linear memory as the codec reaches it: every access is bounds-checked by the runtime, what
+/// lifting reads is copied out once, allocations go through the guest's `cabi_realloc` and are checked as
+/// well, and what lifting may spend on the host is bounded per host call.
 class Instance::GuestMemory final: public abi::IGuestMemory
 {
   public:
@@ -88,12 +103,14 @@ class Instance::GuestMemory final: public abi::IGuestMemory
     /// Gives the next lift the full budget of one host call.
     void resetLiftBudget() noexcept { _liftBudget = _instance._limits.maxHostCallBytes; }
 
-    [[nodiscard]] abi::Result<std::span<std::byte>> view(abi::Address address, uint32_t size) override
+    [[nodiscard]] abi::Result<void> read(abi::Address address, std::span<std::byte> into) override
     {
-        auto const bytes = _instance._instance->memory(address, size);
-        if (!bytes)
-            return std::unexpected(ExtensionError::Trapped);
-        return *bytes;
+        return detail::readOnce(*this, address, into);
+    }
+
+    [[nodiscard]] abi::Result<std::span<std::byte>> writable(abi::Address address, uint32_t size) override
+    {
+        return detail::guestRange(_instance._instance->memory(address, size));
     }
 
     [[nodiscard]] abi::Result<abi::Address> allocate(uint32_t size, uint32_t alignment) override
@@ -105,7 +122,7 @@ class Instance::GuestMemory final: public abi::IGuestMemory
         auto const address = argv[0];
         if (alignment == 0 || address % alignment != 0)
             return std::unexpected(ExtensionError::Trapped);
-        return view(address, size).transform([&](std::span<std::byte>) { return address; });
+        return writable(address, size).transform([&](std::span<std::byte>) { return address; });
     }
 
     [[nodiscard]] abi::Result<void> chargeLift(uint64_t bytes) override
@@ -151,6 +168,15 @@ struct Instance::HostCalls
     static abi::Result<void> state(Instance& instance, std::span<uint32_t const> arguments)
     {
         return abi::Codec<StateSnapshot>::store(*instance._memory, arguments[0], instance._services.state());
+    }
+
+    /// What prepares the result of a host function its row marks HostDelivery::Prepared.
+    using Preparer = abi::Result<wasm::PreparedResult> (*)(Instance& instance);
+
+    /// `state`'s snapshot, lowered as state() would store it.
+    static abi::Result<wasm::PreparedResult> prepareState(Instance& instance)
+    {
+        return abi::prepareStore(instance._exports.realloc, instance._services.state());
     }
 
     /// `run-command: func(name: string, args: list<tuple<string, string>>) ->
@@ -230,20 +256,39 @@ struct Instance::HostCalls
         };
     }(std::make_index_sequence<ControlImportCount> {});
     static_assert(StatuslineHostFunctions.size() == 4, "a handler for every statusline host function");
+
+    /// What prepares each host function's result, by its index in the host function table; null where its
+    /// row is not HostDelivery::Prepared. The control verbs are all synchronous.
+    static constexpr auto Preparers = [] {
+        auto preparers = std::array<Preparer, HostFunctionCount> {};
+        preparers[2] = &prepareState;
+        return preparers;
+    }();
+    static_assert(
+        [] {
+            for (auto const index: std::views::iota(std::size_t { 0 }, StatuslineHostFunctions.size()))
+                if ((StatuslineHostFunctions[index].delivery == wasm::HostDelivery::Prepared)
+                    != (Preparers[index] != nullptr))
+                    return false;
+            return true;
+        }(),
+        "a preparer for every prepared host function, and only for those");
 };
 
 Instance::Instance(PrivateTag /*unused*/,
                    std::shared_ptr<CompiledExtension const> compiled,
                    IHostServices& services,
                    core::platform::IClock& clock,
-                   ExtensionLimits limits):
+                   ExtensionLimits limits,
+                   HostAdmission admission):
     _compiled { std::move(compiled) },
     _engine { _compiled->engine().shared_from_this() },
     _services { services },
     _clock { clock },
     _limits { limits },
     _declaredControl { declaredControlOf(*_compiled) },
-    _memory { std::make_unique<GuestMemory>(*this) }
+    _memory { std::make_unique<GuestMemory>(*this) },
+    _admission { admission }
 {
 }
 
@@ -259,9 +304,26 @@ std::expected<std::unique_ptr<Instance>, ExtensionError> Instance::create(Engine
     // The memory and stack caps are the engine's runtime's: an instance cannot be held to others.
     Require(limits.memoryBytes == engine.limits().memoryBytes
             && limits.stackBytes == engine.limits().stackBytes);
-    auto instance =
-        std::make_unique<Instance>(PrivateTag {}, compiled.shared_from_this(), services, clock, limits);
-    return instance->instantiate().transform([&] { return std::move(instance); });
+    // Refused before anything is instantiated: a host that keeps dying is not started again.
+    auto const admission = compiled.admitHost();
+    if (!admission)
+        return std::unexpected(admission.error());
+    auto instance = std::make_unique<Instance>(
+        PrivateTag {}, compiled.shared_from_this(), services, clock, limits, *admission);
+    if (auto instantiated = instance->instantiate(); !instantiated)
+    {
+        instance->reportHostFault(instantiated.error());
+        return std::unexpected(instantiated.error());
+    }
+    return instance;
+}
+
+void Instance::reportHostFault(ExtensionError error) noexcept
+{
+    if (error != ExtensionError::HostUnavailable)
+        return;
+    if (auto const admission = std::exchange(_admission, std::nullopt))
+        _compiled->recordHostFault(*admission);
 }
 
 std::expected<void, ExtensionError> Instance::instantiate()
@@ -338,7 +400,10 @@ auto Instance::guarded(std::chrono::milliseconds timeout, Body const& body) -> d
         _fault = ExtensionError::DeadlineExceeded;
 
     if (_fault)
+    {
+        reportHostFault(*_fault);
         return std::unexpected(*_fault);
+    }
     return result;
 }
 
@@ -360,6 +425,9 @@ std::expected<void, ExtensionError> Instance::callPostReturn(OptionalFunction fu
 
 ExtensionError Instance::guestFailure(wasm::CallFailure failure) const noexcept
 {
+    // A host that died ranks first: a host call failing meanwhile is its consequence, not the cause.
+    if (failure == wasm::CallFailure::HostCrashed)
+        return ExtensionError::HostUnavailable;
     if (_hostCallError)
         return *_hostCallError;
     if (isDeadlineExpired())
@@ -369,8 +437,14 @@ ExtensionError Instance::guestFailure(wasm::CallFailure failure) const noexcept
     // interface, so a later failure in the same guarded body is `Trapped`, where WAMR driven directly
     // once said `OutOfMemory` -- a documented deviation, in the label only. Refusal inside a host call's
     // allocation does reach here as `OutOfMemory`: the host call records it as its error, which ranks first.
-    if (failure == wasm::CallFailure::MemoryGrowthRefused)
-        return ExtensionError::OutOfMemory;
+    switch (failure)
+    {
+        case wasm::CallFailure::MemoryGrowthRefused: return ExtensionError::OutOfMemory;
+        case wasm::CallFailure::HostCrashed: return ExtensionError::HostUnavailable;
+        case wasm::CallFailure::Trap:
+        case wasm::CallFailure::Interrupted:
+        case wasm::CallFailure::HostFailure: return ExtensionError::Trapped;
+    }
     return ExtensionError::Trapped;
 }
 
@@ -414,13 +488,39 @@ std::expected<void, ExtensionError> Instance::callHost(std::size_t functionIndex
     return {};
 }
 
+std::optional<wasm::PreparedResult> Instance::prepareResult(std::size_t functionIndex) noexcept
+{
+    if (_entryCall != EntryCall::Running || _hostCall == HostCallState::InProgress
+        || functionIndex >= HostCalls::Preparers.size() || HostCalls::Preparers[functionIndex] == nullptr)
+        return std::nullopt;
+    // Nothing prepared is no fault: the host function then runs when the guest calls it, and fails there if
+    // it must.
+    try
+    {
+        auto prepared = HostCalls::Preparers[functionIndex](*this);
+        return prepared ? std::optional { *std::move(prepared) } : std::nullopt;
+    }
+    catch (...)
+    {
+        return std::nullopt;
+    }
+}
+
+template <typename Call>
+auto Instance::entryCall(Call const& call) -> decltype(call())
+{
+    _entryCall = EntryCall::Running;
+    auto const idle = core::Finally { [this] { _entryCall = EntryCall::Idle; } };
+    return call();
+}
+
 std::expected<EventKinds, ExtensionError> Instance::load(ConfigMap const& config)
 {
     return guarded(_limits.loadDeadline, [&]() -> std::expected<EventKinds, ExtensionError> {
         auto argv = abi::FlatValues {};
         if (auto lowered = abi::Codec<ConfigMap>::lowerFlat(*_memory, config, argv); !lowered)
             return std::unexpected(lowered.error());
-        if (auto called = callExport(_exports.load, argv); !called)
+        if (auto called = entryCall([&] { return callExport(_exports.load, argv); }); !called)
             return std::unexpected(called.error());
         auto reader = abi::FlatReader(std::span { argv }.first(1));
         auto const kinds = abi::Codec<EventKinds>::liftFlat(*_memory, reader);
@@ -438,7 +538,7 @@ std::expected<RenderRequest, ExtensionError> Instance::update(Event const& event
         auto argv = abi::FlatValues {};
         if (auto lowered = abi::Codec<Event>::lowerFlat(*_memory, event, argv); !lowered)
             return std::unexpected(lowered.error());
-        if (auto called = callExport(_exports.update, argv); !called)
+        if (auto called = entryCall([&] { return callExport(_exports.update, argv); }); !called)
             return std::unexpected(called.error());
         auto reader = abi::FlatReader(std::span { argv }.first(1));
         auto const request = abi::Codec<RenderRequest>::liftFlat(*_memory, reader);
@@ -452,15 +552,19 @@ std::expected<std::string, ExtensionError> Instance::render(vtpty::PageSize size
 {
     return guarded(_limits.callDeadline, [&]() -> std::expected<std::string, ExtensionError> {
         auto argv = std::array { cellCount(unbox(size.columns)), cellCount(unbox(size.lines)) };
-        if (auto called = callExport(_exports.render, argv); !called)
-            return std::unexpected(called.error());
-        auto const resultAddress = argv.front();
-        auto bytes = abi::loadByteString(*_memory, resultAddress, _limits.maxRenderBytes);
-        if (!bytes)
-            return std::unexpected(bytes.error());
-        return callPostReturn(_exports.postRender, resultAddress).transform([&] {
-            return std::move(*bytes);
+        // The bytes are copied out, and the post-return frees them, in the one call: out of process, one
+        // round trip for what were three steps.
+        auto returned = entryCall([&] {
+            return _instance->callReturningBytes(
+                _exports.render, argv, _exports.postRender, _limits.maxRenderBytes);
         });
+        if (!returned)
+            return std::unexpected(guestFailure(returned.error()));
+        if (!*returned)
+            return std::unexpected(returned->error() == wasm::ReturnedBytesFailure::TooLarge
+                                       ? ExtensionError::OutputTooLarge
+                                       : ExtensionError::Trapped);
+        return std::move(**returned);
     });
 }
 

@@ -6,6 +6,7 @@
 #include <vtbackend/state/TerminalStateCodec.hpp>
 #include <vtbackend/testing/CounterColumns.hpp>
 #include <vtbackend/testing/MockTerm.hpp>
+#include <vtbackend/testing/ProcessFootprint.hpp>
 #include <vtbackend/testing/Workloads.hpp>
 
 #include <vtparser/ParserEvents.hpp>
@@ -1545,7 +1546,7 @@ class ExtensionRig
                 .config = _config,
                 .placement = index == 0 ? vtextension::Placement::TakeOver : vtextension::Placement::Segment,
                 .runCommand = vtextension::CommandPermission::Deny });
-        return vtextension::prepareExtensions(std::move(config), _engines.acquire());
+        return vtextension::prepareExtensions(std::move(config), _engines.acquire(), nullptr);
     }
 
     /// @param published Where the terminal hears of a published frame.
@@ -1578,7 +1579,8 @@ class ExtensionRig
     NoGrants _grants;
     NoCommands _commands;
     /// What the engines are created from and the lanes prepared with; outlives both.
-    std::unique_ptr<vtextension::wasm::IWasmBackend> _backend = vtextension::wasm::makeDefaultBackend();
+    std::unique_ptr<vtextension::wasm::IWasmBackend> _backend =
+        vtextension::wasm::makeDefaultBackend(vtextension::wasm::BackendConfig {});
     vtextension::EngineProvider _engines { *_backend, rigLimits() };
     /// Last: destroyed first, running each runner's last job before what those jobs reach goes.
     vtextension::ExtensionWorkerPool _pool {
@@ -1646,14 +1648,30 @@ void present(vtbackend::Terminal& terminal, IndicatorStatusLine indicator)
 [[nodiscard]] std::optional<std::size_t> residentBytes()
 {
 #ifdef __linux__
-    auto statm = std::ifstream { "/proc/self/statm" };
-    auto pages = std::size_t {};
-    auto resident = std::size_t {};
-    if (!(statm >> pages >> resident))
-        return std::nullopt;
-    return resident * static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
+    return vtbackend::testing::ownResidentBytes();
 #else
     return std::nullopt;
+#endif
+}
+
+/// @return What the extension hosts this process started cost now, as the report's tail (@see
+///         formatExtensionHostFootprints): its children, which in `bench-headless memory` are hosts only.
+///         Empty where there are none, or where the platform does not say.
+[[nodiscard]] std::string extensionHostFootprints()
+{
+#ifdef __linux__
+    auto measured = std::vector<vtbackend::testing::ProcessFootprint> {};
+    auto unreadable = std::size_t {};
+    for (auto const child: vtbackend::testing::childProcesses(getpid()))
+    {
+        if (auto const footprint = vtbackend::testing::footprintOf(child))
+            measured.push_back(*footprint);
+        else
+            ++unreadable;
+    }
+    return vtbackend::testing::formatExtensionHostFootprints(measured, unreadable);
+#else
+    return {};
 #endif
 }
 
@@ -1715,19 +1733,21 @@ int runMemoryBenchmark(MemoryOptions const& options)
         std::this_thread::sleep_for(std::chrono::milliseconds { 16 });
     }
     auto const after = residentBytes().value_or(*before);
+    auto const hosts = extensionHostFootprints();
     auto const mebibytes = [](double bytes) {
         return bytes / (1024.0 * 1024.0);
     };
     auto const grown = static_cast<double>(after) - static_cast<double>(*before);
     cout << std::format(
         "Resident set: {:.1f} MiB before, {:.1f} MiB with {} pane(s) after {} s{}: {:.2f} MiB "
-        "per pane\n",
+        "per pane{}\n",
         mebibytes(static_cast<double>(*before)),
         mebibytes(static_cast<double>(after)),
         options.panes,
         options.settle.count(),
         options.extensionRig ? ", each with its extensions" : "",
-        mebibytes(grown / options.panes));
+        mebibytes(grown / options.panes),
+        hosts);
     return EXIT_SUCCESS;
 }
 

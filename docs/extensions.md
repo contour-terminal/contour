@@ -11,7 +11,9 @@ whole line, images to show.
 
 Extensions run sandboxed. A module sees no files, no network and no environment; it gets the time and
 the pane's state from Contour, and it can run only the commands it declared up front, and only once you
-said it may. Every call into an extension has a time limit, and its memory a cap.
+said it may. Every call into an extension has a time limit, and its memory a cap. Each extension runs in
+a process of its own, which the operating system's sandbox locks down too (see
+[The extension host process](#the-extension-host-process)).
 
 Extensions run on a small pool of worker threads shared by every pane -- as many as the machine has
 cores, four at most -- and never on the threads that read the terminal's output, parse it or draw it.
@@ -252,6 +254,13 @@ profiles:
 The module stays a plain core module: do not componentize it. The bundled extensions under
 [`extensions/bundled/`][bundled] are complete examples; `clock` is the smallest.
 
+An empty string or list the host hands the module (an argument, or a field of `state()`) is not
+allocated: Contour does not call the module's `cabi_realloc` for zero bytes, where the Component Model's
+reference algorithm would. Its address is its alignment -- aligned, never null, and never read or written,
+the dangling pointer `wit-bindgen`'s own `cabi_realloc` answers for zero bytes -- and the module must not
+free it. Bindings `wit-bindgen` generates already free nothing of length zero; only a hand-written
+`cabi_realloc` or free path needs to take care.
+
 Keep the limits in mind: each call (`load` included) has a deadline (50 ms for `update` and `render`),
 the module's memory is capped at 32 MiB, one `render` may return at most 1 MiB, and renders are at
 least 16 ms apart. Events are coalesced under load, so an extension sees the latest working directory
@@ -290,44 +299,45 @@ and the rules for the values filled into a command, are in the [world's README][
 Extensions run on a small pool of worker threads, never on the threads that read the terminal's output,
 parse it or draw it, and nothing on those threads ever waits for an extension: an event an extension's queue
 cannot take is dropped, not waited for. A profile without extensions starts none of their machinery: no
-WebAssembly runtime, no worker thread, no timer.
+extension host process, no worker thread, no timer.
 
 ### Throughput
 
 Measured on a 32-thread Linux machine with `bench-headless throughput`, a release build, 16 MiB per
-workload fed from memory, the indicator status line shown and the terminal focused. Each cell is the
-faster of two rounds, run interleaved (one configuration after the other, twice), each round the fastest
-of 5 runs. The misbehaving
-guest spins until its time limit stops it, on every call, for the whole run (the benchmark restarts it at
-once and never disables it):
+workload fed from memory, the indicator status line shown and the terminal focused, each extension in its
+extension host. Each cell is the faster of two rounds, run interleaved (one configuration after the other,
+twice), each round the fastest of 5 runs. The misbehaving guest spins until its time limit stops it, on
+every call, for the whole run (the benchmark restarts it at once and never disables it):
 
 Workload (primary screen) | No extensions configured | `plasma` animating + a guest spinning to its time limit | Four such guests, every worker busy
 --------------------------|-------------------------:|-------------------------------------------------------:|-----------------------------------:
-`ascii`                   | 238 MiB/s                | 238 MiB/s                                              | 239 MiB/s
-`colored`                 | 161 MiB/s                | 160 MiB/s                                              | 160 MiB/s
-`sgr`                     | 95 MiB/s                 | 95 MiB/s                                               | 94 MiB/s
-`utf8`                    | 36 MiB/s                 | 36 MiB/s                                               | 36 MiB/s
-`tui`                     | 261 MiB/s                | 262 MiB/s                                              | 261 MiB/s
+`ascii`                   | 613 MiB/s                | 604 MiB/s                                              | 605 MiB/s
+`colored`                 | 384 MiB/s                | 399 MiB/s                                              | 400 MiB/s
+`sgr`                     | 200 MiB/s                | 207 MiB/s                                              | 204 MiB/s
+`utf8`                    | 72 MiB/s                 | 73 MiB/s                                               | 72 MiB/s
+`tui`                     | 553 MiB/s                | 557 MiB/s                                              | 553 MiB/s
 
-The one dip that repeated is on the alternate screen, which the table does not show: with four guests
-keeping every worker busy, `sgr` there ran about 4 % slower in both rounds (98 against 94 MiB/s).
+The alternate screen is the same within 2 %. A spinning guest burns its own process's time, not
+Contour's: the thread that parses the output executes the same number of instructions with the guests as
+without them.
 
 ### Memory
 
 Each extension runs as its own instance in every pane: its WebAssembly memory, and a small private
-terminal its output is drawn on. Measured with `bench-headless memory` (a release build on Linux, each
-pane 120×40 with 1000 lines of scrollback, the indicator shown and focused, refreshed at 60 Hz for 5 s,
-the process's resident set before and after):
+terminal its output is drawn on. The instances live in the extension's host process, the private
+terminal in Contour. Measured with `bench-headless memory` (a release build on Linux, each pane 120×40
+with 1000 lines of scrollback, the indicator shown and focused, refreshed at 60 Hz for 3 s; Contour's
+resident set before and after, and the memory of the extension hosts that is their own, not shared):
 
-Panes | No extensions | All five bundled extensions (`plasma` taking the line over and animating) | Cost of the extensions
------:|--------------:|--------------------------------------------------------------------------:|---------------------:
-1     | 4.5 MiB       | 13.2 MiB                                                                   | 8.7 MiB
-10    | 21.0 MiB      | 104.2 MiB                                                                  | 8.3 MiB per pane
+Panes | No extensions | All five bundled extensions (`plasma` taking the line over and animating): Contour | The five extension hosts | Cost of the extensions
+-----:|--------------:|-----------------------------------------------------------------------------------:|-------------------------:|---------------------:
+1     | 4.4 MiB       | 12.0 MiB                                                                            | 21.2 MiB                 | 28.8 MiB
+10    | 21.0 MiB      | 91.5 MiB                                                                            | 31.8 MiB                 | 10.2 MiB per pane
 
-One extension costs about 1.6 MiB per pane, `plasma` about 2.3 MiB (its image is drawn on its surface, and
-again in the pane's status line). An empty module costs 1.4 MiB per pane too: most of an extension's cost
-is the private terminal and the runtime's per-instance state every extension has, not what it does.
-Shared by all panes, once, are the runtime and its workers: well under 1 MiB.
+Each extension host costs about 4.2 MiB of its own however many panes it serves: the runtime, the
+compiled extension and the threads that run it. Each pane then adds about 0.2 MiB per extension there,
+and about 7 MiB in Contour for all five private terminals together. The hosts' code is shared between
+them and with every other copy of `contour-extension-host`, and is not counted.
 
 ### Without extensions
 
@@ -335,42 +345,95 @@ A build without extensions compiled in runs within the same few percent: its par
 number of instructions (Callgrind) as one with them. An idle Contour with no extensions configured wakes
 up exactly as often as one built without them (measured on Qt's offscreen platform).
 
-## The WebAssembly runtime
+An extension host wakes only when its extension has work. Idle, with all five bundled extensions
+configured, Contour and its extension hosts together wake up 71–73 times a minute, against 66–69 when
+the same extensions run inside Contour (Qt's offscreen platform, the status line hidden): the
+difference is `clock`'s once-a-minute update, which crosses into its host and back.
 
-Extensions run on [WAMR](https://github.com/bytecodealliance/wasm-micro-runtime)'s fast interpreter, but
-nothing in Contour that hosts them names it. They are loaded, instantiated and called through a
-runtime-neutral interface (`src/vtextension/wasm/WasmRuntime.hpp`), and the runtime behind it is a backend
-chosen when Contour is built: the CMake cache variable `CONTOUR_WASM_RUNTIME` (today its one value is
-`wamr`) selects the target `vtextension_<runtime>`. Only what composes a program links that backend, through
-`vtextension_runtime`, and creates it with `vtextension::wasm::makeDefaultBackend()`: the GUI,
-`contour daemon`, `bench-headless` and the test suites. The extension engine and the daemon's session host
-see only the interface. The `check_wasm_runtime_containment` lint gate (`ctest -L lint`) holds them to
-it: it fails when a file under `src/` outside the backend directory includes WAMR's C headers or the
-backend's own headers, or when the `vtextension` or `vthost` library links WAMR. Bringing in another runtime is adding a backend directory
-beside `src/vtextension/wasm/wamr/` and a value of `CONTOUR_WASM_RUNTIME`; the behaviour an extension sees is
-pinned by the backend contract tests every backend must pass.
+## The extension host process
 
-### Adding a backend
+Contour runs each extension in a process of its own, `contour-extension-host`. Every pane's instance of
+that extension lives in the same process, and the GUI and `contour daemon` each start their own. A
+profile without extensions starts none, and a process that has nothing to do does not wake up.
 
-A backend for a runtime `<runtime>` is the directory `src/vtextension/wasm/<runtime>/`, and it must provide
-all of the following; `src/vtextension/wasm/wamr/` is the one to copy from.
+The process is locked in the operating system's sandbox before it runs any of the extension's code. It
+cannot open files, reach the network, start other processes, or see other extensions. It holds nothing
+but its connection to Contour and the memory of the extension's instances, and Contour checks everything
+it sends back. So even an extension that found a flaw in the code running it would gain nothing outside
+that one process.
 
-- **A `CMakeLists.txt` defining the target `vtextension_<runtime>`**, which links `vtextension` publicly and the
-  runtime itself privately. `src/vtextension/CMakeLists.txt` adds the directory named by
-  `CONTOUR_WASM_RUNTIME` and links its target into `vtextension_runtime`; nothing else may link the runtime.
-- **A value of `CONTOUR_WASM_RUNTIME`**: `<runtime>` added to `_CONTOUR_WASM_RUNTIMES` in the top-level
-  `CMakeLists.txt`, which refuses any value not on that list.
-- **`vtextension::wasm::makeDefaultBackend()`** (declared in `src/vtextension/wasm/DefaultBackend.hpp`),
-  defined in the backend's target and returning its `IWasmBackend` (WAMR: `DefaultBackend.cpp`).
-- **`vtextension::wasm::testing::preparedGeneration()`** (declared in
-  `src/vtextension/wasm/testing/PreparedGeneration.hpp`), defined in a `PreparedGeneration.cpp` added to
-  `vtextension_test` only: the runtime generation the calling thread was prepared for, 0 if none.
-- **The contract suite, instantiated in `vtextension_test`**: a `*_test.cpp` the directory adds to
-  `vtextension_test`, holding a traits struct whose `make()` returns a new backend and the line
-  `CONTOUR_WASM_BACKEND_CONTRACT(Traits)` (from `src/vtextension/wasm/testing/BackendContract.hpp`). Every
-  case tagged `[wasm-contract]` must pass, among them the two rules no backend is exempt from: the runtime
-  generation increases on each bring-up, and entering a thread guard fails `RuntimeUnavailable` while no
-  runtime is up.
-- **A passing containment gate**: `ctest -L lint` (`check_wasm_runtime_containment`) must pass. The gate
-  knows WAMR's C headers, backend directory and link target by name (`scripts/check-wasm-runtime-containment.py`); teach it the
-  new runtime's alongside, so that they too stay inside the backend directory.
+A crash or a hang there stops only that extension. Contour starts the process again the next time the
+extension is needed, and counts each crash as one failure of the extension, however many panes it
+showed in. Three failures within a minute disable it until you reload the configuration, as with any
+other failure ([Configuring extensions](#configuring-extensions)).
+
+The process is installed beside Contour, and you never start it yourself:
+
+Platform | Where it is installed
+---------|----------------------
+Linux, FreeBSD | `libexec/contour/contour-extension-host` under the installation prefix, for example `/usr/libexec/contour/`
+macOS | `Contour.app/Contents/Helpers/contour-extension-host`
+Windows | `contour-extension-host.exe`, beside `contour.exe`
+
+### Where it runs
+
+Contour's packages for Linux (x86_64 and aarch64), macOS, Windows (x86_64) and FreeBSD (amd64) run every
+extension in the extension host process. A build for another platform, or one configured with
+`-DCONTOUR_EXTENSION_HOST=in-process`, runs extensions inside Contour, as earlier versions did, with the
+same limits but without the process around them.
+
+Most packages compile each extension to native code, which makes it several times faster than before.
+The Fedora and FreeBSD packages run extensions in the same sandboxed process, but interpret them as
+earlier versions did: they are isolated just the same, and no faster.
+
+### Compiled extensions are kept
+
+Where extensions are compiled, Contour keeps the compiled code, so an extension starts much faster after
+its first start. The code is kept in:
+
+Platform | Directory
+---------|----------
+Linux, macOS, FreeBSD | `$XDG_CACHE_HOME/contour/extension-host` if that is set and absolute, else `~/.cache/contour/extension-host`
+Flatpak | `~/.var/app/org.contourterminal.Contour/cache/contour/extension-host`, once the Flatpak's build compiles extensions; until then it keeps no compiled code
+Windows | `%LOCALAPPDATA%\contour\cache\extension-host`
+
+The GUI and the daemon share it. It holds at most 256 MiB; the code used least recently goes first.
+Deleting the directory is always safe: an extension is then compiled again the next time it starts.
+Kept code that no longer matches the module, or this Contour, is not used, and the module is compiled
+again.
+
+### If an extension does not start
+
+If the extension host process cannot run, the extension's place in the status line shows
+`⚠ <name> disabled: its host process is unavailable`, and Contour's log says why, once. The lines it may
+write:
+
+- `The extension host cannot be started: <reason>. Extensions do not run.` The process is missing from
+  where Contour looks for it, or the system refused to start it.
+- `The extension host could not confine itself, and was refused: <step> (<error>). Extensions do not run.`
+  The system refused part of the sandbox. `<step>` names which, for example "the system calls it may make
+  cannot be restricted" or "its sandbox profile cannot be applied", followed by what the system said.
+  Contour does not run extensions unconfined. Unless the step failed for lack of memory, it does not try
+  again until it is restarted. What to do:
+  - Fix the cause the line names, then restart Contour.
+  - If Contour itself runs inside a container or another sandbox, check whether that blocks the
+    restrictions the extension host puts on itself. On Linux these are the system call filter (seccomp)
+    and the file system restriction (Landlock); a container's own system call filter may refuse them.
+  - If it still fails, report it with the logged step and error.
+  - As a last resort, use a build configured with `-DCONTOUR_EXTENSION_HOST=in-process`, which runs
+    extensions inside Contour, without the process around them.
+- `The extension host runs without a sandbox on this system, which Contour requires, and was refused.
+  Extensions do not run.` The build has no sandbox for this system.
+- `The extension host speaks another protocol version than Contour, and was refused: it is not the one
+  installed with this Contour. Extensions do not run.` For example after a partial upgrade: reinstall
+  Contour.
+- `The extension host runs confined, but this system lacks part of its sandbox: <step>. Extensions run.`
+  Not an error: on Linux, a kernel without Landlock keeps files out of reach through the system call
+  filter alone.
+
+On Windows, the extension host process runs in an app container, which needs read and execute access to
+its directory. Contour grants that itself where it may. Where it may not, the log says that the installer
+must grant `ALL APPLICATION PACKAGES` read and execute access to that directory.
+
+How the extension host works inside is described in
+[The extension host](https://github.com/contour-terminal/contour/blob/master/docs/internals/extension-host.md).
