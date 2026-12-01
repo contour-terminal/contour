@@ -131,6 +131,9 @@
           <li>Fixes an image in one tab sometimes being drawn with another tab's picture, stretched to its size, such as a frame of a GIF played earlier in another tab flashing in place of the current one</li>
           <li>Fixes inline images drawn smaller than they were sent, such as the Mermaid diagrams Claude Code renders at twice their size, looking jagged: each pixel now averages the image pixels it covers instead of picking one of them, so text and thin lines in a picture stay smooth, and transparent edges keep their colour</li>
           <li>Fixes text printed after a sixel image starting too far below it, which left a gap under the image</li>
+          <li>Fixes transparent sixel images showing a border over a background image and erasing the images and hyperlinks below them</li>
+          <li>Changes the background of sixel images that ask for one: it erases what is below to the terminal background, and reaches to the margins when the image declares no size</li>
+          <li>Fixes sixel images being blurred, cut off, or losing rows when taller than the screen, and images that scroll ignoring the scroll margins</li>
           <li>Fixes some sixel images being drawn with the wrong colours or cut off, such as images that use colours they never define or that do not state their size</li>
           <li>Fixes a kitty graphics delete (<code>a=d</code>) arriving during a chunked image transmission being taken for the transmission's last chunk: as in kitty, the transmission is now aborted and the delete carried out</li>
           <li>Fixes the kitty graphics delete <code>a=d,d=A</code> freeing every stored image, even one never placed: as in kitty, it now frees only the images whose placements it removed, so an image transmitted for a later <code>a=p</code> survives it</li>
