@@ -64,6 +64,15 @@ refused rather than read as a word with a space; a brace appears only as a whole
 declared `arg`; every `command` and `pane` is bound to a declared `@root`; an environment name is
 `[A-Za-z_][A-Za-z0-9_]*`; a name is declared before it is used and never twice.
 
+The version line is read first, its blanks collapsing as version 1 reads every line, since the version decides
+which grammar applies; a version-2 manifest then wants it spelled `version = <digits>`, single spaces and
+nothing else (`invalid/version-spacing.manifest`). An `arg` name is letters, digits, `_` and `-`, what a
+`{name}` placeholder can spell (`invalid/arg-name-malformed.manifest`). A `serve` scheme is a URI scheme in
+lower case: a letter, then letters, digits, `+`, `-` or `.` (`invalid/serve-scheme-upper-case.manifest`,
+`invalid/serve-scheme-malformed.manifest`). A text that is not UTF-8 -- an overlong form, a surrogate, a
+sequence cut short -- is refused before a line is read; Contour's own tests hold those, as a file of them would
+fail the tree's charset check.
+
 A manifest is at most 64 KiB (`MaxManifestBytes`): a longer one is refused before a line is read, as it
 is read before the user is asked anything. No corpus file is that long; Contour's own tests generate one.
 
@@ -107,18 +116,20 @@ ASCII case, a name ending in `*` below covering every name it begins (`invalid/e
 `invalid/env-set-var-manifest-settable.manifest`):
 
 <!-- forbidden-set-variables: generated, do not edit -->
-- which program a name runs: `PATH`, `PATHEXT`, `COMSPEC`, `SHELL`, `EDITOR`, `VISUAL`, `PAGER`, `MANPAGER`, `BROWSER`
-- what a program loads first: `CLASSPATH`, `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`, `JDK_JAVA_OPTIONS`, `RUSTFLAGS`, `GCONV_PATH`, `LESSOPEN`, `LESSCLOSE`
+- which program a name runs: `PATH`, `PATHEXT`, `COMSPEC`, `SHELL`, `EDITOR`, `VISUAL`, `PAGER`, `MANPAGER`, `BROWSER`, `SUDO_ASKPASS`
+- what a program loads first: `CLASSPATH`, `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`, `JDK_JAVA_OPTIONS`, `RUSTFLAGS`, `GCONV_PATH`, `LESSOPEN`, `LESSCLOSE`, `PSModulePath`, `COR_ENABLE_PROFILING`, `CORECLR_ENABLE_PROFILING`
 - how the Go toolchain builds and fetches: `GOFLAGS`, `GOPROXY`, `GONOPROXY`, `GOPRIVATE`, `GONOSUMDB`, `GONOSUMCHECK`, `GOINSECURE`, `GOSUMDB`, `GOPATH`, `GOROOT`, `GOBIN`, `GOENV`, `GOTOOLCHAIN`, `GOEXPERIMENT`, `GODEBUG`, `GOCACHE`, `GOMODCACHE`, `GOWORK`, `GOTOOLDIR`, `GOOS`, `GOARCH`, `GOAMD64`, `GOARM`, `GOARM64`, `GOWASM`, `GO111MODULE`, `GOVCS`, `GOAUTH`, `GCCGO`, `GOGCCFLAGS`
 - what a shell runs as it starts: `ENV`, `SHELLOPTS`, `BASHOPTS`, `PS0`, `PS1`, `PS2`, `PS4`, `PROMPT_COMMAND`, `IFS`, `ZDOTDIR`, `CDPATH`
-- where a program reads its configuration: `HOME`, `USERPROFILE`, `CURL_HOME`, `WGETRC`
+- where a program reads its configuration: `HOME`, `USERPROFILE`, `CURL_HOME`, `WGETRC`, `KUBECONFIG`, `AWS_CONFIG_FILE`, `AWS_SHARED_CREDENTIALS_FILE`, `GNUPGHOME`, `GEMRC`
 - which certificates a connection trusts: `SSL_CERT_FILE`, `SSL_CERT_DIR`, `SSLKEYLOGFILE`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`
 - the user's identity: `USER`, `LOGNAME`
-- what a program loads first: `LD_*`, `DYLD_*`, `PYTHON*`, `PERL*`, `RUBY*`, `NODE_*`, `LUA_*`, `RUSTC_*`, `CARGO_*`, `NPM_CONFIG_*`, `DOTNET_*`
+- which toolchain a build runs and where it installs: `JAVA_HOME`
+- what a program loads first: `LD_*`, `DYLD_*`, `PYTHON*`, `PERL*`, `RUBY*`, `NODE_*`, `LUA_*`, `RUSTC_*`, `CARGO_*`, `NPM_CONFIG_*`, `DOTNET_*`, `OPENSSL_*`, `COR_PROFILER*`, `CORECLR_PROFILER*`
 - how the Go toolchain builds and fetches: `CGO_*`
 - what a shell runs as it starts: `BASH_*`
 - where a program reads its configuration: `XDG_*`
 - which certificates a connection trusts: `SSL_*`
+- which toolchain a build runs and where it installs: `RUSTUP_*`, `GRADLE_*`, `GEM_*`, `PIP_*`, `UV_*`
 - git's, gh's and glab's own: `GIT_*`, `GH_*`, `GLAB_*`, `GITLAB_*`
 - the user's identity and its agent: `SSH_*`
 - Contour's own: `CONTOUR_*`
