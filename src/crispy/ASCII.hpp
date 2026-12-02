@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <algorithm>
+#include <functional>
+#include <string_view>
+
 namespace crispy::ascii
 {
 
@@ -49,6 +53,26 @@ namespace crispy::ascii
 [[nodiscard]] constexpr char32_t foldUpper(char32_t ch) noexcept
 {
     return U'a' <= ch && ch <= U'z' ? ch - (U'a' - U'A') : ch;
+}
+
+/// @return @p ch upper-cased if it is an ASCII lower-case letter; as it is otherwise.
+[[nodiscard]] constexpr char upper(char ch) noexcept
+{
+    return isLower(ch) ? static_cast<char>(ch - ('a' - 'A')) : ch;
+}
+
+/// @return Whether @p ch is an ASCII letter, the drive letters of a Windows path among them.
+[[nodiscard]] constexpr bool isLetter(char ch) noexcept
+{
+    return isLower(ch) || isUpper(ch);
+}
+
+/// Every byte outside `A`-`Z` and `a`-`z`, the UTF-8 ones among them, is left as it is, so a non-ASCII case
+/// difference never matches.
+/// @return Whether @p text and @p other are equal once their ASCII letters are folded.
+[[nodiscard]] constexpr bool equalsIgnoringCase(std::string_view text, std::string_view other) noexcept
+{
+    return std::ranges::equal(text, other, std::ranges::equal_to {}, fold, fold);
 }
 
 } // namespace crispy::ascii

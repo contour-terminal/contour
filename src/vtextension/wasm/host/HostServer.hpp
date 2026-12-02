@@ -16,14 +16,17 @@
 /// that memory asks the parent first, with a Grow answered by exactly one Grown: on the lane whose call grows
 /// it, or on control while a start function runs. An engine that copies memory is granted nothing.
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <system_error>
 #include <vector>
 
+#include <vtextension/ThreadCpuClock.hpp>
 #include <vtextension/wasm/host/ExecutorThread.hpp>
 #include <vtextension/wasm/host/IHostedEngine.hpp>
 #include <vtextension/wasm/host/Sandbox.hpp>
@@ -82,6 +85,12 @@ struct HostServerConfig
     /// Told the kind of every PDU a lane receives, on the lane's thread, before it is served: what a test
     /// counts a call's round trips by. Null: nobody is told.
     std::function<void(remote::proto::PduKind kind)> onLaneReceived {};
+    /// Reads the calling lane thread's CPU time (IThreadCpuClock::consumedByCurrentThread()), which each
+    /// CallHost and CallResult reports what was spent of since the last report (guestCpuNanoseconds), so that
+    /// the parent charges a guest call's deadline with it: nativeThreadCpuClock() in a host that runs guests
+    /// for a parent. Must outlive the server. Null, or a clock that cannot read: nothing is reported, and the
+    /// parent's real-time bound alone holds the call.
+    IThreadCpuClock const* cpuClock = nullptr;
 };
 
 /// Why a host server stopped serving.

@@ -11,6 +11,7 @@
 #include <csignal>
 #include <cstddef>
 #include <cstdint>
+#include <ctime>
 #include <expected>
 #include <format>
 #include <iterator>
@@ -235,6 +236,15 @@ std::expected<std::optional<ExitStatus>, LaunchError> reapChild(pid_t pid) noexc
 #endif
 
 #ifndef __APPLE__
+std::optional<std::chrono::nanoseconds> processCpuTime(pid_t pid) noexcept
+{
+    auto clock = clockid_t {};
+    auto time = timespec {};
+    if (::clock_getcpuclockid(pid, &clock) != 0 || ::clock_gettime(clock, &time) != 0)
+        return std::nullopt;
+    return std::chrono::seconds { time.tv_sec } + std::chrono::nanoseconds { time.tv_nsec };
+}
+
 namespace
 {
     /// Polls process descriptors and a wake pipe.

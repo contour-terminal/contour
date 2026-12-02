@@ -2,13 +2,12 @@
 #include <vtbackend/graphics/KittyBoundedRead.hpp>
 #include <vtbackend/graphics/KittyMediumSource.hpp>
 
+#include <vtpty/DirectoryHandle.hpp>
+
 #include <sys/stat.h>
 
 #include <algorithm>
-#include <array>
 #include <cerrno>
-#include <climits>
-#include <format>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -53,22 +52,8 @@ namespace
     ///         (then the read is refused: an unverified descriptor is not read).
     [[nodiscard]] std::optional<std::filesystem::path> descriptorPath(int fd)
     {
-#ifdef __linux__
-        auto buffer = std::array<char, PATH_MAX + 1> {};
-        auto const link = std::format("/proc/self/fd/{}", fd);
-        auto const length = ::readlink(link.c_str(), buffer.data(), buffer.size());
-        if (length <= 0 || static_cast<size_t>(length) >= buffer.size())
-            return std::nullopt;
-        return std::filesystem::path { std::string_view { buffer.data(), static_cast<size_t>(length) } };
-#elifdef __APPLE__
-        auto buffer = std::array<char, PATH_MAX> {};
-        if (::fcntl(fd, F_GETPATH, buffer.data()) == -1)
-            return std::nullopt;
-        return std::filesystem::path { buffer.data() };
-#else
-        (void) fd;
-        return std::nullopt;
-#endif
+        return vtpty::pathOfDescriptor(fd).transform(
+            [](std::string path) { return std::filesystem::path { std::move(path) }; });
     }
 
     /// @return What the policy judges of @p status, its owner compared with the reader @p readerId.

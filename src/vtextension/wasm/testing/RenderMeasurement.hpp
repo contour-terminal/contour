@@ -89,14 +89,13 @@ struct TimeSummary
     limits.callDeadline = std::chrono::seconds { 10 };
     limits.loadDeadline = std::chrono::seconds { 60 };
 
-    auto engine = Engine::create(backend, limits);
+    auto engine = Engine::create(backend, World::StatusLine, limits);
     REQUIRE(engine.has_value());
     // Calls in on this thread, which a backend may not have prepared by creating the engine alone.
     auto const guard = backend.enterThread();
     REQUIRE(guard.has_value());
     auto services = vtextension::testing::FakeHostServices {};
     services.snapshot.focus = FocusState::Focused;
-    auto guestClock = core::ManualClock {};
 
     auto measurement = RenderMeasurement {};
     auto const loadStart = clock.now();
@@ -105,7 +104,7 @@ struct TimeSummary
     REQUIRE(compiled.has_value());
 
     auto const startStart = clock.now();
-    auto instance = Instance::create(**engine, **compiled, services, guestClock, limits);
+    auto instance = Instance::create(**engine, **compiled, services, limits);
     REQUIRE(instance.has_value());
     REQUIRE((*instance)->load({}).has_value());
     measurement.start = clock.now() - startStart;

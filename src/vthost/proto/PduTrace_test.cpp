@@ -443,3 +443,47 @@ TEST_CASE("the ProgramStatus trace counts records and never shows their text",
         .records = { WireProgramStatusRecord { .id = "x", .title = "secret", .message = "secret" } } } });
     CHECK(summary == "session=2 records=1");
 }
+
+TEST_CASE("the trace counts a daemon extension's question, never transcribes it",
+          "[vthost][pdu][trace][consent]")
+{
+    CHECK(toString(PduType::ExtensionPermissionRequest) == "ExtensionPermissionRequest");
+    CHECK(toString(PduType::ExtensionPermissionReply) == "ExtensionPermissionReply");
+    CHECK(toString(PduType::ExtensionPermissionSettled) == "ExtensionPermissionSettled");
+    CHECK(summarize(DecodedPdu { ExtensionPermissionRequest {
+              .name = "example",
+              .grantDigest = "9a1b",
+              .title = "secret-title",
+              .lines = { WireConsentLine { .text = "secret-command", .weight = 1 } } } })
+          == "name=example digest=9a1b lines=1");
+    CHECK(summarize(DecodedPdu {
+              ExtensionPermissionReply { .name = "example", .grantDigest = "9a1b", .grantState = 2 } })
+          == "name=example digest=9a1b grant=2");
+    CHECK(summarize(DecodedPdu { ExtensionPermissionSettled { .name = "example", .grantDigest = "9a1b" } })
+          == "name=example digest=9a1b");
+}
+
+TEST_CASE("the trace counts an extension's palette rows, never transcribes them",
+          "[vthost][pdu][trace][presence][proto]")
+{
+    CHECK(toString(PduType::ExtensionPresence) == "ExtensionPresence");
+    CHECK(toString(PduType::InvokeExtensionAction) == "InvokeExtensionAction");
+    CHECK(toString(PduType::RevealPane) == "RevealPane");
+    CHECK(summarize(DecodedPdu { ExtensionPresence {
+              .extensions = { WireExtensionPresence {
+                                  .extension = "example",
+                                  .title = "secret-title",
+                                  .state = WirePresenceState::Running,
+                                  .rows = { WireActionRow { .id = "open", .title = "secret-row" },
+                                            WireActionRow { .id = "refresh", .title = "secret-row" } } },
+                              WireExtensionPresence { .extension = "notes",
+                                                      .title = "secret-title",
+                                                      .state = WirePresenceState::AwaitingGrant,
+                                                      .rows = {} } } } })
+          == "extensions=2 rows=2");
+    CHECK(summarize(DecodedPdu { InvokeExtensionAction { .extension = "example", .action = "open" } })
+          == R"(extension="example" action="open")");
+    CHECK(summarize(DecodedPdu { RevealPane { .session = 9 } }) == "session=9");
+    CHECK(toString(PduType::OpenUrl) == "OpenUrl");
+    CHECK(summarize(DecodedPdu { OpenUrl { .url = "https://a.b/?t=secret" } }) == "bytes=21");
+}

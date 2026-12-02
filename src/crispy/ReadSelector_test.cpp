@@ -11,8 +11,10 @@
     #include <array>
     #include <atomic>
     #include <chrono>
+    #include <future>
     #include <iterator>
     #include <memory>
+    #include <optional>
     #include <ranges>
     #include <thread>
     #include <tuple>
@@ -143,6 +145,38 @@ TEST_CASE("ReadSelector.cancel_during_wait_wakes_via_wakeup")
     auto const fd = selector.waitOne(1000ms);
     REQUIRE(fd.has_value());
     REQUIRE(*fd == b.reader);
+}
+
+TEST_CASE("PosixReadSelector.cancel_read_lets_no_wait_poll_the_descriptor_on")
+{
+    // A wait polls the descriptor, which nothing makes readable, with no timeout: the cancelRead() of it
+    // returns only once that poll() let go of it, so that the descriptor can be closed at once -- macOS can
+    // keep the close() of a PTY master another thread polls waiting for good.
+    auto const made = crispy::PosixReadSelector::create();
+    REQUIRE(made);
+    auto& selector = **made;
+    auto a = PipeFds {};
+    selector.wantRead(a.reader);
+    auto waiting = std::async(std::launch::async, [&selector] { return selector.waitOne(std::nullopt); });
+    // The wait has taken its snapshot: it polls the descriptor, or is about to.
+    auto const deadline = std::chrono::steady_clock::now() + 5s;
+    while (selector.pollGeneration() % 2 == 0 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::yield();
+    REQUIRE(selector.pollGeneration() % 2 == 1);
+
+    auto cancelling = std::async(std::launch::async, [&selector, &a] { selector.cancelRead(a.reader); });
+    auto const cancelled = cancelling.wait_for(5s) == std::future_status::ready;
+    // What the cancel promises: once it returned, no wait polls the descriptor, which may now be closed.
+    auto const polledAfterCancel = cancelled && selector.pollGeneration() % 2 == 1;
+    auto const woken = waiting.wait_for(5s) == std::future_status::ready;
+    if (!woken)
+        selector.wakeup(); // so that the test ends, failed
+    cancelling.get();
+    CHECK(cancelled);
+    CHECK_FALSE(polledAfterCancel);
+    CHECK(woken);
+    CHECK_FALSE(waiting.get().has_value()); // woken, with nothing to read
+    CHECK(selector.size() == 0);
 }
 
 TEST_CASE("ReadSelector.is_wanted_tracks_registration")

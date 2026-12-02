@@ -137,40 +137,11 @@ void UnixPty::Slave::close()
     _slaveFd.close();
 }
 
-namespace
-{
-    /// How often waitForClosed() polls the PTY while no descriptor is left for a selector.
-    constexpr auto SelectorRetryInterval = std::chrono::milliseconds(100);
-} // namespace
-
 void UnixPty::waitForClosed()
 {
-    // Returning means "closed" to every caller, so running out of descriptors must not end the wait: until a
-    // selector can be had, the PTY is polled instead, and a close in the meantime ends the wait as usual.
-    auto selector = crispy::ReadSelector::create();
-    while (!selector)
-    {
-        if (isClosed())
-            return;
-        std::this_thread::sleep_for(SelectorRetryInterval);
-        selector = crispy::ReadSelector::create();
-    }
-    {
-        // Under the lock close() closes the master under, so that a master closed meanwhile is not watched by
-        // its number, which may name another descriptor by now.
-        auto const _ = std::scoped_lock { _mutex };
-        if (_masterFd.isClosed())
-            return;
-        (*selector)->wantRead(_masterFd);
-    }
-    while (true)
-    {
-        (*selector)->waitOne();
-        if (isClosed())
-            break;
-
-        std::this_thread::yield();
-    }
+    // Returning means "closed" to every caller. close() and releaseHandover() publish the state and notify,
+    // so no descriptor is needed to wait on it, and none is polled that a close would have to wait for.
+    _masterState.wait(MasterState::Open, std::memory_order_acquire);
 }
 
 bool UnixPty::Slave::isClosed() const noexcept
@@ -336,6 +307,9 @@ std::expected<InheritedPty, AdoptError> UnixPty::releaseHandover()
     std::ignore = _masterFd.release();
     _stdoutFastPipe.pfd = { -1, -1 };
     _masterState.store(MasterState::Closed, std::memory_order_release);
+    // Gone from here as a close is: a write or a waitForClosed() waiting on it ends.
+    _masterState.notify_all();
+    std::ignore = ::write(_closeSignal.writer(), "x", 1);
     wakeupReader();
     return inherited;
 }
@@ -414,12 +388,15 @@ void UnixPty::close()
     }
 
     ptyLog()("PTY closing master from thread {} (file descriptor {}).", core::threadName(), _masterFd);
+    // Closed only once no read polls it any more: cancelRead() wakes a read waiting on it and returns once it
+    // let go. macOS can otherwise keep this close() waiting for that poll() for good.
     if (_readSelector)
         _readSelector->cancelRead(_masterFd);
     _masterFd.close();
     _masterState.store(MasterState::Closed, std::memory_order_release);
+    _masterState.notify_all();
     // Wakes a write waiting for the application to read, which then finds the descriptor closed. Never
-    // drained, so that a write that only begins to wait after this returns at once as well.
+    // drained, so that a write that only begins after this returns at once as well.
     std::ignore = ::write(_closeSignal.writer(), "x", 1);
     wakeupReader();
 }

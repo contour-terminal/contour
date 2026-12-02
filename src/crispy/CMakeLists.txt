@@ -29,6 +29,7 @@ set(crispy_SOURCES
     LifetimeAnnotatedMutex.hpp
     Reference.hpp
     Ring.hpp
+    ThreadSanitizer.hpp
 )
 
 add_library(crispy-core STATIC ${crispy_SOURCES})
@@ -133,6 +134,7 @@ if(CRISPY_TESTING)
     enable_testing()
     add_executable(crispy_test
         test_main.cpp
+        ASCII_test.cpp
         BufferObject_test.cpp
         LRUCache_test.cpp
         StrongLRUCache_test.cpp

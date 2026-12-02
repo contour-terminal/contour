@@ -3,6 +3,8 @@
 #include <contour/config/Config.hpp>
 #include <contour/config/GuiConfigStore.hpp>
 
+#include <vtpty/DurableWrite.hpp>
+
 #include <core/Utf8Path.hpp>
 
 #include <algorithm>
@@ -226,7 +228,7 @@ std::expected<void, std::string> FileGuiConfigStore::write(SideFile const& file,
 {
     if (auto const valid = checkSideFile(file); !valid)
         return valid;
-    return writeFileDurably(_fileSystem, _configDir / relativePathOf(file), bytes);
+    return vtpty::writeFileDurably(_fileSystem, _configDir / relativePathOf(file), bytes);
 }
 
 std::expected<void, std::string> FileGuiConfigStore::remove(SideFile const& file)

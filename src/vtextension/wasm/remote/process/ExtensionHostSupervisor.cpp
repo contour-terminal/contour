@@ -46,6 +46,18 @@ namespace
     /// supervisor spin.
     constexpr auto MinimumLaneLookPeriod = std::chrono::milliseconds { 1 };
 
+    /// How many times `interruptGrace` of wall time a host that reports its CPU time is given at most. Its
+    /// grace is both that much wall time and that much CPU time: a host kept off every CPU by a loaded
+    /// machine is not slow, just waiting. This bound is the backstop for the host that spends none, one
+    /// blocked in a call that no interrupt ends.
+    constexpr auto HungGraceFactor = 10;
+
+    /// @return @p spent, a process's CPU time, as the instant on the clock the CPU graces run by.
+    [[nodiscard]] core::SteadyTimePoint cpuInstant(std::chrono::nanoseconds spent) noexcept
+    {
+        return core::SteadyTimePoint { std::chrono::duration_cast<core::SteadyDuration>(spent) };
+    }
+
     /// How a process ends when the supervisor kills it: SIGKILL (9) on POSIX, KilledExitCode on Windows.
     constexpr auto KillStatuses = std::array {
         ExitStatus { .kind = ExitKind::Signalled, .value = 9 },
@@ -398,12 +410,22 @@ class SupervisorLoop
         Watched, ///< The set reports it.
     };
 
+    /// How far a lane's grace ran.
+    enum class GraceStage : uint8_t
+    {
+        Wall,     ///< Its host does not report CPU time: the wall-time grace is all.
+        Running,  ///< Neither the wall time nor the CPU time of the grace is spent.
+        CpuSpent, ///< The CPU time is spent; the wall time is not.
+        WallSpent ///< The wall time is spent; the CPU time is not, and the bound beyond it runs.
+    };
+
     /// What the backstop last saw of one lane, and so what its grace timer does.
     struct LaneTrack
     {
         uint64_t epoch = 0;                       ///< The arming its grace timer runs for.
         LaneArming arming = LaneArming::Disarmed; ///< Whether a grace timer runs, or is paused, for it.
         LanePlace place = LanePlace::Idle;        ///< Who it waited on: the timer is paused while the parent.
+        GraceStage stage = GraceStage::Wall;      ///< How far its grace ran.
     };
 
     /// One helper.
@@ -419,6 +441,9 @@ class SupervisorLoop
         std::shared_ptr<LaneWatchSet const> lanes;        ///< The attachment's; null: no backstop.
         std::chrono::milliseconds interruptGrace {};      ///< The attachment's.
         std::array<LaneTrack, MaxLaneChannels> tracks {}; ///< What the backstop saw of each lane.
+        /// The graces of the lanes measured in CPU time, one per lane (TimerKey::serial is the lane's index),
+        /// run on the host's CPU time as an instant: cpuInstant().
+        HostTimers cpuGrace;
     };
 
     void launch(LaunchCommand& command);
@@ -574,7 +599,8 @@ void SupervisorLoop::launch(LaunchCommand& command)
                                   .steps = {},
                                   .lanes = nullptr,
                                   .interruptGrace = {},
-                                  .tracks = {} });
+                                  .tracks = {},
+                                  .cpuGrace = {} });
     command.launched.set_value(
         LaunchedProcess { .key = key, .processId = processId, .target = *std::move(target) });
 }
@@ -593,7 +619,8 @@ void SupervisorLoop::refuseLaunched(uint64_t key, std::unique_ptr<IProcessHandle
                                               .steps = {},
                                               .lanes = nullptr,
                                               .interruptGrace = {},
-                                              .tracks = {} })
+                                              .tracks = {},
+                                              .cpuGrace = {} })
                         .first->second;
     killProcess(refused, KillReason::Shutdown);
 }
@@ -732,49 +759,101 @@ void SupervisorLoop::track(uint64_t key, Supervised& helper, std::size_t index, 
     auto& tracked = helper.tracks.at(index);
     auto const timer = TimerKey { .helper = key, .serial = static_cast<uint32_t>(index) };
     auto const now = _clock.now();
+    auto const cpu = helper.process ? helper.process->cpuTime() : std::nullopt;
     if (observed.arming == LaneArming::Disarmed)
     {
         // The interrupted frame ended, as it should have.
         if (tracked.arming == LaneArming::Armed)
+        {
             _graceTimers.disarm(timer);
+            helper.cpuGrace.disarm(timer);
+        }
         tracked = LaneTrack {};
         return;
     }
     if (tracked.arming == LaneArming::Disarmed || tracked.epoch != observed.epoch)
     {
-        // Another frame was interrupted: its grace is its own, from when the supervisor first saw it.
+        // Another frame was interrupted: its grace is its own, from when the supervisor first saw it. It is
+        // the host's own time, as long as the host tells it.
+        helper.cpuGrace.disarm(timer);
+        if (cpu)
+        {
+            helper.cpuGrace.arm(timer, cpuInstant(*cpu), helper.interruptGrace);
+        }
         _graceTimers.arm(timer, now, helper.interruptGrace);
-        tracked =
-            LaneTrack { .epoch = observed.epoch, .arming = LaneArming::Armed, .place = LanePlace::InHelper };
+        tracked = LaneTrack { .epoch = observed.epoch,
+                              .arming = LaneArming::Armed,
+                              .place = LanePlace::InHelper,
+                              .stage = cpu ? GraceStage::Running : GraceStage::Wall };
     }
     // While the frame serves a host call, the parent is the slow one.
     auto const wasServing = tracked.place == LanePlace::ServingHost;
     auto const isServing = observed.place == LanePlace::ServingHost;
     if (isServing && !wasServing)
+    {
         _graceTimers.pause(timer, now);
+        if (cpu)
+            helper.cpuGrace.pause(timer, cpuInstant(*cpu));
+    }
     else if (!isServing && wasServing)
+    {
         _graceTimers.resume(timer, now);
+        if (cpu)
+            helper.cpuGrace.resume(timer, cpuInstant(*cpu));
+    }
     tracked.place = observed.place;
 }
 
 void SupervisorLoop::forgetLanes(uint64_t key, Supervised& helper) noexcept
 {
     _graceTimers.disarmHelper(key);
+    helper.cpuGrace = {};
     helper.lanes = nullptr;
     helper.tracks = {};
 }
 
 void SupervisorLoop::expireTimers()
 {
+    auto const stopOverdue = [this](uint64_t key, Supervised& helper) {
+        errorLog()("An extension host did not stop an interrupted call in time; it was stopped.");
+        killProcess(helper, KillReason::Grace);
+        forgetLanes(key, helper);
+        announceDeath(helper);
+    };
     for (auto const& timer: _graceTimers.expire(_clock.now()))
     {
-        auto const helper = _helpers.find(timer.helper);
-        if (helper == _helpers.end())
+        auto const found = _helpers.find(timer.helper);
+        if (found == _helpers.end())
             continue;
-        errorLog()("An extension host did not stop an interrupted call in time; it was stopped.");
-        killProcess(helper->second, KillReason::Grace);
-        forgetLanes(timer.helper, helper->second);
-        announceDeath(helper->second);
+        auto& helper = found->second;
+        auto& stage = helper.tracks.at(timer.serial).stage;
+        if (stage != GraceStage::Running)
+        {
+            stopOverdue(timer.helper, helper);
+            continue;
+        }
+        // The wall time is spent, the host's CPU time is not: it was kept waiting. It has until the bound.
+        stage = GraceStage::WallSpent;
+        _graceTimers.arm(timer, _clock.now(), helper.interruptGrace * (HungGraceFactor - 1));
+    }
+    // What a host spent of its own time; a host that does not tell any more is left to the wall-time bound.
+    for (auto& [key, helper]: _helpers)
+    {
+        if (helper.cpuGrace.armed() == 0 || !helper.process)
+            continue;
+        auto const cpu = helper.process->cpuTime();
+        if (!cpu)
+            continue;
+        for (auto const& timer: helper.cpuGrace.expire(cpuInstant(*cpu)))
+        {
+            auto& stage = helper.tracks.at(timer.serial).stage;
+            if (stage == GraceStage::WallSpent)
+            {
+                stopOverdue(key, helper);
+                break;
+            }
+            stage = GraceStage::CpuSpent;
+        }
     }
     for (auto const& timer: _timers.expire(_clock.now()))
     {

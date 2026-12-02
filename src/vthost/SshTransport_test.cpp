@@ -1149,10 +1149,7 @@ TEST_CASE("an ssh attach keeps a remote daemon's paths foreign", "[vthost][ssh]"
                                  std::move((*connection)->socket),
                                  NativeClient::HandshakeOptions {},
                                  vtbackend::CommandBlockStoreLimits {},
-                                 NativeClient::UpdateHandler {},
-                                 NativeClient::ImageHandler {},
-                                 NativeClient::SessionEventHandler {},
-                                 NativeClient::LayoutHandler {} };
+                                 NativeClient::Handlers {} };
     fixture.loop.blockOn(
         core::net::testing::allOf(server.run(), client.run(), awaitIdentity(&fixture.loop, &client)));
 

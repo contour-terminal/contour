@@ -191,7 +191,7 @@ namespace
                 -> std::unique_ptr<vtpty::Pty> {
                 return std::make_unique<vtpty::Process>(benchExecInfo(self, arguments),
                                                         vtpty::createPty(size, std::nullopt),
-                                                        /*escapeSandbox=*/false,
+                                                        vtpty::SandboxEscape::Contained,
                                                         std::make_shared<vtpty::NoPlacement>());
             };
     }
@@ -567,23 +567,20 @@ namespace
             run.outcome.failure = std::move(connection.error().message);
             co_return;
         }
-        auto client = client::NativeClient {
-            loop,
-            std::move((*connection)->socket),
-            client::NativeClient::HandshakeOptions {},
-            vtbackend::CommandBlockStoreLimits {},
-            client::NativeClient::UpdateHandler {
-                [&](client::RemoteScreen const& screen, proto::Delta const& delta) {
-                    ++run.deltas;
-                    if (!run.typingSession)
-                        run.typingSession = delta.session;
-                    if (delta.session == *run.typingSession)
-                        probe.frameSwapped(screen.cursorColumn);
-                } },
-            client::NativeClient::ImageHandler {},
-            client::NativeClient::SessionEventHandler {},
-            client::NativeClient::LayoutHandler {},
-        };
+        auto client = client::NativeClient { loop,
+                                             std::move((*connection)->socket),
+                                             client::NativeClient::HandshakeOptions {},
+                                             vtbackend::CommandBlockStoreLimits {},
+                                             client::NativeClient::Handlers {
+                                                 .onUpdate = client::NativeClient::UpdateHandler {
+                                                     [&](client::RemoteScreen const& screen,
+                                                         proto::Delta const& delta) {
+                                                         ++run.deltas;
+                                                         if (!run.typingSession)
+                                                             run.typingSession = delta.session;
+                                                         if (delta.session == *run.typingSession)
+                                                             probe.frameSwapped(screen.cursorColumn);
+                                                     } } } };
         co_await core::async::whenAll(client.run(),
                                       driveDaemonSession(&loop, &client, &options, &probe, &run));
     }

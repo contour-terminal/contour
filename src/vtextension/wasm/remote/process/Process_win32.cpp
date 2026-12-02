@@ -278,6 +278,21 @@ namespace
             return _status;
         }
 
+        [[nodiscard]] std::optional<std::chrono::nanoseconds> cpuTime() const noexcept override
+        {
+            auto created = FILETIME {};
+            auto exited = FILETIME {};
+            auto kernel = FILETIME {};
+            auto user = FILETIME {};
+            if (_status || !::GetProcessTimes(_process.get(), &created, &exited, &kernel, &user))
+                return std::nullopt;
+            // FILETIME counts 100 ns steps.
+            auto const steps = [](FILETIME const& time) {
+                return (static_cast<uint64_t>(time.dwHighDateTime) << 32) | time.dwLowDateTime;
+            };
+            return std::chrono::nanoseconds { static_cast<int64_t>((steps(kernel) + steps(user)) * 100) };
+        }
+
         [[nodiscard]] Waitable waitable() const noexcept override { return _process.get(); }
 
         [[nodiscard]] std::expected<transport::HandleTarget, LaunchError> handleTarget() override
