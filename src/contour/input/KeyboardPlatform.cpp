@@ -177,7 +177,8 @@ namespace detail
         // X11 and a VK code on Win32.
         auto const nativeKey = NativeKeyCode { .virtualKey = event.nativeVirtualKey,
                                                .scanCode = event.nativeScanCode,
-                                               .group = group };
+                                               .group = group,
+                                               .shift = shiftLevelOf(event.qtModifiers) };
         return vtbackend::KeyIdentity {
             .unshiftedKey = layout.unshiftedKeyOf(nativeKey),
             .baseLayoutKey = layout.baseLayoutKeyOf(nativeKey),

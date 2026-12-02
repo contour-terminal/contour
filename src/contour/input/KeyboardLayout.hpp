@@ -20,6 +20,7 @@ struct NativeKeyCode
     uint32_t virtualKey = 0; ///< QKeyEvent::nativeVirtualKey().
     uint32_t scanCode = 0;   ///< QKeyEvent::nativeScanCode().
     uint32_t group = 0;      ///< X11/Wayland: the XKB group (layout index) in force; the platform decodes it.
+    ShiftLevel shift = ShiftLevel::Unshifted; ///< Whether Shift was held when the event was made.
 };
 
 /// What a key's AltGr level holds in the active layout.
@@ -93,9 +94,10 @@ struct XkbKeymaps
 /// The unshifted key is what the active keymap says the key's keycode produces at shift level 0, read through
 /// the keysym table (keysymToCodepoint()). Without a keymap, or where it has nothing for the key, the event's
 /// own keysym is read through the same table -- right for any key held without Shift, and for a shifted one
-/// only where the shifted and unshifted characters coincide. With no active keymap at all (Wayland), a keysym
-/// the US keymap types with Shift on the same keycode is first read back through the US keymap's level 0, so
-/// Shift+3 on a US-compatible key is '3'.
+/// only where the shifted and unshifted characters coincide. With no active keymap at all (Wayland), the
+/// keysym of an event made with Shift held that the US keymap types with Shift on the same keycode is first
+/// read back through the US keymap's level 0, so Shift+3 on a US-compatible key is '3' -- while an unshifted
+/// '#' on that keycode, which some layout may type there, stays '#'.
 ///
 /// The base layout key is what the US keymap says the same keycode produces at shift level 0 of its only
 /// group, read through the same table; 0 without one.

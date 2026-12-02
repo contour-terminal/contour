@@ -125,6 +125,35 @@ TEST_CASE("the Xkb platform reproduces today's Linux translation", "[input][plat
     }
 }
 
+TEST_CASE("without a live keymap, only a key held with Shift is unshifted through the US keymap",
+          "[input][platform]")
+{
+    using contour::input::FixedXkbKey;
+    using contour::input::ShiftLevel;
+    // Wayland: no active keymap, only the US one, whose keycode 12 is '3', and '#' with Shift.
+    auto const usBase = std::array {
+        FixedXkbKey { .keycode = 12, .group = 0, .keysym = 0x33 },
+        FixedXkbKey { .keycode = 12, .group = 0, .keysym = 0x23, .level = ShiftLevel::Shifted },
+    };
+    auto const layout =
+        contour::input::makeXkbKeyboardLayout({ .usBase = contour::input::makeFixedXkbKeymap(usBase) });
+    auto const platform = contour::input::makeKeyboardPlatform(KeyboardPlatformKind::Xkb, {}, *layout);
+
+    // Shift+3 on a US keyboard: the platform passes the Shift it saw, so the key is the US '3'.
+    auto const shifted = platform->normalize({ .qtKey = '#',
+                                               .text = U"#",
+                                               .qtModifiers = static_cast<uint32_t>(Qt::ShiftModifier),
+                                               .nativeVirtualKey = 0x23,
+                                               .nativeScanCode = 12 });
+    CHECK(shifted.identity.unshiftedKey == U'3');
+
+    // A layout that types '#' there without Shift: that is the key itself, not the US '3'.
+    auto const unshifted =
+        platform->normalize({ .qtKey = '#', .text = U"#", .nativeVirtualKey = 0x23, .nativeScanCode = 12 });
+    CHECK(unshifted.identity.unshiftedKey == U'#');
+    CHECK(unshifted.identity.baseLayoutKey == U'3');
+}
+
 TEST_CASE("an event the platform cannot translate is reported unhandled", "[input][platform]")
 {
     for (auto const kind:

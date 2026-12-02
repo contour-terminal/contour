@@ -320,8 +320,9 @@ namespace
             // With no live keymap to ask (Wayland), the event's keysym is the *shifted* one while Shift is
             // held. Where it is exactly what the US keymap types shifted on this keycode, the key is the US
             // one, and its unshifted level is the answer: Shift+3 is '3', not '#', as the base layout key
-            // already says. A keysym the US keymap does not type there is left to the table below.
-            if (!_keymap && _usBaseKeymap && key.virtualKey != 0
+            // already says. A keysym the US keymap does not type there is left to the table below, and so is
+            // any keysym typed without Shift: that one is already the unshifted key.
+            if (!_keymap && _usBaseKeymap && key.shift == ShiftLevel::Shifted && key.virtualKey != 0
                 && _usBaseKeymap->keysymOf(key.scanCode, 0, ShiftLevel::Shifted) == key.virtualKey)
                 if (auto const ch =
                         keysymToCodepoint(_usBaseKeymap->keysymOf(key.scanCode, 0, ShiftLevel::Unshifted));

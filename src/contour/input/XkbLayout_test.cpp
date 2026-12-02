@@ -140,10 +140,16 @@ TEST_CASE("without a live keymap, a shifted US keysym is unshifted through the U
         contour::input::makeXkbKeyboardLayout({ .usBase = contour::input::makeFixedXkbKeymap(usBase) });
 
     // Shift+3 reports XK_numbersign: the key is the US '3', as its base layout key says.
-    CHECK(layout->unshiftedKeyOf({ .virtualKey = 0x23, .scanCode = 12 }) == U'3');
-    CHECK(layout->baseLayoutKeyOf({ .virtualKey = 0x23, .scanCode = 12 }) == U'3');
+    CHECK(layout->unshiftedKeyOf({ .virtualKey = 0x23, .scanCode = 12, .shift = ShiftLevel::Shifted })
+          == U'3');
+    CHECK(layout->baseLayoutKeyOf({ .virtualKey = 0x23, .scanCode = 12, .shift = ShiftLevel::Shifted })
+          == U'3');
     // The key pressed alone is its own keysym.
     CHECK(layout->unshiftedKeyOf({ .virtualKey = 0x33, .scanCode = 12 }) == U'3');
     // A German Shift+3 types '§', which the US keymap does not: the event's keysym stays the answer.
-    CHECK(layout->unshiftedKeyOf({ .virtualKey = 0xA7, .scanCode = 12 }) == U'§');
+    CHECK(layout->unshiftedKeyOf({ .virtualKey = 0xA7, .scanCode = 12, .shift = ShiftLevel::Shifted })
+          == U'§');
+    // A layout that types '#' on this key *without* Shift: '#' is already the unshifted key, and must not be
+    // read back to the US '3' -- Ctrl+# would otherwise lose its own key code.
+    CHECK(layout->unshiftedKeyOf({ .virtualKey = 0x23, .scanCode = 12 }) == U'#');
 }
