@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
 #include <ranges>
 #include <utility>
 #include <vector>
@@ -64,6 +65,56 @@ TEST_CASE("CapabilitySet keeps unknown idents and intersects", "[vthost][negotia
     CHECK(intersect(CapabilitySet { .idents = { 9, 1, 9, 1 } }, CapabilitySet { .idents = { 1, 9, 2 } })
           == CapabilitySet { .idents = { 1, 9 } });
     CHECK_FALSE(CapabilitySet {}.contains(Capability::ExtensionPermissions));
+}
+
+TEST_CASE("a capability is not shared without what it requires", "[vthost][negotiation]")
+{
+    auto const daemon = CapabilitySet::of({ Capability::TabEditAcks, Capability::ExtensionPresence });
+
+    SECTION("ExtensionPresence offered without TabEditAcks is dropped")
+    {
+        CHECK(intersect(daemon, CapabilitySet::of({ Capability::ExtensionPresence })) == CapabilitySet {});
+        CHECK(intersect(CapabilitySet::of({ Capability::ExtensionPresence }), daemon) == CapabilitySet {});
+    }
+    SECTION("ExtensionPresence offered with TabEditAcks is shared")
+    {
+        CHECK(intersect(daemon, daemon) == daemon);
+    }
+    SECTION("TabEditAcks alone is unaffected")
+    {
+        CHECK(intersect(daemon, CapabilitySet::of({ Capability::TabEditAcks }))
+              == CapabilitySet::of({ Capability::TabEditAcks }));
+    }
+    SECTION("every requirement row names two different capabilities")
+    {
+        for (auto const& row: CapabilityRequirementTable)
+            CHECK(row.capability != row.requirement);
+    }
+}
+
+TEST_CASE("withRequirementsMet follows a chain of requirements to its end", "[vthost][negotiation]")
+{
+    // A requires B requires C, listed so that a single pass in table order would keep A.
+    constexpr auto Chain = std::array {
+        CapabilityRequirement { .capability = Capability::SoftFonts, .requirement = Capability::MoveNode },
+        CapabilityRequirement { .capability = Capability::MoveNode, .requirement = Capability::TabEdits },
+    };
+    SECTION("the end of the chain missing drops every link before it")
+    {
+        CHECK(withRequirementsMet(CapabilitySet::of({ Capability::SoftFonts, Capability::MoveNode }), Chain)
+              == CapabilitySet {});
+    }
+    SECTION("the whole chain present keeps it")
+    {
+        auto const whole =
+            CapabilitySet::of({ Capability::TabEdits, Capability::MoveNode, Capability::SoftFonts });
+        CHECK(withRequirementsMet(whole, Chain) == whole);
+    }
+    SECTION("a link missing in the middle drops what depends on it, and keeps the rest")
+    {
+        CHECK(withRequirementsMet(CapabilitySet::of({ Capability::TabEdits, Capability::SoftFonts }), Chain)
+              == CapabilitySet::of({ Capability::TabEdits }));
+    }
 }
 
 TEST_CASE("every Capability has exactly one table row", "[vthost][negotiation]")
@@ -212,4 +263,33 @@ TEST_CASE("the control PDU table names each PDU once", "[vthost][negotiation]")
     auto types = std::ranges::to<std::vector>(std::views::transform(ControlPdus, &ControlPdu::type));
     std::ranges::sort(types);
     CHECK(std::ranges::adjacent_find(types) == types.end());
+}
+
+TEST_CASE("capability 34 is daemon-extension-consent", "[vthost][negotiation][consent]")
+{
+    STATIC_CHECK(std::to_underlying(Capability::DaemonExtensionConsent) == 34);
+    auto const consent =
+        std::ranges::find(CapabilityTable, Capability::DaemonExtensionConsent, &CapabilityRow::capability);
+    REQUIRE(consent != CapabilityTable.end());
+    CHECK(consent->name == "daemon-extension-consent");
+}
+
+TEST_CASE("capability 35 is extension-presence", "[vthost][negotiation][presence]")
+{
+    STATIC_CHECK(std::to_underlying(Capability::ExtensionPresence) == 35);
+    auto const presence =
+        std::ranges::find(CapabilityTable, Capability::ExtensionPresence, &CapabilityRow::capability);
+    REQUIRE(presence != CapabilityTable.end());
+    CHECK(presence->name == "extension-presence");
+    // No ident is named twice, the new one included.
+    for (auto const& row: CapabilityTable)
+        CHECK(std::ranges::count(CapabilityTable, row.capability, &CapabilityRow::capability) == 1);
+}
+
+TEST_CASE("capability 36 is url-open", "[vthost][negotiation][presence]")
+{
+    STATIC_CHECK(std::to_underlying(Capability::UrlOpen) == 36);
+    auto const row = std::ranges::find(CapabilityTable, Capability::UrlOpen, &CapabilityRow::capability);
+    REQUIRE(row != CapabilityTable.end());
+    CHECK(row->name == "url-open");
 }

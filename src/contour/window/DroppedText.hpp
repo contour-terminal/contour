@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <crispy/ASCII.hpp>
+
 #include <core/Utils.hpp>
 
 #include <algorithm>
@@ -134,8 +136,7 @@ namespace detail
         constexpr auto C1Lead = '\xC2';
         for (auto const [i, c]: core::views::enumerate(path))
         {
-            auto const byte = static_cast<unsigned char>(c);
-            if (byte < 0x20 || byte == 0x7F)
+            if (crispy::ascii::isControl(c))
                 return true;
             if (c == C1Lead && i + 1 < path.size())
             {

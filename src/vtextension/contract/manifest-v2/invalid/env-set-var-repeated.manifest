@@ -1,0 +1,5 @@
+# A set variable declared twice.
+name = sets
+version = 2
+env-set-var CLAUDE_CONFIG_DIR = path
+env-set-var CLAUDE_CONFIG_DIR = path

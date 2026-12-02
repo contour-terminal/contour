@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <mutex>
 #include <optional>
 #include <ranges>
@@ -212,7 +213,8 @@ std::expected<void, HandoverError> checkCapturable(SessionHost& host)
     for (auto const id: host.sessionIds())
     {
         auto& session = *host.hostedSession(id);
-        if (hasEnded(session))
+        // A served session is closed before the capture (SessionHost::closeServedSessions()), not refused.
+        if (hasEnded(session) || session.servedBy() != nullptr)
             continue;
         if (auto const crossing = crossingOf(session); !crossing)
             return std::unexpected(crossing.error());

@@ -584,18 +584,6 @@ namespace
         return {};
     }
 
-    /// @return Whether a receive that failed with @p error found nothing to read yet. POSIX lets EAGAIN
-    ///         and EWOULDBLOCK differ; on Linux they are one value, and comparing against both trips
-    ///         GCC's -Wlogical-op.
-    [[nodiscard]] constexpr bool foundNothing(int error) noexcept
-    {
-#if EAGAIN == EWOULDBLOCK
-        return error == EAGAIN;
-#else
-        return error == EAGAIN || error == EWOULDBLOCK;
-#endif
-    }
-
     /// Receives at least one byte from @p descriptor into @p buffer, blocking until one arrives, with what
     /// came beside them.
     /// @param control Where the control data goes, aligned for a cmsghdr: its size is how much is taken in.
@@ -623,7 +611,7 @@ namespace
                 break;
             if (errno == EINTR)
                 continue;
-            if (!foundNothing(errno))
+            if (!wouldBlock(errno))
                 return std::unexpected(channelErrorOf(errno));
             if (auto const awaited = awaitReadable(descriptor); !awaited)
                 return std::unexpected(awaited.error());
@@ -716,7 +704,7 @@ std::expected<std::size_t, ChannelError> Channel::receiveSome(std::span<uint8_t>
                 return std::unexpected(ChannelError::Closed);
             if (errno == EINTR)
                 continue;
-            if (!foundNothing(errno))
+            if (!wouldBlock(errno))
                 return std::unexpected(channelErrorOf(errno));
             if (auto const awaited = awaitReadable(_native->descriptor); !awaited)
                 return std::unexpected(awaited.error());

@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// Test-only: one hand-assembled module per WebAssembly feature an engine is checked against, and the
-// table naming the feature each one uses. Dependency-free (the standard library and EngineFeatures.hpp
-// alone), so that both the backend contract (BackendContract.hpp) and the configure-time WAMR probe
-// (cmake/WamrTerminateProbe.cpp) check the very same bytes. Each module is embedded with the WebAssembly
-// text it was assembled from.
+// Test-only: one hand-assembled module per WebAssembly feature an engine is checked against, the table
+// naming the feature each one uses, and the table of what the runnable ones return. Dependency-free (the
+// standard library and EngineFeatures.hpp alone), so that the backend contract (BackendContract.hpp), the
+// runtime test (WasmFeatures_test.cpp) and the configure-time WAMR probe (cmake/WamrTerminateProbe.cpp)
+// check the very same bytes. Each module is embedded with the WebAssembly text it was assembled from.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <span>
 
 #include <vtextension/wasm/EngineFeatures.hpp>
@@ -74,30 +76,68 @@ inline constexpr auto MultiMemoryModule = std::to_array<std::uint8_t>({
     0x01,
 });
 
-/// Fills memory with a bulk-memory instruction.
+/// bulk-memory: memory.fill and memory.copy.
 ///
-///     (module (memory 1) (func (memory.fill (i32.const 0) (i32.const 0) (i32.const 0))))
+///     (module
+///       (memory 1)
+///       (func (export "run") (result i32)
+///         (memory.fill (i32.const 0) (i32.const 7) (i32.const 4))
+///         (memory.copy (i32.const 8) (i32.const 0) (i32.const 4))
+///         (i32.load8_u (i32.const 10))))
 inline constexpr auto BulkMemoryModule = std::to_array<std::uint8_t>({
-    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60, 0x00,
-    0x00, 0x03, 0x02, 0x01, 0x00, 0x05, 0x03, 0x01, 0x00, 0x01, 0x0a, 0x0d, 0x01,
-    0x0b, 0x00, 0x41, 0x00, 0x41, 0x00, 0x41, 0x00, 0xfc, 0x0b, 0x00, 0x0b,
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,             // magic, version
+    0x01, 0x05, 0x01, 0x60, 0x00, 0x01, 0x7f,                   // type 0: () -> i32
+    0x03, 0x02, 0x01, 0x00,                                     // func 0: type 0
+    0x05, 0x03, 0x01, 0x00, 0x01,                               // memory 0: 1 page
+    0x07, 0x07, 0x01, 0x03, 'r',  'u',  'n',  0x00, 0x00,       // export "run" = func 0
+    0x0a, 0x1c, 0x01, 0x1a, 0x00,                               // code: 1 body, 26 bytes, no locals
+    0x41, 0x00, 0x41, 0x07, 0x41, 0x04, 0xfc, 0x0b, 0x00,       // memory.fill 0 7 4
+    0x41, 0x08, 0x41, 0x00, 0x41, 0x04, 0xfc, 0x0a, 0x00, 0x00, // memory.copy 8 0 4
+    0x41, 0x0a, 0x2d, 0x00, 0x00,                               // i32.load8_u (10)
+    0x0b,                                                       // end
 });
 
-/// Sign-extends a byte.
+/// What BulkMemoryModule's `run` returns: the 7 that memory.fill stored and memory.copy moved.
+inline constexpr auto BulkMemoryExpected = std::uint32_t { 7 };
+
+/// sign-extension: i32.extend8_s.
 ///
-///     (module (func (result i32) (i32.extend8_s (i32.const 1))))
+///     (module
+///       (func (export "run") (result i32)
+///         (i32.extend8_s (i32.const 128))))
 inline constexpr auto SignExtensionModule = std::to_array<std::uint8_t>({
-    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01, 0x60, 0x00, 0x01,
-    0x7f, 0x03, 0x02, 0x01, 0x00, 0x0a, 0x07, 0x01, 0x05, 0x00, 0x41, 0x01, 0xc0, 0x0b,
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,       // magic, version
+    0x01, 0x05, 0x01, 0x60, 0x00, 0x01, 0x7f,             // type 0: () -> i32
+    0x03, 0x02, 0x01, 0x00,                               // func 0: type 0
+    0x07, 0x07, 0x01, 0x03, 'r',  'u',  'n',  0x00, 0x00, // export "run" = func 0
+    0x0a, 0x08, 0x01, 0x06, 0x00,                         // code: 1 body, 6 bytes, no locals
+    0x41, 0x80, 0x01,                                     // i32.const 128
+    0xc0,                                                 // i32.extend8_s
+    0x0b,                                                 // end
 });
 
-/// Converts a float to an integer, saturating.
+/// What SignExtensionModule's `run` returns: the byte 0x80 as a signed value, -128.
+inline constexpr auto SignExtensionExpected = std::uint32_t { 0xffffff80 };
+
+/// saturating-float-to-int (formerly nontrapping-float-to-int): i32.trunc_sat_f32_s, which saturates where
+/// i32.trunc_f32_s traps.
 ///
-///     (module (func (result i32) (i32.trunc_sat_f32_s (f32.const 1))))
+///     (module
+///       (func (export "run") (result i32)
+///         (i32.trunc_sat_f32_s (f32.const 1e10))))
 inline constexpr auto SaturatingFloatToIntModule = std::to_array<std::uint8_t>({
-    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01, 0x60, 0x00, 0x01, 0x7f, 0x03,
-    0x02, 0x01, 0x00, 0x0a, 0x0b, 0x01, 0x09, 0x00, 0x43, 0x00, 0x00, 0x80, 0x3f, 0xfc, 0x00, 0x0b,
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,       // magic, version
+    0x01, 0x05, 0x01, 0x60, 0x00, 0x01, 0x7f,             // type 0: () -> i32
+    0x03, 0x02, 0x01, 0x00,                               // func 0: type 0
+    0x07, 0x07, 0x01, 0x03, 'r',  'u',  'n',  0x00, 0x00, // export "run" = func 0
+    0x0a, 0x0b, 0x01, 0x09, 0x00,                         // code: 1 body, 9 bytes, no locals
+    0x43, 0xf9, 0x02, 0x15, 0x50,                         // f32.const 1e10
+    0xfc, 0x00,                                           // i32.trunc_sat_f32_s
+    0x0b,                                                 // end
 });
+
+/// What SaturatingFloatToIntModule's `run` returns: INT32_MAX, to which 1e10 saturates.
+inline constexpr auto SaturatingFloatToIntExpected = std::uint32_t { 0x7fffffff };
 
 /// Exports a mutable global.
 ///
@@ -115,13 +155,34 @@ inline constexpr auto MultiValueModule = std::to_array<std::uint8_t>({
     0x7f, 0x03, 0x02, 0x01, 0x00, 0x0a, 0x08, 0x01, 0x06, 0x00, 0x41, 0x01, 0x41, 0x02, 0x0b,
 });
 
-/// Returns a null function reference.
+/// reference-types: a funcref table filled by an element segment, called through call_indirect whose table
+/// index is spelled as a padded LEB128. Before reference types that immediate was a single reserved zero
+/// byte; rustc and wasi-sdk spell it as five bytes, so a runtime without the feature refuses every module
+/// they build with an indirect call, which is nearly every one.
 ///
-///     (module (func (result funcref) (ref.null func)))
+///     (module
+///       (type $t (func (result i32)))
+///       (table 1 funcref)
+///       (elem (i32.const 0) func $seven)
+///       (func $seven (type $t) (i32.const 7))
+///       (func (export "run") (type $t)
+///         (call_indirect (type $t) (i32.const 0))))   ;; table index 0 as 80 80 80 80 00
 inline constexpr auto ReferenceTypesModule = std::to_array<std::uint8_t>({
-    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x05, 0x01, 0x60, 0x00, 0x01,
-    0x70, 0x03, 0x02, 0x01, 0x00, 0x0a, 0x06, 0x01, 0x04, 0x00, 0xd0, 0x70, 0x0b,
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,       // magic, version
+    0x01, 0x05, 0x01, 0x60, 0x00, 0x01, 0x7f,             // type 0: () -> i32
+    0x03, 0x03, 0x02, 0x00, 0x00,                         // func 0, func 1: type 0
+    0x04, 0x04, 0x01, 0x70, 0x00, 0x01,                   // table 0: funcref, 1 element
+    0x07, 0x07, 0x01, 0x03, 'r',  'u',  'n',  0x00, 0x01, // export "run" = func 1
+    0x09, 0x07, 0x01, 0x00, 0x41, 0x00, 0x0b, 0x01, 0x00, // elem: table 0 at 0 = [func 0]
+    0x0a, 0x12, 0x02,                                     // code: 2 bodies
+    0x04, 0x00, 0x41, 0x07, 0x0b,                         // func 0: 4 bytes, i32.const 7
+    0x0b, 0x00, 0x41, 0x00,                               // func 1: 11 bytes, i32.const 0
+    0x11, 0x00, 0x80, 0x80, 0x80, 0x80, 0x00,             // call_indirect type 0, table 0 padded
+    0x0b,                                                 // end
 });
+
+/// What ReferenceTypesModule's `run` returns: the 7 of the function the table holds.
+inline constexpr auto ReferenceTypesExpected = std::uint32_t { 7 };
 
 /// Initializes a global with an extended constant expression.
 ///
@@ -278,5 +339,41 @@ inline constexpr auto FeatureModules = std::array {
     FeatureModule { .feature = EngineFeature::StackSwitching, .bytes = StackSwitchingModule },
     FeatureModule { .feature = EngineFeature::RelaxedSimd, .bytes = RelaxedSimdModule },
 };
+
+/// A feature module that exports `run`, taking nothing and returning one i32, and what it returns.
+/// Loading such a module is not enough: a runtime that lacks the feature in part traps in it, or answers
+/// wrongly.
+struct FeatureRun
+{
+    EngineFeature feature {}; ///< The feature whose module (in FeatureModules) is run.
+    std::uint32_t returns {}; ///< What its `run` export returns.
+};
+
+/// The features the rustc and wasi-sdk toolchains emit by default for wasm32-wasip1, each of whose modules
+/// an engine must run, not only load: a runtime without one rejects nearly every guest, or traps in it.
+inline constexpr auto FeatureRuns = std::array {
+    FeatureRun { .feature = EngineFeature::BulkMemory, .returns = BulkMemoryExpected },
+    FeatureRun { .feature = EngineFeature::SignExtension, .returns = SignExtensionExpected },
+    FeatureRun { .feature = EngineFeature::SaturatingFloatToInt, .returns = SaturatingFloatToIntExpected },
+    FeatureRun { .feature = EngineFeature::ReferenceTypes, .returns = ReferenceTypesExpected },
+};
+
+static_assert(std::ranges::all_of(FeatureRuns,
+                                  [](FeatureRun const& run) {
+                                      return featureRow(run.feature).state == FeatureState::On
+                                             && std::ranges::find(
+                                                    FeatureModules, run.feature, &FeatureModule::feature)
+                                                    != FeatureModules.end();
+                                  }),
+              "a module that must run uses a feature extensions may use, and is one of FeatureModules");
+
+/// @return What the module of @p feature returns from `run`, or nothing if it is only loaded, not run.
+[[nodiscard]] constexpr std::optional<std::uint32_t> runResultOf(EngineFeature feature) noexcept
+{
+    for (auto const& run: FeatureRuns)
+        if (run.feature == feature)
+            return run.returns;
+    return std::nullopt;
+}
 
 } // namespace vtextension::wasm::testing

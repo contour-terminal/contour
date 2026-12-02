@@ -240,16 +240,21 @@ std::expected<ConsentVerdict, ConsentAnswerError> consentVerdictFor(PermissionDe
     return std::unexpected { ConsentAnswerError::ScopeNotOffered };
 }
 
+QVariantMap promptLineMap(PromptLine const& line)
+{
+    return QVariantMap {
+        { QStringLiteral("text"), QString::fromStdString(line.text) },
+        { QStringLiteral("weight"), static_cast<int>(std::to_underlying(line.weight)) },
+        { QStringLiteral("style"), static_cast<int>(std::to_underlying(line.style)) },
+    };
+}
+
 QVariantMap permissionPromptMap(PermissionPrompt const& prompt, int questionId)
 {
     auto lines = QVariantList {};
     lines.reserve(static_cast<qsizetype>(prompt.lines.size()));
     for (auto const& line: prompt.lines)
-        lines.append(QVariantMap {
-            { QStringLiteral("text"), QString::fromStdString(line.text) },
-            { QStringLiteral("weight"), static_cast<int>(std::to_underlying(line.weight)) },
-            { QStringLiteral("style"), static_cast<int>(std::to_underlying(line.style)) },
-        });
+        lines.append(promptLineMap(line));
     return QVariantMap {
         { QStringLiteral("id"), questionId },
         { QStringLiteral("title"), QString::fromStdString(prompt.title) },

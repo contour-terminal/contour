@@ -1,0 +1,4 @@
+# The search path is no command's to set: it would decide which program a granted name runs.
+name = environment
+version = 2
+command-env PATH = /tmp

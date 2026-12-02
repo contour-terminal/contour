@@ -1,0 +1,3 @@
+# A manifest states its version.
+name = unversioned
+placement daemon

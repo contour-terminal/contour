@@ -171,6 +171,11 @@ class SessionSnapshotStore
 [[nodiscard]] std::optional<std::filesystem::path> sessionSnapshotPath(
     std::filesystem::path const& stateDirectory, std::string_view name);
 
+/// @param socket A daemon's socket.
+/// @return The 16 hex digits of the FNV-1a 64 of @p socket's lexically normal path, UTF-8: what tells the
+///         state files of the daemons at two sockets apart.
+[[nodiscard]] std::string socketPathHash(std::filesystem::path const& socket);
+
 /// The snapshot file of the daemon named @p name that listens on @p socket: its name's own
 /// (sessionSnapshotPath) when @p socket is the one its name would run on, else
 /// `<stateDirectory>/sessions/<name>@<hash>.snapshot`, the hash being the 16 hex digits of the FNV-1a 64 of
@@ -186,5 +191,38 @@ class SessionSnapshotStore
     std::string_view name,
     std::filesystem::path const& socket,
     std::filesystem::path const& namedSocket);
+
+/// The durable store's directory of the daemon-world extension @p extension of the daemon named @p name
+/// that listens on @p socket: `<stateDirectory>/extensions/<name>/<extension>/store`, the name spelled
+/// `<name>@<hash>` exactly where daemonSnapshotPath() adds the hash (a socket other than the name's own),
+/// so that two daemons sharing a state directory never share a store.
+/// @param stateDirectory The daemon's state directory.
+/// @param name The daemon's name.
+/// @param socket The socket the daemon listens on; canonical, as @p namedSocket.
+/// @param namedSocket The socket its name would run on.
+/// @param extension What the configuration calls the extension.
+/// @return The directory; nullopt for a name or an extension name that cannot name a file
+///         (isFileSafeDaemonName).
+[[nodiscard]] std::optional<std::filesystem::path> daemonExtensionStoreDirectory(
+    std::filesystem::path const& stateDirectory,
+    std::string_view name,
+    std::filesystem::path const& socket,
+    std::filesystem::path const& namedSocket,
+    std::string_view extension);
+
+/// The registry of the agent panes the daemon-world extension @p extension opened (@see OwnedPaneStore):
+/// `owned-panes` beside its store, in the directory daemonExtensionStoreDirectory() names the store's parent.
+/// @param stateDirectory The daemon's state directory.
+/// @param name The daemon's name.
+/// @param socket The socket the daemon listens on; canonical, as @p namedSocket.
+/// @param namedSocket The socket its name would run on.
+/// @param extension What the configuration calls the extension.
+/// @return The file; nullopt where daemonExtensionStoreDirectory() names no directory.
+[[nodiscard]] std::optional<std::filesystem::path> daemonExtensionPanesFile(
+    std::filesystem::path const& stateDirectory,
+    std::string_view name,
+    std::filesystem::path const& socket,
+    std::filesystem::path const& namedSocket,
+    std::string_view extension);
 
 } // namespace vthost

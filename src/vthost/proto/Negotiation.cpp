@@ -5,6 +5,7 @@
 #include <format>
 #include <iterator>
 #include <ranges>
+#include <utility>
 
 namespace vthost::proto
 {
@@ -44,7 +45,22 @@ CapabilitySet intersect(CapabilitySet const& a, CapabilitySet const& b)
     std::ranges::sort(result.idents);
     auto const duplicates = std::ranges::unique(result.idents);
     result.idents.erase(duplicates.begin(), duplicates.end());
-    return result;
+    return withRequirementsMet(std::move(result), CapabilityRequirementTable);
+}
+
+CapabilitySet withRequirementsMet(CapabilitySet set, std::span<CapabilityRequirement const> requirements)
+{
+    // One pass per link of the longest chain: a pass that drops nothing is the fixpoint.
+    auto const isUnmet = [&set](CapabilityRequirement const& row) {
+        return set.contains(row.capability) && !set.contains(row.requirement);
+    };
+    while (true)
+    {
+        auto const unmet = std::ranges::find_if(requirements, isUnmet);
+        if (unmet == requirements.end())
+            return set;
+        std::erase(set.idents, static_cast<uint64_t>(unmet->capability));
+    }
 }
 
 bool isPreNegotiation(VersionRange range) noexcept

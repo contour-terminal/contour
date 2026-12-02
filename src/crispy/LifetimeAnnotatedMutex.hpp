@@ -1,20 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <crispy/ThreadSanitizer.hpp>
+
 #include <mutex>
 
-// Whether this translation unit is built with ThreadSanitizer: GCC says so with __SANITIZE_THREAD__,
-// clang with __has_feature(thread_sanitizer). Local to this header; undefined at its end.
-#ifdef __SANITIZE_THREAD__
-    #define CRISPY_LIFETIME_ANNOTATED_MUTEX_TSAN
-#endif
-#ifdef __has_feature
-    #if __has_feature(thread_sanitizer)
-        #define CRISPY_LIFETIME_ANNOTATED_MUTEX_TSAN
-    #endif
-#endif
-
-#ifdef CRISPY_LIFETIME_ANNOTATED_MUTEX_TSAN
+#ifdef CRISPY_THREAD_SANITIZER
     #include <sanitizer/tsan_interface.h>
 #endif
 
@@ -45,7 +36,7 @@ class LifetimeAnnotatedMutex: public std::mutex
 
     /// Tells ThreadSanitizer the mutex is destroyed, so that it forgets the lock orders it holds for
     /// the address. Nothing without the sanitizer.
-#ifdef CRISPY_LIFETIME_ANNOTATED_MUTEX_TSAN
+#ifdef CRISPY_THREAD_SANITIZER
     ~LifetimeAnnotatedMutex() { __tsan_mutex_destroy(native_handle(), 0); }
 #else
     ~LifetimeAnnotatedMutex() = default;
@@ -53,5 +44,3 @@ class LifetimeAnnotatedMutex: public std::mutex
 };
 
 } // namespace crispy
-
-#undef CRISPY_LIFETIME_ANNOTATED_MUTEX_TSAN

@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <utility>
 #include <variant>
@@ -126,6 +127,13 @@ struct SurfaceSize
 
 /// Bytes with no encoding implied: the world's `list<u8>`.
 using ByteList = std::vector<uint8_t>;
+
+/// @param bytes Bytes.
+/// @return The same bytes as text, borrowed: no copy; valid while @p bytes is.
+[[nodiscard]] inline std::string_view textViewOf(std::span<uint8_t const> bytes) noexcept
+{
+    return std::string_view { reinterpret_cast<char const*>(bytes.data()), bytes.size() };
+}
 
 /// The title of the pane or window changed.
 struct TitleChanged

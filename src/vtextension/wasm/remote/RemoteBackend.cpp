@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -716,6 +717,16 @@ namespace
         /// @return Nothing once run; `HostFailure` if one failed, after the rest ran.
         [[nodiscard]] std::expected<void, CallFailure> runDeferred(std::span<proto::CallHost const> deferred);
 
+        /// Charges the calling thread with what the host reported the call spent
+        /// (RemoteKindState::creditCpu()): the call's deadline is CPU time, as in process, wherever the guest
+        /// ran.
+        void creditCpu(uint64_t nanoseconds) const
+        {
+            constexpr auto Most = static_cast<uint64_t>(std::chrono::nanoseconds::max().count());
+            _module->runtime().kind().creditCpu(
+                std::chrono::nanoseconds { static_cast<std::int64_t>(std::min(nanoseconds, Most)) });
+        }
+
         /// Runs the host call @p request asks for, and answers it on @p lane, whose watch is @p watch.
         [[nodiscard]] std::expected<void, CallFailure> serveHostCall(PduStream& lane,
                                                                      LaneWatch& watch,
@@ -1075,19 +1086,37 @@ namespace
             return crashed();
         while (true)
         {
-            auto reply = lane->receive();
+            // While the host runs the guest, a deadline's watchdog charges this thread with what the host
+            // spends, so that a guest spinning without a host call spends its CPU budget rather than the
+            // real-time bound; the host's report of what the call spent replaces that as its reply arrives.
+            // One wait spans the Grow answers in between: a Grow carries no CPU report, so ending the wait
+            // there would restart its baseline, and a guest that grows its memory now and then would spin
+            // uncharged until the real-time bound.
+            auto refused = std::optional<CallFailure> {};
+            auto reply = [&] {
+                auto const waiting = _module->runtime().kind().awaitHost(*laneIndex, _incarnation->host());
+                while (true)
+                {
+                    auto received = lane->receive();
+                    auto const* const grow = received ? std::get_if<proto::Grow>(&*received) : nullptr;
+                    if (grow == nullptr)
+                        return received;
+                    if (auto const answered = answerGrow(*lane, *grow); !answered)
+                    {
+                        refused = answered.error();
+                        return received;
+                    }
+                }
+            }();
+            if (refused)
+                return std::unexpected(*refused);
             if (!reply)
                 return crashed();
             if (auto const* const hostCall = std::get_if<proto::CallHost>(&*reply))
             {
+                creditCpu(hostCall->guestCpuNanoseconds);
                 if (auto const served = serveHostCall(*lane, watch, *hostCall); !served)
                     return std::unexpected(served.error());
-                continue;
-            }
-            if (auto const* const grow = std::get_if<proto::Grow>(&*reply))
-            {
-                if (auto const answered = answerGrow(*lane, *grow); !answered)
-                    return std::unexpected(answered.error());
                 continue;
             }
             auto* const result = std::get_if<proto::CallResult>(&*reply);
@@ -1095,6 +1124,7 @@ namespace
                 return crashed();
             if (!isValidAnswer(*result, request, signature))
                 return crashed();
+            creditCpu(result->guestCpuNanoseconds);
             // What the guest asked for while it ran is done before anything else of the call: it was, in
             // the guest's eyes, done already.
             auto const deferred = [&] {
@@ -1280,6 +1310,11 @@ namespace
             // Which engine a host runs is not known before one is started; refused growth is reported as a
             // trap, which every engine can do.
             return BackendCapabilities { .memoryGrowth = MemoryGrowthReporting::Unreported };
+        }
+
+        [[nodiscard]] IThreadCpuClock const& threadCpuClock() const noexcept override
+        {
+            return _kind->cpuClock();
         }
 
       private:

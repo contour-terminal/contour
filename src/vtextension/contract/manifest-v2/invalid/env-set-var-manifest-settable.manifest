@@ -1,0 +1,4 @@
+# A set variable a manifest sets itself, which a set must not shadow.
+name = sets
+version = 2
+env-set-var LC_ALL = path

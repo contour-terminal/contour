@@ -1,0 +1,4 @@
+# The ext transport runs a program: no protocol list may allow it.
+name = environment
+version = 2
+command-env GIT_ALLOW_PROTOCOL = ext

@@ -464,41 +464,30 @@ NativeClient::NativeClient(core::net::EventLoop& loop,
                            std::unique_ptr<core::net::ISocket> connection,
                            HandshakeOptions handshake,
                            vtbackend::CommandBlockStoreLimits commandBlockLimits,
-                           UpdateHandler onUpdate,
-                           ImageHandler onImage,
-                           SessionEventHandler onSessionEvent,
-                           LayoutHandler onLayout,
-                           PermissionHandler onPermissionRequest,
-                           LivenessPolicy liveness,
-                           TabMergeRefusedHandler onTabMergeRefused,
-                           MoveNodeRefusedHandler onMoveNodeRefused,
-                           LayoutBatchEndHandler onLayoutBatchEnd,
-                           PanesReprojectedHandler onPanesReprojected,
-                           SwitchRequestHandler onSwitchRequest,
-                           PaneSummaryHandler onPaneSummary,
-                           RaiseRoleHandler onRaiseRole,
-                           WorkspaceMetaHandler onWorkspaceMeta,
-                           SnapshotProgressHandler onSnapshotProgress):
+                           Handlers handlers,
+                           LivenessPolicy liveness):
     _loop(loop),
     _connection(std::move(connection)),
     _writer(loop, _connection.get(), std::size_t { 1 } * 1024 * 1024),
     _historyKeep(resolveHistoryKeep(handshake)), // the parameter, before the move below
     _handshake(std::move(handshake)),
     _blockLimits(commandBlockLimits),
-    _onUpdate(std::move(onUpdate)),
-    _onImage(std::move(onImage)),
-    _onSessionEvent(std::move(onSessionEvent)),
-    _onLayout(std::move(onLayout)),
-    _onPermissionRequest(std::move(onPermissionRequest)),
-    _onTabMergeRefused(std::move(onTabMergeRefused)),
-    _onMoveNodeRefused(std::move(onMoveNodeRefused)),
-    _onLayoutBatchEnd(std::move(onLayoutBatchEnd)),
-    _onPanesReprojected(std::move(onPanesReprojected)),
-    _onSwitchRequest(std::move(onSwitchRequest)),
-    _onPaneSummary(std::move(onPaneSummary)),
-    _onRaiseRole(std::move(onRaiseRole)),
-    _onWorkspaceMeta(std::move(onWorkspaceMeta)),
-    _onSnapshotProgress(std::move(onSnapshotProgress)),
+    _onUpdate(std::move(handlers.onUpdate)),
+    _onImage(std::move(handlers.onImage)),
+    _onSessionEvent(std::move(handlers.onSessionEvent)),
+    _onLayout(std::move(handlers.onLayout)),
+    _onPermissionRequest(std::move(handlers.onPermissionRequest)),
+    _onTabMergeRefused(std::move(handlers.onTabMergeRefused)),
+    _onMoveNodeRefused(std::move(handlers.onMoveNodeRefused)),
+    _onLayoutBatchEnd(std::move(handlers.onLayoutBatchEnd)),
+    _onPanesReprojected(std::move(handlers.onPanesReprojected)),
+    _onSwitchRequest(std::move(handlers.onSwitchRequest)),
+    _onPaneSummary(std::move(handlers.onPaneSummary)),
+    _onRaiseRole(std::move(handlers.onRaiseRole)),
+    _onWorkspaceMeta(std::move(handlers.onWorkspaceMeta)),
+    _onSnapshotProgress(std::move(handlers.onSnapshotProgress)),
+    _onDaemonConsent(std::move(handlers.onDaemonConsent)),
+    _onExtensionEvent(std::move(handlers.onExtensionEvent)),
     _liveness(liveness),
     _keyAuth(_handshake.keySource ? std::optional { KeyAuthenticator { _handshake.keySource } }
                                   : std::nullopt),
@@ -826,6 +815,29 @@ void NativeClient::performOperation(proto::PerformOperation request)
     send(proto::DecodedPdu { std::move(request) });
 }
 
+void NativeClient::answerDaemonExtension(std::string name, std::string grantDigest, GrantState answer)
+{
+    if (!_negotiated || !_negotiated->shared.contains(proto::Capability::DaemonExtensionConsent))
+    {
+        clientLog()("attach: not answering daemon extension {}: the daemon did not offer to ask", name);
+        return;
+    }
+    send(proto::DecodedPdu { proto::ExtensionPermissionReply { .name = std::move(name),
+                                                               .grantDigest = std::move(grantDigest),
+                                                               .grantState = std::to_underlying(answer) } });
+}
+
+void NativeClient::invokeExtensionAction(std::string extension, std::string action)
+{
+    if (!_negotiated || !_negotiated->shared.contains(proto::Capability::ExtensionPresence))
+    {
+        clientLog()("attach: not invoking daemon extension {}: the daemon shows no palette rows", extension);
+        return;
+    }
+    send(proto::DecodedPdu {
+        proto::InvokeExtensionAction { .extension = std::move(extension), .action = std::move(action) } });
+}
+
 void NativeClient::answerPermission(std::string hostId, std::string digest, GrantState answer)
 {
     // Only a daemon that offered to ask reads an answer; to any other it is a PDU it did not expect.
@@ -1108,6 +1120,36 @@ bool NativeClient::handleNotice(proto::DecodedFrame const& frame)
             _onPanesReprojected();
         return true;
     }
+    if (auto const* request = std::get_if<proto::ExtensionPermissionRequest>(&pdu))
+    {
+        if (_onDaemonConsent)
+            _onDaemonConsent(DaemonConsentEvent { *request });
+        return true;
+    }
+    if (auto const* settled = std::get_if<proto::ExtensionPermissionSettled>(&pdu))
+    {
+        if (_onDaemonConsent)
+            _onDaemonConsent(DaemonConsentEvent { *settled });
+        return true;
+    }
+    if (auto const* presence = std::get_if<proto::ExtensionPresence>(&pdu))
+    {
+        if (_onExtensionEvent)
+            _onExtensionEvent(ExtensionEvent { *presence });
+        return true;
+    }
+    if (auto const* reveal = std::get_if<proto::RevealPane>(&pdu))
+    {
+        if (_onExtensionEvent)
+            _onExtensionEvent(ExtensionEvent { *reveal });
+        return true;
+    }
+    if (auto const* open = std::get_if<proto::OpenUrl>(&pdu))
+    {
+        if (_onExtensionEvent)
+            _onExtensionEvent(ExtensionEvent { *open });
+        return true;
+    }
     if (auto const* request = std::get_if<proto::PermissionRequest>(&pdu))
     {
         if (_onPermissionRequest)
@@ -1213,6 +1255,11 @@ void NativeClient::handleServerHello(proto::ServerHello const& hello)
     // Only a daemon that echoes is probed: an older one would answer every Heartbeat Unsupported.
     if (shares(proto::Capability::Heartbeat))
         armLivenessTick();
+    // A window that holds the daemon's consent key proves it over this connection's nonce, and only then is
+    // asked the daemon extensions' questions. Without the key it proves nothing, and is never asked.
+    if (hello.consentNonce && _handshake.consentProver && shares(proto::Capability::DaemonExtensionConsent))
+        if (auto const mac = _handshake.consentProver(hello.daemonInstance, *hello.consentNonce))
+            send(proto::DecodedPdu { proto::ConsentProof { .mac = *mac } });
     if (_onHandshake)
         _onHandshake();
 }

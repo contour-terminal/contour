@@ -11,6 +11,7 @@
 #include <expected>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -23,6 +24,17 @@
 
 namespace vtextension::wasm::remote
 {
+
+/// One reading of what a host spent of CPU time (IHostHandle::readCpu()).
+struct HostCpuReading
+{
+    std::chrono::nanoseconds spent {}; ///< What it spent so far: user and system time.
+    /// Which sample the reading comes from: a later sample has a greater number, and two readings of one
+    /// sample have the same. A reading taken anew each time is a sample of its own.
+    uint64_t sample = 0;
+
+    bool operator==(HostCpuReading const&) const = default;
+};
 
 /// A step of a host's that is not a call, each with its own budget (HostTimeouts).
 enum class HostStep : uint8_t
@@ -134,6 +146,17 @@ class IHostHandle
     /// @return What handles are granted to the host through (HandleGrant.hpp): the process the supervisor
     ///         started, or this process for a host serving in it. Thread-safe; valid while the handle lives.
     [[nodiscard]] virtual transport::HandleTarget const& handleTarget() const noexcept = 0;
+
+    /// What the host has spent of CPU time serving lane @p lane, for a deadline's watchdog to charge a call
+    /// that waits on the host with (RemoteKindState::awaitHost()). Read on the watchdog's thread, and only
+    /// while a call outlives a share of its budget, never on a lane's round trip. Thread-safe.
+    ///
+    /// A host process tells only what all of it spent: the supervisor's latest sample of the process, which
+    /// this asks it to renew, so that the next reading is younger. A host in this process tells the lane's
+    /// own thread's time, read now.
+    /// @param lane The lane's index, below MaxLaneChannels.
+    /// @return The reading; nothing where the host's time cannot be read, and once it is gone.
+    [[nodiscard]] virtual std::optional<HostCpuReading> readCpu(std::size_t lane) noexcept = 0;
 };
 
 /// How many bytes the memory objects of one host's live instances may take together, unless its connector

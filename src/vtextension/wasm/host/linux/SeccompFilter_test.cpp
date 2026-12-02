@@ -132,6 +132,7 @@ TEST_CASE("SeccompFilter.decidesEachRowAsItsTableSays", "[vtextension][sandbox]"
         Decision { SystemCall::Kill, { OtherProcess, 0 }, Killed, "another process" },
         Decision { SystemCall::RtSigaction, {}, Allowed, "a fault handed on to the default action" },
         Decision { SystemCall::Writev, { 2 }, Allowed, "the C library's report of heap corruption" },
+        Decision { SystemCall::Readv, { 3 }, Allowed, "a guest's fd_read of the null device" },
     };
     for (auto const arch: Both)
     {
