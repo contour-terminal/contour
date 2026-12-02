@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// Configure-time probe (cmake/ContourThirdParties.cmake): loads, instantiates and runs one tiny module
-// per feature in CONTOUR_WASM_REQUIRED_FEATURES (src/vtextension/wasm/WasmFeatureModules.hpp) on this
-// WAMR. Exits 0 if every one returns what it should; otherwise with the bit of each failed feature's index
-// set (bit 0 is the first feature of the row), or 0x80 if the runtime does not come up at all.
+// The wasm_feature_probe test (src/vtextension/wasm/wamr/CMakeLists.txt): loads, instantiates and runs each
+// module of vtextension::wasm::testing::FeatureRuns on the WAMR this build links. Exits 0 if every one
+// returns what it should; otherwise with the bit of each failed row's index set (bit 0 is the first row), or
+// 0x80 if the runtime does not come up at all. The configure no longer runs it: cmake/WamrTerminateProbe.cpp
+// makes the same check of a system WAMR, and this test is to give way to that probe built in-tree.
 #include <array>
 #include <cstdint>
 #include <span>
@@ -11,7 +12,7 @@
 
 #include <wasm_export.h>
 
-#include <vtextension/wasm/WasmFeatureModules.hpp>
+#include <vtextension/wasm/testing/FeatureModules.hpp>
 
 namespace
 {
@@ -46,6 +47,16 @@ bool runs(std::span<std::uint8_t const> bytes, std::uint32_t expected)
     return result;
 }
 
+/// @return The bytes of the module FeatureModules holds for @p feature (FeatureModules.hpp asserts there is
+/// one).
+std::span<std::uint8_t const> moduleOf(vtextension::wasm::EngineFeature feature)
+{
+    for (auto const& [rowFeature, bytes]: vtextension::wasm::testing::FeatureModules)
+        if (rowFeature == feature)
+            return bytes;
+    return {};
+}
+
 } // namespace
 
 int main()
@@ -54,9 +65,9 @@ int main()
         return 0x80;
     auto failed = 0;
     auto index = 0;
-    for (auto const& feature: vtextension::wasm::features::RequiredFeatures)
+    for (auto const& [feature, returns]: vtextension::wasm::testing::FeatureRuns)
     {
-        if (!runs(feature.bytes, feature.expected))
+        if (!runs(moduleOf(feature), returns))
             failed |= 1 << index;
         ++index;
     }

@@ -2,8 +2,6 @@
 # and is used to inject all the dependencies the operating system's
 # package manager did not provide (not found or too old version).
 
-include(ContourWasmFeatures)
-
 # {{{ helper: subproject_version(<subproject-name> <result-variable>)
 #
 # Extract version of a sub-project, which was previously included with add_subdirectory().
@@ -196,9 +194,11 @@ endif()
 # accepts exactly the WebAssembly features src/vtextension/wasm/EngineFeatures.hpp allows; otherwise
 # WAMR is built from source.
 #
-# The wasm features extensions are compiled with (CONTOUR_WASM_REQUIRED_FEATURES) are required of a system
-# WAMR too: cmake/WasmFeatureProbe.cpp runs a module per feature on it, and ContourWasmFeatures_Decide()
-# turns the results into using it, building from source, or failing the configure.
+# The features guest toolchains emit by default (bulk-memory, sign-extension, saturating float-to-int and
+# reference-types, whose padded call_indirect table index nearly every Rust guest spells) are not only to be
+# loaded but run: for each feature module whose `run` export returns a known value
+# (vtextension::wasm::testing::FeatureRuns), the probe instantiates it, calls it, and rejects (exit code 11)
+# a WAMR that traps or answers wrongly.
 #
 # First-party code links contour::wamr, whichever WAMR it resolves to.
 
@@ -214,7 +214,7 @@ set(_WAMR_PROBE_REASONS
     "8|it installs a SIGSEGV handler (built with hardware bounds checks)"
     "9|it installs a SIGUSR1 handler (built with wakeup of blocking operations)"
     "10|it loads a module using @FEATURE@, which extensions may not use"
-    "11|it refuses a module using @FEATURE@, which extensions may use"
+    "11|it refuses, or runs wrongly, a module using @FEATURE@, which extensions may use"
     "12|it compiles guest code to native code (built with a JIT; the extension host interprets)"
 )
 
@@ -261,32 +261,6 @@ function(ContourThirdParties_WamrTerminates target resultVar)
     set(${resultVar}_REASON "${_reason}" PARENT_SCOPE)
 endfunction()
 
-# ContourThirdParties_WamrWasmFeatures(<target> <out-results> <out-problem>)
-#
-# Runs cmake/WasmFeatureProbe.cpp against <target>: one tiny module per feature of
-# CONTOUR_WASM_REQUIRED_FEATURES, which must load, instantiate and return what it should. What the probe did
-# is decoded by ContourWasmFeatures_DecodeProbeExit(): <out-results> is what ContourWasmFeatures_Decide()
-# takes, or empty with <out-problem> saying why the probe told nothing.
-function(ContourThirdParties_WamrWasmFeatures target outResults outProblem)
-    set(_compiled FALSE)
-    set(_run "not run")
-    if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
-        find_package(Threads QUIET)
-        try_run(_wamr_features_run _wamr_features_compile
-            SOURCES "${PROJECT_SOURCE_DIR}/cmake/WasmFeatureProbe.cpp"
-            LINK_LIBRARIES ${target} Threads::Threads
-            COMPILE_DEFINITIONS "-I${PROJECT_SOURCE_DIR}/src"
-            CXX_STANDARD 23
-            NO_CACHE
-        )
-        set(_compiled ${_wamr_features_compile})
-        set(_run "${_wamr_features_run}")
-    endif()
-    ContourWasmFeatures_DecodeProbeExit("${_compiled}" "${_run}" _results _problem)
-    set(${outResults} "${_results}" PARENT_SCOPE)
-    set(${outProblem} "${_problem}" PARENT_SCOPE)
-endfunction()
-
 # ContourThirdParties_FindWamrClangCl(<result-variable>)
 #
 # Sets <result-variable> to the clang-cl that compiles WAMR in an MSVC build, or to "" with
@@ -316,22 +290,6 @@ function(ContourThirdParties_FindWamrClangCl resultVar)
         set(${resultVar} "${CONTOUR_WAMR_CLANG_CL_EXECUTABLE}" PARENT_SCOPE)
     else()
         set(${resultVar}_REASON "no clang-cl found (install Visual Studio's \"C++ Clang tools for Windows\", or set CONTOUR_WAMR_CLANG_CL_EXECUTABLE)" PARENT_SCOPE)
-    endif()
-endfunction()
-
-# ContourThirdParties_PatchWamrForClang(<source-dir>)
-#
-# Clang, like GCC, joins a line ending in a backslash and whitespace to the next one; MSVC does not. WAMR's
-# win_file.c has three // comments ending in a backslash and a space (a path prefix such as `\??\`), so clang
-# makes each swallow the line after it and fails to compile the file. There is no flag against it; each such
-# comment is rewritten as a /* */ one, which ends before the backslash could join anything. Every Windows build
-# applies it, whichever compiler it uses: cl reads the rewritten comments as it read the old ones.
-function(ContourThirdParties_PatchWamrForClang sourceDir)
-    set(_file "${sourceDir}/core/shared/platform/windows/win_file.c")
-    file(READ "${_file}" _text)
-    string(REGEX REPLACE "//([^\r\n]*\\\\)[ \t]+(\r?\n)" "/*\\1 */\\2" _patched "${_text}")
-    if(NOT _patched STREQUAL _text)
-        file(WRITE "${_file}" "${_patched}")
     endif()
 endfunction()
 
@@ -439,22 +397,9 @@ if(CONTOUR_EXTENSIONS)
         elseif(_wamr_candidate)
             ContourThirdParties_WamrTerminates(${_wamr_candidate} _wamr_terminates)
             if(_wamr_terminates)
-                ContourThirdParties_WamrWasmFeatures(${_wamr_candidate} _wamr_feature_results _wamr_feature_problem)
-                if(_wamr_feature_problem)
-                    ContourWasmFeatures_DecideUnusable("${_wamr_feature_problem}" _wamr_feature_choice _wamr_feature_message)
-                else()
-                    ContourWasmFeatures_Decide("${_wamr_feature_results}" _wamr_feature_choice _wamr_feature_message)
-                endif()
-                if(_wamr_feature_choice STREQUAL "system")
-                    set(_wamr_target ${_wamr_candidate})
-                    set(THIRDPARTY_BUILTIN_wamr
-                        "system package, without Contour's patches (its interrupt and wasm features verified)")
-                elseif(_wamr_feature_choice STREQUAL "source")
-                    set(_wamr_rejected "${_wamr_feature_message}")
-                    message(STATUS "${_wamr_feature_message}")
-                else()
-                    message(FATAL_ERROR "${_wamr_feature_message}")
-                endif()
+                set(_wamr_target ${_wamr_candidate})
+                set(THIRDPARTY_BUILTIN_wamr
+                    "system package, without Contour's patches (its interrupt and wasm features verified)")
             else()
                 set(_wamr_rejected "${_wamr_terminates_REASON}")
                 message(STATUS "System WAMR rejected: ${_wamr_rejected}.")
@@ -546,9 +491,17 @@ if(CONTOUR_EXTENSIONS)
         # the hardened runtime refuses an executable without the allow-jit entitlement -- and the
         # interpreting extension host has none, as it runs no code it made. The second patch asks for
         # MAP_JIT only where the memory is to be executable, which an interpreter never maps.
+        #
+        # Clang, like GCC, joins a line ending in a backslash and whitespace to the next one; MSVC does not.
+        # WAMR's win_file.c has three // comments ending in a backslash and a space (a path prefix such as
+        # `\??\`), so clang makes each swallow the line after it and fails to compile the file. There is no
+        # flag against it; the third patch rewrites each as a /* */ comment, which ends before the backslash
+        # could join anything. Every build applies it, whichever compiler it uses: cl reads the rewritten
+        # comments as it read the old ones, and the file is compiled on Windows only.
         set(_wamr_patches
             "${CMAKE_CURRENT_LIST_DIR}/patches/wamr-unlink-exec-env-under-cluster-lock.patch"
-            "${CMAKE_CURRENT_LIST_DIR}/patches/wamr-map-jit-only-for-executable-memory.patch")
+            "${CMAKE_CURRENT_LIST_DIR}/patches/wamr-map-jit-only-for-executable-memory.patch"
+            "${CMAKE_CURRENT_LIST_DIR}/patches/wamr-win-file-block-comments.patch")
         # git applies each (cmake/ApplyPatchOnce.cmake), one command after another; CPM, which clones WAMR,
         # needs git already.
         find_package(Git REQUIRED)
@@ -587,9 +540,6 @@ if(CONTOUR_EXTENSIONS)
             file(WRITE "${wamr_SOURCE_DIR}/.clang-tidy"
                  "# Written by Contour's build (cmake/ContourThirdParties.cmake): third-party code is not linted.\n"
                  "Checks: '-*'\n")
-        endif()
-        if(WIN32 AND wamr_ADDED)
-            ContourThirdParties_PatchWamrForClang("${wamr_SOURCE_DIR}")
         endif()
         if(_wamr_clang_cl)
             ContourThirdParties_AddWamrWithClangCl("${wamr_SOURCE_DIR}" "${_wamr_clang_cl}" ${_wamr_options})
