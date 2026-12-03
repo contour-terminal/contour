@@ -39,10 +39,13 @@
 #include <vthost/proto/ReleasedVersions.hpp>
 #include <vthost/testing/FakeDaemonControl.hpp>
 #include <vthost/testing/PduExamples.hpp>
+#include <vthost/testing/PduReading.hpp>
 #include <vthost/testing/RecordedTranscripts.hpp>
 #include <vthost/testing/TestHelpers.hpp>
 
 using core::async::Task;
+using vthost::testing::decodeUntil;
+using vthost::testing::untilAny;
 namespace proto = vthost::proto;
 
 namespace
@@ -194,27 +197,6 @@ struct ServingHarness
 /// by an attach that works.
 constexpr auto AttachBudget = std::chrono::milliseconds { 60'000 };
 
-/// Decodes what @p client is sent into @p out until a frame satisfying @p done arrived or the stream ended.
-template <typename Done>
-Task<void> decodeUntil(core::net::ISocket* client, std::vector<proto::DecodedFrame>* out, Done done)
-{
-    auto buffer = std::vector<std::byte> {};
-    auto scratch = std::vector<std::byte>(4096);
-    while (!std::ranges::any_of(*out, done))
-    {
-        if (auto decoded = proto::decodePdu(buffer))
-        {
-            buffer.erase(buffer.begin(), buffer.begin() + static_cast<long>(decoded->consumed));
-            out->push_back(std::move(*decoded));
-            continue;
-        }
-        auto const n = co_await client->read(scratch);
-        if (!n.has_value() || *n == 0)
-            break;
-        buffer.insert(buffer.end(), scratch.begin(), scratch.begin() + static_cast<long>(*n));
-    }
-}
-
 /// Writes @p bytes, decodes the answer into @p out until the attach snapshot landed, the stream ended or
 /// AttachBudget is spent, says in @p end which it was, and closes the client end.
 Task<void> attachWith(core::net::EventLoop* loop,
@@ -224,7 +206,7 @@ Task<void> attachWith(core::net::EventLoop* loop,
                       ExchangeEnd* end)
 {
     std::ignore = co_await client->write(std::span<std::byte const> { *bytes });
-    co_await core::net::testing::anyOf(decodeUntil(client, out, endsSnapshotRun),
+    co_await core::net::testing::anyOf(decodeUntil(client, untilAny(endsSnapshotRun), out),
                                        core::net::testing::sleepFor(loop, AttachBudget));
     if (std::ranges::any_of(*out, endsSnapshotRun))
         *end = ExchangeEnd::Attached;
@@ -258,7 +240,7 @@ Task<void> askStatusWith(core::net::EventLoop* loop,
                          ExchangeEnd* end)
 {
     std::ignore = co_await client->write(std::span<std::byte const> { *bytes });
-    co_await core::net::testing::anyOf(decodeUntil(client, out, isStatusReply),
+    co_await core::net::testing::anyOf(decodeUntil(client, untilAny(isStatusReply), out),
                                        core::net::testing::sleepFor(loop, AttachBudget));
     if (std::ranges::any_of(*out, isStatusReply))
         *end = ExchangeEnd::Answered;
@@ -274,7 +256,7 @@ Task<void> helloWith(core::net::EventLoop* loop,
 {
     std::ignore = co_await client->write(std::span<std::byte const> { *bytes });
     auto received = std::vector<proto::DecodedFrame> {};
-    co_await core::net::testing::anyOf(decodeUntil(client, &received, isServerHello),
+    co_await core::net::testing::anyOf(decodeUntil(client, untilAny(isServerHello), &received),
                                        core::net::testing::sleepFor(loop, AttachBudget));
     if (hasServerHello(received))
         *out = std::get<proto::ServerHello>(received.front().pdu);
@@ -634,10 +616,7 @@ TEST_CASE("every recorded transcript of a supported version is served", "[vthost
                                                          std::move(pair.second),
                                                          vthost::client::NativeClient::HandshakeOptions {},
                                                          vtbackend::CommandBlockStoreLimits {},
-                                                         vthost::client::NativeClient::UpdateHandler {},
-                                                         vthost::client::NativeClient::ImageHandler {},
-                                                         vthost::client::NativeClient::SessionEventHandler {},
-                                                         vthost::client::NativeClient::LayoutHandler {} };
+                                                         vthost::client::NativeClient::Handlers {} };
             loop.blockOn(core::net::testing::allOf(client.run(),
                                                    recordedDaemon(daemonSocket, transcript.serverHello)));
 
@@ -660,10 +639,7 @@ TEST_CASE("a hello that tells what a restore brought back reaches the client", "
                                                  std::move(pair.second),
                                                  vthost::client::NativeClient::HandshakeOptions {},
                                                  vtbackend::CommandBlockStoreLimits {},
-                                                 vthost::client::NativeClient::UpdateHandler {},
-                                                 vthost::client::NativeClient::ImageHandler {},
-                                                 vthost::client::NativeClient::SessionEventHandler {},
-                                                 vthost::client::NativeClient::LayoutHandler {} };
+                                                 vthost::client::NativeClient::Handlers {} };
     auto const hello = frameOf(1,
                                proto::ServerHello { .agreedVersion = proto::SupportedVersions.max,
                                                     .versions = proto::SupportedVersions,

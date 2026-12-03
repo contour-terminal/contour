@@ -639,6 +639,79 @@ TEST_CASE("Supervisor.graceKillsAfterHelperSideTime", "[vtextension]")
     CHECK(grace.rig.deaths->load() == 1);
 }
 
+TEST_CASE("Supervisor.graceIsTheHostsOwnCpuTimeWhenItTellsIt", "[vtextension]")
+{
+    // A host a loaded machine keeps off every CPU is waiting, not slow: it is not stopped for it.
+    auto grace = GraceRig {};
+    grace.rig.fake->setCpuTime(0, 0ms);
+    grace.lanes->lane(0).enter(7);
+    grace.interrupt(7);
+    grace.rig.advance(400ms);
+    CHECK(grace.graceKills() == 0);
+    // Spending its time, it is stopped once it spent the grace.
+    grace.rig.fake->setCpuTime(0, 49ms);
+    grace.rig.advance(1ms);
+    CHECK(grace.graceKills() == 0);
+    grace.rig.fake->setCpuTime(0, 50ms);
+    grace.rig.advance(1ms);
+    CHECK(grace.graceKills() == 1);
+    CHECK(grace.rig.deaths->load() == 1);
+}
+
+TEST_CASE("Supervisor.graceIsNeverShorterThanItsWallTime", "[vtextension]")
+{
+    // A host with several threads spends CPU time faster than the clock runs; the grace is still that long.
+    auto grace = GraceRig {};
+    grace.rig.fake->setCpuTime(0, 0ms);
+    grace.lanes->lane(0).enter(7);
+    grace.interrupt(7);
+    grace.rig.fake->setCpuTime(0, 200ms);
+    grace.rig.advance(49ms);
+    CHECK(grace.graceKills() == 0);
+    grace.rig.advance(1ms);
+    CHECK(grace.graceKills() == 1);
+}
+
+TEST_CASE("Supervisor.graceOfAHostSpendingNoCpuEndsInWallTime", "[vtextension]")
+{
+    // A host blocked where no interrupt reaches spends none: wall time stops it, later than its own would.
+    auto grace = GraceRig {};
+    grace.rig.fake->setCpuTime(0, 5ms);
+    grace.lanes->lane(0).enter(7);
+    grace.interrupt(7);
+    grace.rig.advance(50ms); // the grace's wall time: what is left is the bound beyond it
+    CHECK(grace.graceKills() == 0);
+    grace.rig.advance(449ms);
+    CHECK(grace.graceKills() == 0);
+    grace.rig.advance(1ms);
+    CHECK(grace.graceKills() == 1);
+}
+
+TEST_CASE("Supervisor.cpuGraceIsPausedWhileServingCallHost", "[vtextension]")
+{
+    auto grace = GraceRig {};
+    grace.rig.fake->setCpuTime(0, 0ms);
+    grace.lanes->lane(0).enter(7);
+    grace.interrupt(7);
+    grace.rig.fake->setCpuTime(0, 10ms);
+    grace.rig.advance(10ms);
+    grace.onLane([](auto& lane) { lane.beginHostCall(); });
+    grace.rig.fake->setCpuTime(0, 5000ms); // whatever the helper's other threads spend meanwhile
+    grace.rig.advance(100ms);
+    CHECK(grace.graceKills() == 0);
+    grace.onLane([](auto& lane) { lane.endHostCall(); });
+    grace.rig.fake->setCpuTime(0, 5039ms);
+    grace.rig.advance(1ms);
+    CHECK(grace.graceKills() == 0);
+    grace.rig.fake->setCpuTime(0, 5040ms);
+    grace.rig.advance(1ms); // its CPU time is spent: now the wall time of the grace, 12 of 50 ms so far
+    CHECK(grace.graceKills() == 0);
+    grace.rig.advance(37ms);
+    CHECK(grace.graceKills() == 0);
+    grace.rig.advance(1ms);
+    CHECK(grace.graceKills() == 1);
+}
+
 TEST_CASE("Supervisor.graceIsPausedWhileServingCallHost", "[vtextension]")
 {
     auto grace = GraceRig {};

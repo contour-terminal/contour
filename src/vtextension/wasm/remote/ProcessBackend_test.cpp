@@ -49,6 +49,12 @@ struct ProcessTraits
     {
         return vtextension::wasm::makeDefaultBackend(vtextension::wasm::BackendConfig {});
     }
+
+#if defined(_WIN32) && defined(VTEXTENSION_HELPER_ENGINE_WAMR)
+    /// What fd_read answers for an empty buffer when the extension host runs WAMR on Windows
+    /// (@see everyAllowedWasiFunctionWorks).
+    static constexpr auto EmptyReadErrno = vtextension::wasm::wasi::Errno::Inval;
+#endif
 };
 
 #if defined(VTEXTENSION_TEST_MODULE_DIR) && defined(VTEXTENSION_HELPER_KEEPS_COMPILED_CODE)
@@ -99,7 +105,7 @@ using vtextension::wasm::remote::testing::ObservedCompileCache;
                                                 .timeouts = {},
                                                 .compileCache = std::move(cache) });
     auto const limits = vtextension::ExtensionLimits {};
-    auto engine = vtextension::Engine::create(*backend, limits);
+    auto engine = vtextension::Engine::create(*backend, vtextension::World::StatusLine, limits);
     REQUIRE(engine.has_value());
     auto const guard = backend->enterThread();
     REQUIRE(guard.has_value());
@@ -109,8 +115,7 @@ using vtextension::wasm::remote::testing::ObservedCompileCache;
 
     auto services = vtextension::testing::FakeHostServices {};
     services.snapshot.focus = vtextension::FocusState::Focused;
-    auto guestClock = core::ManualClock {};
-    auto const instance = vtextension::Instance::create(**engine, **compiled, services, guestClock, limits);
+    auto const instance = vtextension::Instance::create(**engine, **compiled, services, limits);
     REQUIRE(instance.has_value());
     REQUIRE((*instance)->load({}).has_value());
     auto const rendered = (*instance)->render(vtextension::testing::surface(120, 1));

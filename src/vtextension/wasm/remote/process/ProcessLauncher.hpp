@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -304,6 +305,11 @@ class IProcessHandle
 
     /// @return What its exit is waited on by, still owned by the handle.
     [[nodiscard]] virtual Waitable waitable() const noexcept = 0;
+
+    /// @return The CPU time every thread of the process has spent so far, which is the time the process
+    ///         itself had, however long a loaded machine kept it waiting for a CPU; nothing where the system
+    ///         does not tell, and once it ended.
+    [[nodiscard]] virtual std::optional<std::chrono::nanoseconds> cpuTime() const noexcept = 0;
 
     /// Makes what Contour grants the process handles through, once, right after it started: on Windows a
     /// duplicate of the process handle with PROCESS_DUP_HANDLE access, the target's own; on POSIX

@@ -1,0 +1,8 @@
+# A variable taken from a set that no env-set-var line declares.
+name = sets
+version = 2
+root worktrees = config:worktree_root
+arg env-set = name
+env-set-var CLAUDE_CONFIG_DIR = path
+pane shell @worktrees = sh
+pane-env-set shell {env-set} = CLAUDE_CONFIG_DIR NO_PROXY

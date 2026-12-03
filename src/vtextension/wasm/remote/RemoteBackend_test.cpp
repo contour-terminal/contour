@@ -20,6 +20,7 @@
 #include <functional>
 #include <future>
 #include <initializer_list>
+#include <iterator>
 #include <latch>
 #include <memory>
 #include <mutex>
@@ -1362,6 +1363,42 @@ TEST_CASE("RemoteBackend.deferredHostCallsRunOnceAnswered", "[vtextension][remot
     REQUIRE(scripted.context.calls().size() == 1);
     CHECK(scripted.context.calls().front().functionIndex == 0);
     CHECK(scripted.context.calls().front().arguments == std::vector<uint32_t> { 5 });
+}
+
+TEST_CASE("RemoteBackend.reportedCpuTimeIsChargedToTheCallingThread", "[vtextension][remote]")
+{
+    // What the host says the call spent, in a host call's report and in its result's, is charged to the
+    // thread that made it, as the backend's clock reads it: a deadline is CPU time, in process and out.
+    constexpr auto Half = std::chrono::minutes { 30 };
+    auto const reported = static_cast<uint64_t>(std::chrono::nanoseconds { Half }.count());
+    auto laneBytes =
+        frameOf(proto::CallHost { .functionIndex = 0, .arguments = { 5 }, .guestCpuNanoseconds = reported });
+    std::ranges::copy(frameOf(proto::CallResult {
+                          .failure = std::nullopt, .argv = { 9 }, .guestCpuNanoseconds = reported }),
+                      std::back_inserter(laneBytes));
+    auto scripted = ScriptedInstance { HelperScript { .laneBytes = std::move(laneBytes) } };
+    auto const& clock = scripted.rig.backend->threadCpuClock();
+    auto const thread = clock.currentThread();
+    REQUIRE(thread.has_value());
+    auto const before = clock.consumed(*thread);
+    REQUIRE(before.has_value());
+    // Nothing is credited yet: a deadline's post-call reading (GuestCall::guarded()) is skipped for such a
+    // thread, and made for one that was credited.
+    CHECK(clock.creditOfCurrentThread() == vtextension::CpuCredit::None);
+
+    CHECK(loadFailure(*scripted.instance) == std::nullopt);
+    CHECK(scripted.context.calls().size() == 1);
+
+    auto const after = clock.consumed(*thread);
+    REQUIRE(after.has_value());
+    auto const charged = *after - *before;
+    CHECK(charged >= 2 * Half);
+    CHECK(charged < 2 * Half + std::chrono::minutes { 1 });
+    CHECK(clock.creditOfCurrentThread() == vtextension::CpuCredit::Credited);
+    // The thread's own clock knows nothing of it: only the backend's charges what ran in its host.
+    auto const own = vtextension::nativeThreadCpuClock().consumed(*thread);
+    REQUIRE(own.has_value());
+    CHECK(*own < *after);
 }
 
 namespace

@@ -1,9 +1,9 @@
 # The extension host
 
-Status-line extensions run in `contour-extension-host`, a process Contour starts for them, one per
-extension and per hosting process. That process compiles the extension's WebAssembly module to native
+Extensions run in `contour-extension-host`, a process Contour starts for them, one per extension and per
+hosting process: the status line's, in the GUI and the daemon, and the daemon's own daemon-scoped ones. That process compiles the extension's WebAssembly module to native
 code, runs it, and is locked in the platform's sandbox before it runs any of it. This page explains why,
-and how the pieces fit together. What an extension sees is in [Status-line extensions](../extensions.md);
+and how the pieces fit together. What an extension sees is in [Extensions](../extensions.md);
 nothing here changes it.
 
 ## Why a process of its own
@@ -108,7 +108,7 @@ enums they carry; `PduTable.hpp` has one row per PDU kind: its channels, its dir
 decoder. A new kind is a new row and a new `Pdu` alternative. `Codec.hpp` frames a PDU as a varint length,
 a varint kind and the body, and the reader refuses a frame from its header alone if the declared length is
 past the largest cap of any kind, and then past its own kind's cap. Every malformed, over-cap,
-wrong-direction or wrong-channel PDU kills the helper. The current version is `ProtocolVersion` (7).
+wrong-direction or wrong-channel PDU kills the helper. The current version is `ProtocolVersion` (8).
 
 **Channels.** One control channel creates and releases runtimes, modules and instances. Four lane
 channels (`MaxLaneChannels`, one per extension worker) carry one thread's calls each. A lane is served by
@@ -226,6 +226,26 @@ raised instance. Wasmtime runs with epoch interruption: the interrupt moves the 
 wakes at its deadline, and the callback traps it. Nothing else moves the epoch, so an idle helper never
 wakes.
 
+**CPU time is reported (version 8).** A deadline is CPU time, and out of process the guest spends it on the
+helper's lane thread while the calling thread waits. So the helper reads its lane thread's clock
+(`HostServerConfig::cpuClock`, `IThreadCpuClock::consumedByCurrentThread()`) as the outermost call begins and at every report,
+and each `CallHost` and `CallResult` carries what was spent since the last one (`guestCpuNanoseconds`; 0
+where the clock cannot be read; 0 in a result's `deferred`). The parent charges it to the calling thread
+(`RemoteKindState::creditCpu()`), whose clock the engine's deadlines read (`IWasmBackend::threadCpuClock()`),
+until the thread gives its lane back. A host call reports mid-call, and a call that returns having spent its
+budget fails `DeadlineExceeded` (`GuestCall::guarded()`, which reads the clock again only for a thread whose
+calls were credited: `IThreadCpuClock::creditOfCurrentThread()`), so the 200 ms contract is the same in and out of
+process; a guest that computes without a host call is reported only as it returns, and is stopped meanwhile
+by the real-time bound, `deadlineRealTimeFactor` times the deadline, which stays the backstop. A paused
+deadline (a durable store call) resumes with what was left of both its CPU budget and its real-time bound.
+
+The helper's CPU figure is untrusted: it is what the helper says, and a compromised helper says what it likes.
+Over-reporting only makes its own guests' calls fail sooner; under-reporting (0, always) leaves them the
+real-time bound, which the parent measures on its own clock and enforces by interrupt and the supervisor's
+backstop. So against a compromised helper only the real-time bound limits a call; the CPU figure makes the
+contract the same for an honest one. The parent adds the figure saturating and never trusts it for anything
+else.
+
 The backstop is the supervisor's. Each lane records its frames (`LaneWatch`). An interrupted frame that has
 not ended within `HostTimeouts::interruptGrace` (50 ms) has its helper killed (`KillReason::Grace`). Time
 the innermost frame spends serving a host call in the parent is not counted, since the parent is the slow
@@ -241,6 +261,35 @@ The steps that are not calls have budgets of their own (`HostTimeouts` in `Backe
 
 A helper that overstays a step is killed (`KillReason::StepTimeout`), counts as a fault of its extension,
 and the call fails `HostUnavailable`.
+
+## The daemon world
+
+Daemon-scoped extensions (`wit/daemon`) run on the backend `contour daemon` composes for its status-line
+extensions (`makeDaemonExtensionBackend()` in `src/contour/cli/ContourApp.cpp`), so out of process wherever
+the status line's are. Nothing of the daemon world is special to the host:
+
+- **Host functions cross the channel.** Every daemon-world import is a row of the runtime's table
+  (`DaemonImportRows`), `Synchronous`: the helper sends `CallHost`, and the daemon runs it. None is
+  `Deferred` or `Prepared`, as each reads guest memory or answers what only the daemon knows. The table is
+  far below the protocol's `MaxHostFunctions`.
+- **Consent, grants, roots and limits stay in the daemon.** The grant is looked up before the module is
+  loaded, and an extension waiting for consent starts no host. Roots, declared panes and processes,
+  `file-read` and the store are checked and served by the host functions, in the daemon; the helper can
+  reach none of them, its sandbox opening no file.
+- **Its own host.** A daemon-scoped extension's module identity is its world, its grant digest and its
+  host id (`moduleIdentityOf()`), so it shares no host, and no compiled code, with a status-line extension
+  of the same host id, and a regranted one starts a new host. It has no `HostBreaker`: its runner counts a
+  host death as one of its faults, and disables it after `faultsBeforeDisable` of them within `faultWindow`.
+- **Deadlines.** The daemon world's call deadline is CPU time, bounded by `deadlineRealTimeFactor` times it
+  in real time (`daemonWorldLimits()`). Out of process the helper reports what the guest spent (see
+  [Deadlines and the backstop](#deadlines-and-the-backstop)), so a call over 200 ms of CPU fails as in
+  process; one that never makes a host call is stopped running by the real-time bound, 2 s for a call and
+  5 s for a load, and fails when it returns all the same.
+
+The engine-agnostic daemon suites (`DaemonGuest_test`, `DaemonProbe_test`, `WorldCheck_test`,
+`WasmFeatures_test`) run in every test binary of [Testing](#testing) that runs guests: in process on WAMR,
+through `InProcessHost` on Wasmtime, and through real helper processes on both engines
+(`vtextension_add_daemon_world_suites()`).
 
 ## Sandbox per platform
 

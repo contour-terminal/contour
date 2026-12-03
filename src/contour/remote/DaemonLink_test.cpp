@@ -10,10 +10,12 @@
 #include <contour/session/TerminalSessionManager.hpp>
 #include <contour/test/AppFixture.hpp>
 #include <contour/test/GuiTestFixtures.hpp>
+#include <contour/test/LauncherFixtures.hpp>
 #include <contour/window/PromptHost.hpp>
 #include <contour/window/WindowController.hpp>
 
 #include <core/Utils.hpp>
+#include <core/log/LogSink.hpp>
 #include <core/platform/FileUri.hpp>
 #include <core/platform/PathUtils.hpp>
 
@@ -30,6 +32,7 @@
 #include <chrono>
 #include <cstdint>
 #include <expected>
+#include <format>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -43,9 +46,14 @@
 
 #include <QtTest/QTest>
 #include <vtcontrol/Api.hpp>
+#include <vthost/DaemonConsentKey.hpp>
+#include <vthost/ExtensionHosting.hpp>
+#include <vthost/NativeSession.hpp>
 #include <vthost/Transport.hpp>
 #include <vthost/WorkspaceCapture.hpp>
 #include <vthost/WorkspaceVisibility.hpp>
+#include <vthost/testing/CountingRandom.hpp>
+#include <vthost/testing/FakeDaemonWorldHosting.hpp>
 #include <vtworkspace/Pane.hpp>
 #include <vtworkspace/SessionModel.hpp>
 #include <vtworkspace/Tab.hpp>
@@ -137,6 +145,10 @@ class FakeLinkHost final: public contour::remote::IDaemonLinkHost
     [[nodiscard]] contour::remote::SwitchGrants& switchGrants() override { return grants; }
     /// Never fires: no question of these tests expires.
     [[nodiscard]] contour::remote::SwitchDeadline const& switchDeadline() override { return _deadline; }
+    [[nodiscard]] contour::platform::ExternalLauncher& externalLauncher() noexcept override
+    {
+        return launcher;
+    }
 
     /// @return The launch's link, then those this host started, in the order they were made.
     [[nodiscard]] std::vector<contour::remote::DaemonLink*> links() const
@@ -150,6 +162,7 @@ class FakeLinkHost final: public contour::remote::IDaemonLinkHost
     }
 
     contour::remote::SwitchGrants grants; ///< The answers that stand for the switches programs ask for.
+    contour::test::RecordingExternalLauncher launcher; ///< What the links a daemon asks to open go to.
     std::vector<std::unique_ptr<contour::test::ScopedController>> opened; ///< Every window opened, in order.
     std::vector<contour::remote::WindowAdoption> adoptions;               ///< What the binder said to each.
     /// The links started for windows of their own, in order.
@@ -249,23 +262,26 @@ struct LinkRig
     /// @param sessionSettings Asked for the link's session settings; empty for none.
     /// @param intent What the link's first connection follows.
     /// @param address The daemon as a switch names it.
+    /// @param adjust Changes what the link is built with, before it is; empty for nothing.
     explicit LinkRig(vthost::TcpEndpoint endpoint,
                      std::string hostLabel = {},
                      contour::remote::NativeController::SessionSettingsSource sessionSettings = {},
                      vthost::proto::AttachIntent intent = { .kind = vthost::proto::AttachIntentKind::Default,
                                                             .workspace = 0 },
-                     contour::remote::DaemonAddress address = {})
+                     contour::remote::DaemonAddress address = {},
+                     std::function<void(contour::remote::DaemonLinkConfig&)> const& adjust = {})
     {
+        auto config = linkConfig(std::move(endpoint),
+                                 timeline,
+                                 std::move(hostLabel),
+                                 std::move(sessionSettings),
+                                 intent,
+                                 std::move(address));
+        if (adjust)
+            adjust(config);
         // In the body: the link is declared before the app and host it is built on.
-        link = std::make_unique<contour::remote::DaemonLink>(contour::remote::DaemonLink::Id { 1 },
-                                                             linkConfig(std::move(endpoint),
-                                                                        timeline,
-                                                                        std::move(hostLabel),
-                                                                        std::move(sessionSettings),
-                                                                        intent,
-                                                                        std::move(address)),
-                                                             host,
-                                                             app.manager());
+        link = std::make_unique<contour::remote::DaemonLink>(
+            contour::remote::DaemonLink::Id { 1 }, std::move(config), host, app.manager());
         host.launchLink = link.get();
     }
 
@@ -385,6 +401,248 @@ core::async::Task<void> serveFirstOnly(vthost::ConnectionHandler serve,
 }
 
 } // namespace
+
+namespace
+{
+
+/// The socket the consent-gated daemons of these tests are at, as their proofs are bound to it.
+constexpr auto ConsentSocket = std::string_view { "/run/test/contour" };
+
+/// @return The consent key of the daemons of these tests.
+[[nodiscard]] vthost::ConsentKey consentKeyOfTests()
+{
+    auto key = vthost::ConsentKey {};
+    key.fill(std::byte { 0x42 });
+    return key;
+}
+
+/// @return What a window of these tests proves with: the key every such daemon keeps.
+[[nodiscard]] vthost::ConsentProver proverOfTests()
+{
+    return [](uint64_t daemonInstance, vthost::ConsentNonce const& nonce) {
+        return std::optional { vthost::consentProofOf(
+            consentKeyOfTests(),
+            vthost::ConsentContext { .daemonInstance = daemonInstance,
+                                     .socket = std::string { ConsentSocket } },
+            nonce) };
+    };
+}
+
+/// @return The question the example extension holds open, as the daemon renders one today: its module, a
+///         variable set of the user's configuration, and the gate on typing into its tabs.
+[[nodiscard]] vthost::DaemonExtensionRequest exampleQuestion()
+{
+    return vthost::DaemonExtensionRequest {
+        .name = "example",
+        .grantDigest = "9a1b",
+        .title = "\u201cexample\u201d wants to run in the background",
+        .lines = { { "Module: example@/x.wasm", uint8_t { 0 } },
+                   { "It may open tabs running: agent (in worktrees): agent --home {home}", uint8_t { 1 } },
+                   { "  From the variable set the extension names: AGENT_HOME (path)", uint8_t { 1 } },
+                   { "Variable sets from your configuration:", uint8_t { 1 } },
+                   { "  work:", uint8_t { 1 } },
+                   { "    AGENT_HOME=/home/me/.agent-work", uint8_t { 1 } },
+                   { "It may type text you write into those tabs, or press a number key or Escape you "
+                     "choose, "
+                     "only when you send it from its own tab",
+                     uint8_t { 1 } } },
+    };
+}
+
+/// A daemon that holds the example extension's question for the windows that prove the consent key, and
+/// shows the example's palette row.
+struct ConsentDaemon
+{
+    vthost::testing::CountingRandom random {};
+    std::shared_ptr<std::vector<std::string>> journal = std::make_shared<std::vector<std::string>>();
+    std::shared_ptr<vthost::testing::FakeDaemonWorldHosting> world;
+    vthost::IServedTabs* tabs = nullptr;
+    vthost::IExtensionActions* actions = nullptr;
+    DaemonFixture daemon;
+
+    ConsentDaemon():
+        daemon { {},
+                 withConsentGate(random),
+                 1,
+                 {},
+                 std::nullopt,
+                 {},
+                 vthost::ClientSizePolicy::Latest,
+                 {},
+                 [this](vthost::DaemonWorldEvents events,
+                        vthost::OwnerPost post,
+                        vthost::DaemonWorldWiring const& wiring) {
+                     tabs = &wiring.tabs;
+                     actions = &wiring.actions;
+                     world = std::make_shared<vthost::testing::FakeDaemonWorldHosting>(
+                         journal, std::move(post), std::move(events));
+                     world->pending = { exampleQuestion() };
+                     world->rows = { vthost::ExtensionActionRows { .extension = "example",
+                                                                   .title = "Agents",
+                                                                   .state =
+                                                                       vtcontrol::ExtensionState::Running,
+                                                                   .rows = { { "open", "Open Agents" } } } };
+                     return world;
+                 } }
+    {
+        std::ignore = daemon.seedSession("first");
+    }
+
+    /// @return What the daemon's world was told, in order.
+    [[nodiscard]] std::vector<std::string> told()
+    {
+        return daemon.onDaemon([this] { return *journal; });
+    }
+
+    /// @return The services of a daemon that offers consent to the windows that prove its key.
+    [[nodiscard]] static vthost::NativeSessionServices withConsentGate(core::IRandom& random)
+    {
+        auto services = vthost::NativeSessionServices {};
+        services.handshake.consent = vthost::ConsentGate { .key = consentKeyOfTests(),
+                                                           .socket = std::string { ConsentSocket },
+                                                           .random = random };
+        return services;
+    }
+};
+
+/// What a link to a ConsentDaemon is built with: the prover, and no reconnect for a long while, so that a
+/// dropped connection stays dropped.
+void provingWindow(contour::remote::DaemonLinkConfig& config)
+{
+    config.controller.consentProver = proverOfTests();
+    config.controller.backoff = vthost::client::BackoffSchedule { .first = 1h, .ceiling = 1h };
+}
+
+} // namespace
+
+TEST_CASE("DaemonLink: a daemon extension's question reaches the consent model, and an answer returns with "
+          "its digest",
+          "[attach][link][consent]")
+{
+    auto host = ConsentDaemon {};
+    auto rig = LinkRig { host.daemon.endpoint(), "home", {}, launch(), {}, provingWindow };
+    auto& link = *rig.link;
+    auto const boot = contour::test::ScopedController { rig.app.manager() };
+    REQUIRE(pollUntilAttached(link, 10s).has_value());
+    auto& consent = *link.daemonExtensionConsent();
+    REQUIRE(waitUntil([&] { return consent.isVisible(); }));
+    CHECK(consent.title() == QStringLiteral("\u201cexample\u201d wants to run in the background"));
+    // Every line the daemon rendered, the gate on typing and the variable set the extension names among them.
+    auto const lines = consent.lines();
+    REQUIRE(lines.size() == 7);
+    CHECK(lines.front() == QStringLiteral("Module: example@/x.wasm"));
+    CHECK(lines.contains(QStringLiteral("    AGENT_HOME=/home/me/.agent-work")));
+    CHECK(lines.back().startsWith(QStringLiteral("It may type text you write into those tabs")));
+
+    SECTION("Deny reaches the daemon with the question's digest")
+    {
+        consent.deny();
+        CHECK_FALSE(consent.isVisible());
+        REQUIRE(waitUntil([&] { return !host.told().empty(); }));
+        CHECK(host.told()
+              == std::vector<std::string> {
+                  std::format("answer example 9a1b {}", std::to_underlying(vthost::GrantState::Denied)) });
+    }
+
+    SECTION("Allow waits out its hold, then reaches the daemon with the digest")
+    {
+        auto const viewer = consent.attachViewer();
+        consent.setViewerActive(viewer, true);
+        // Held: a click aimed at what was there before cannot grant what is shown.
+        CHECK(consent.isAllowHeldFor(viewer));
+        consent.allowFrom(viewer);
+        CHECK(consent.isVisible());
+        CHECK(host.told().empty());
+        REQUIRE(waitUntil([&] { return !consent.isAllowHeldFor(viewer); }, 400));
+        consent.allowFrom(viewer);
+        CHECK_FALSE(consent.isVisible());
+        REQUIRE(waitUntil([&] { return !host.told().empty(); }));
+        CHECK(host.told()
+              == std::vector<std::string> {
+                  std::format("answer example 9a1b {}", std::to_underlying(vthost::GrantState::Granted)) });
+    }
+
+    SECTION("a connection that drops takes its questions with it")
+    {
+        host.daemon.dropConnections();
+        REQUIRE(waitUntil([&] { return !consent.isVisible(); }));
+        // Asked again only once a connection is back: none is for the hour the test gave the backoff.
+        CHECK_FALSE(waitUntil([&] { return consent.isVisible(); }, 60));
+    }
+}
+
+TEST_CASE("DaemonLink: a window that proves nothing is asked nothing", "[attach][link][consent]")
+{
+    auto host = ConsentDaemon {};
+    auto rig = LinkRig { host.daemon.endpoint(), "home" };
+    auto const boot = contour::test::ScopedController { rig.app.manager() };
+    REQUIRE(pollUntilAttached(*rig.link, 10s).has_value());
+    CHECK_FALSE(waitUntil([&] { return rig.link->daemonExtensionConsent()->isVisible(); }, 100));
+}
+
+TEST_CASE("DaemonLink: a link a daemon extension asks for is opened by the window's launcher",
+          "[attach][link][url-open]")
+{
+    auto host = ConsentDaemon {};
+    auto rig = LinkRig { host.daemon.endpoint(), "home", {}, launch(), {}, provingWindow };
+    auto const boot = contour::test::ScopedController { rig.app.manager() };
+    REQUIRE(pollUntilAttached(*rig.link, 10s).has_value());
+    REQUIRE(host.tabs != nullptr);
+    REQUIRE(host.actions != nullptr);
+
+    // The user invokes the extension's row; the extension takes the action, and asks for a link from it.
+    auto const invoke = [&] {
+        REQUIRE(waitUntil([&] { return !rig.link->extensionPresence().extensions.empty(); }));
+        REQUIRE(rig.link->invokeExtensionAction("example", "open")
+                == contour::session::ExtensionInvocation::Sent);
+        auto taken = std::vector<std::pair<std::string, vthost::Origin>> {};
+        REQUIRE(waitUntil([&] {
+            auto more = host.actions->take("example");
+            taken.insert(taken.end(), more.begin(), more.end());
+            return !taken.empty();
+        }));
+        return taken.front().second;
+    };
+
+    SECTION("a web link opens through the launcher")
+    {
+        REQUIRE(host.tabs->openUrl("example", "https://example.org/agents", invoke()).has_value());
+        REQUIRE(waitUntil([&] { return !rig.host.launcher.openedUrls.empty(); }));
+        CHECK(rig.host.launcher.openedUrls.front() == QUrl { QStringLiteral("https://example.org/agents") });
+    }
+
+    SECTION("the sixth link within the window is dropped, and said so")
+    {
+        auto capture = core::log::ScopedCapture { "error" };
+        for (auto const n: std::views::iota(0, 6))
+            REQUIRE(host.tabs->openUrl("example", std::format("https://example.org/{}", n), invoke())
+                        .has_value());
+        REQUIRE(waitUntil([&] { return rig.host.launcher.openedUrls.size() >= 5; }));
+        REQUIRE(waitUntil([&] { return capture.text().contains("too many links asked for at once"); }));
+        // Five opened, in the order asked; the sixth never does.
+        CHECK_FALSE(waitUntil([&] { return rig.host.launcher.openedUrls.size() > 5; }, 60));
+        REQUIRE(rig.host.launcher.openedUrls.size() == 5);
+        CHECK(rig.host.launcher.openedUrls.back() == QUrl { QStringLiteral("https://example.org/4") });
+        CHECK(capture.text().contains("https://example.org/5"));
+    }
+
+    SECTION("a launcher that fails is reported, and costs only that link")
+    {
+        auto capture = core::log::ScopedCapture { "error" };
+        rig.host.launcher.openUrlError = contour::platform::LaunchError::NoHandler;
+        REQUIRE(host.tabs->openUrl("example", "https://example.org/a", invoke()).has_value());
+        REQUIRE(waitUntil([&] { return !rig.host.launcher.openedUrls.empty(); }));
+        CHECK(waitUntil([&] { return capture.text().contains("Could not open the link"); }));
+    }
+
+    SECTION("a link the daemon's rule refuses is never sent")
+    {
+        CHECK(host.tabs->openUrl("example", "file:///etc/passwd", invoke())
+              == std::expected<void, vthost::ServedTabError> { std::unexpect,
+                                                               vthost::ServedTabError::BadArgument });
+        CHECK_FALSE(waitUntil([&] { return !rig.host.launcher.openedUrls.empty(); }, 60));
+    }
+}
 
 TEST_CASE("DaemonLink: a launch opens one window selecting the hidden workspace left most recently",
           "[attach][link]")
@@ -1989,7 +2247,7 @@ TEST_CASE("DaemonLink: a window switched to another workspace and back shows the
     // The one tab split in two on the daemon.
     daemon.onDaemon([&] {
         auto* const tab = daemon.host->model().workspace(vtworkspace::WorkspaceId { ids[0] })->tabAt(0);
-        daemon.host->splitActivePane(tab->id(), vtworkspace::SplitState::Vertical, 0.5);
+        std::ignore = daemon.host->splitActivePane(tab->id(), vtworkspace::SplitState::Vertical, 0.5);
         return 0;
     });
     auto const displayed = [&] {
@@ -2203,7 +2461,7 @@ struct OneDaemonTwoWindows
     });
     vtworkspace::SessionId right = daemon.onDaemon([this] {
         auto* tab = daemon.host->model().workspace(vtworkspace::WorkspaceId { workspaces[0] })->tabAt(0);
-        daemon.host->splitActivePane(tab->id(), vtworkspace::SplitState::Vertical, 0.5);
+        std::ignore = daemon.host->splitActivePane(tab->id(), vtworkspace::SplitState::Vertical, 0.5);
         auto const id = tab->activePane()->session();
         daemon.host->terminal(id)->writeToScreen("right-text");
         return id;

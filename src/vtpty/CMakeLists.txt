@@ -13,39 +13,53 @@ if(EXISTS "/.flatpak-info")
     set(CONTOUR_WITH_UTEMPTER OFF)
 endif()
 
-set(vtpty_LIBRARIES core::base core::log core::platform crispy::core Microsoft.GSL::GSL boxed-cpp::boxed-cpp core::async)
+set(vtpty_LIBRARIES core::base core::fs core::log core::platform crispy::core Microsoft.GSL::GSL boxed-cpp::boxed-cpp core::async)
 
 set(vtpty_SOURCES
+    BeneathRead${PLATFORM_SUFFIX}.cpp
     ChannelPty.cpp
     CommandCapture.cpp
     CommandCapture${PLATFORM_SUFFIX}.cpp
     CommandCaptureStop.hpp # private: shared by the platform implementations only
     CommandLine.cpp
+    DirectoryHandle${PLATFORM_SUFFIX}.cpp
+    DurableWrite.cpp
     EnvironmentBlock.cpp
     ExecutablePath.cpp
+    FileLocker${PLATFORM_SUFFIX}.cpp
     ForegroundProcess.cpp
     MockPty.cpp
     MockViewPty.cpp
     OwnedFd.cpp
+    PathContainment.cpp
     Process${PLATFORM_SUFFIX}.cpp
     ProcessPlacement.cpp
+    ProcessRunner.cpp
+    ProcessRunner${PLATFORM_SUFFIX}.cpp
     ProgramLookup.cpp
     Pty.cpp
     PtyAdoption.cpp
     SandboxInfo.cpp
+    ProcessEnvironment.cpp
     SpawnLadder.cpp
     SpawnSpec.cpp
     SpawnTrampoline${PLATFORM_SUFFIX}.cpp
     SshFailureMessage.cpp
+    StreamKeeper.cpp
     SshAgentIo.cpp
     SshSessionRules.cpp
     SshSocketWait.cpp
     SshTerminfoInstall.cpp
+    WindowsBeneathRules.cpp
     WindowsCommandLine.cpp
+    WindowsPathRules.cpp
+    WindowsProcessRules.cpp
 )
 
 set(vtpty_HEADERS
+    ProcessEnvironment.hpp
     AdoptedChild.hpp
+    BeneathRead.hpp
     ChannelPty.hpp
     ChildProcess.hpp
     ChunkedWrite.hpp
@@ -54,9 +68,12 @@ set(vtpty_HEADERS
     ControllingTerminal.hpp
     CrossingHandle.hpp
     DetachedProcess.hpp # POSIX only; defined in Process_unix.cpp
+    DirectoryHandle.hpp
+    DurableWrite.hpp
     EnvironmentBlock.hpp
     ErrnoText.hpp
     ExecutablePath.hpp
+    FileLocker.hpp
     ForegroundProcess.hpp
     ImageSize.hpp
     InputEcho.hpp
@@ -64,10 +81,13 @@ set(vtpty_HEADERS
     MockViewPty.hpp
     OwnedFd.hpp
     PageSize.hpp
+    PathContainment.hpp
+    PathStyle.hpp
     PreparedSpawn.hpp
     PlacementBreaker.hpp
     Process.hpp
     ProcessPlacement.hpp
+    ProcessRunner.hpp
     ProgramLookup.hpp
     ProgramName.hpp
     Pty.hpp
@@ -82,7 +102,12 @@ set(vtpty_HEADERS
     SshSessionRules.hpp
     SshSocketWait.hpp
     SshTerminfoInstall.hpp
+    StreamKeeper.hpp
+    UniqueHandle.hpp
+    WindowsBeneathRules.hpp
     WindowsCommandLine.hpp
+    WindowsPathRules.hpp
+    WindowsProcessRules.hpp
     Win32Handle.hpp
 )
 
@@ -130,13 +155,21 @@ endif()
 if(UNIX)
     include(CheckFunctionExists)
     check_function_exists(close_range HAVE_CLOSE_RANGE)
+    # The process runner enters a working directory by its descriptor, and closes every inherited one.
+    include(CheckSymbolExists)
+    set(CMAKE_REQUIRED_DEFINITIONS -D_GNU_SOURCE)
+    check_symbol_exists(posix_spawn_file_actions_addfchdir_np spawn.h HAVE_POSIX_SPAWN_FILE_ACTIONS_ADDFCHDIR_NP)
+    check_symbol_exists(posix_spawn_file_actions_addclosefrom_np spawn.h HAVE_POSIX_SPAWN_FILE_ACTIONS_ADDCLOSEFROM_NP)
+    unset(CMAKE_REQUIRED_DEFINITIONS)
 
     list(APPEND vtpty_LIBRARIES util)
     list(APPEND vtpty_SOURCES ProcessCgroup.cpp ScopeRequestEncoding.cpp SystemdScopePlacement.cpp UnixPty.cpp UnixUtils.cpp)
     list(APPEND vtpty_SOURCES ProcessCgroup.hpp PosixSpawn.hpp ScopeRequestEncoding.hpp SystemdScopePlacement.hpp UnixPty.hpp UnixUtils.hpp)
 else()
-    list(APPEND vtpty_SOURCES ConPty.cpp)
-    list(APPEND vtpty_HEADERS ConPty.hpp)
+    list(APPEND vtpty_SOURCES ConPty.cpp OverlappedPipe_win32.cpp UniqueHandle.cpp Win32BeneathSystem.cpp
+        Win32HeldDirectory.cpp Win32OpenBeneath.cpp)
+    list(APPEND vtpty_HEADERS ConPty.hpp OverlappedPipe.hpp Win32BeneathRead.hpp Win32HeldDirectory.hpp Win32HeldSpawn.hpp
+        Win32OpenBeneath.hpp)
     #TODO: list(APPEND vtpty_SOURCES WinPty.cpp)
 endif()
 
@@ -146,6 +179,12 @@ if(CONTOUR_WITH_UTEMPTER)
 endif()
 if(HAVE_CLOSE_RANGE)
     target_compile_definitions(vtpty PRIVATE HAVE_CLOSE_RANGE)
+endif()
+if(HAVE_POSIX_SPAWN_FILE_ACTIONS_ADDFCHDIR_NP)
+    target_compile_definitions(vtpty PRIVATE HAVE_POSIX_SPAWN_FILE_ACTIONS_ADDFCHDIR_NP)
+endif()
+if(HAVE_POSIX_SPAWN_FILE_ACTIONS_ADDCLOSEFROM_NP)
+    target_compile_definitions(vtpty PRIVATE HAVE_POSIX_SPAWN_FILE_ACTIONS_ADDCLOSEFROM_NP)
 endif()
 if(CONTOUR_WITH_SYSTEMD)
     target_compile_definitions(vtpty PRIVATE VTPTY_SYSTEMD=1)
@@ -174,34 +213,49 @@ if(VTPTY_TESTING)
     enable_testing()
     add_executable(vtpty_test
         test_main.cpp
+        BeneathRead_test.cpp
         ChannelPty_test.cpp
         ChildProcess_test.cpp
         ChunkedWrite_test.cpp
+        DurableWrite_test.cpp
+        NameGrammar_test.cpp
+        FileLocker_test.cpp
         CommandCapture_test.cpp
         CommandLine_test.cpp
         CrossingHandle_test.cpp
+        DirectoryHandle_test.cpp
         EnvironmentBlock_test.cpp
         ErrnoText_test.cpp
         ForegroundProcess_test.cpp
         ImageSize_test.cpp
         MockPty_test.cpp
+        PathContainment_test.cpp
         PlacementBreaker_test.cpp
         Process_test.cpp
+        ProcessRunner_test.cpp
         PtyAdoption_test.cpp
         SandboxInfo_test.cpp
         SpawnLadder_test.cpp
+        ProcessEnvironment_test.cpp
         SpawnSpec_test.cpp
         SpawnTrampoline_test.cpp
         SshAgentIo_test.cpp
         SshSessionRules_test.cpp
         SshSocketWait_test.cpp
         SshTerminfoInstall_test.cpp
+        StreamKeeper_test.cpp
+        ThreadedProcessRunner_test.cpp
+        WindowsBeneathRules_test.cpp
         WindowsCommandLine_test.cpp
+        WindowsPathRules_test.cpp
+        WindowsProcessRules_test.cpp
         test/PtyReading_test.cpp
     )
     if(WIN32)
         # ConPty is the Windows-only PTY backend.
-        target_sources(vtpty_test PRIVATE ConPty_test.cpp)
+        target_sources(vtpty_test PRIVATE BeneathRead_win32_test.cpp ConPty_test.cpp ProcessRunner_win32_test.cpp
+            Win32BeneathSystem_test.cpp Win32HeldDirectory_test.cpp testing/Junction.hpp testing/LegacyRemove.hpp testing/LongDirectory.hpp
+            testing/ShortPath.hpp)
 
         # The child half of the ConPty tests that run a program: a console program printing the arguments
         # it received, then writing OSC 133 marks the way a shell integration does, then a sentinel, so a
@@ -229,6 +283,22 @@ if(VTPTY_TESTING)
         add_dependencies(vtpty_test gui_subsystem_echo)
         target_compile_definitions(vtpty_test PRIVATE
             VTPTY_GUI_SUBSYSTEM_ECHO="$<TARGET_FILE:gui_subsystem_echo>")
+
+        # The process runner's child: a console program that runs its arguments as a sequence of verbs (write,
+        # exit, sleep, spawn a grandchild, print its environment and directory), for the runner's tests.
+        add_executable(process_runner_probe test/process_runner_probe.cpp)
+        target_link_libraries(process_runner_probe PRIVATE core::base)
+        add_dependencies(vtpty_test process_runner_probe)
+        target_compile_definitions(vtpty_test PRIVATE
+            VTPTY_PROCESS_RUNNER_PROBE="$<TARGET_FILE:process_runner_probe>")
+
+        # A process that dies holding a runner, its destructor never run: what must still end the runner's
+        # children.
+        add_executable(process_runner_host test/process_runner_host.cpp)
+        target_link_libraries(process_runner_host PRIVATE vtpty)
+        add_dependencies(vtpty_test process_runner_host)
+        target_compile_definitions(vtpty_test PRIVATE
+            VTPTY_PROCESS_RUNNER_HOST="$<TARGET_FILE:process_runner_host>")
     else()
         target_sources(vtpty_test PRIVATE ProcessCgroup_test.cpp ProcessPlacement_test.cpp ScopeRequestEncoding_test.cpp SystemdScopePlacement_test.cpp UnixPty_test.cpp UnixUtils_test.cpp)
     endif()

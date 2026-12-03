@@ -17,6 +17,7 @@
 #include <atomic>
 #include <chrono>
 #include <concepts>
+#include <cstddef>
 #include <optional>
 
 namespace vtbackend
@@ -105,6 +106,7 @@ class MockTerm: public Terminal::NullEvents
                    &fixedOffsetLocalTime<>,
                    std::nullopt,
                    std::nullopt,
+                   nullptr,
                    gitServices }
     {
     }
@@ -143,6 +145,7 @@ class MockTerm: public Terminal::NullEvents
                    &fixedOffsetLocalTime<>,
                    std::nullopt,
                    std::nullopt,
+                   nullptr,
                    std::nullopt,
                    std::move(kittyMedia) }
     {
@@ -160,6 +163,7 @@ class MockTerm: public Terminal::NullEvents
                    &fixedOffsetLocalTime<>,
                    std::nullopt,
                    std::nullopt,
+                   nullptr,
                    std::nullopt,
                    std::nullopt,
                    std::move(imageDecoder) }
@@ -173,6 +177,26 @@ class MockTerm: public Terminal::NullEvents
                    &fixedOffsetLocalTime<>,
                    std::nullopt,
                    extensionServices }
+    {
+    }
+
+    /// A terminal as a daemon hosts it, whose `{DaemonExtension}` items read @p daemonSummaries, and which
+    /// shows the status-line extensions @p extensionServices names, if any.
+    /// @param size The page size.
+    /// @param daemonSummaries What the daemon's daemon-scoped extensions published. Borrowed: it must outlive
+    ///                        the terminal.
+    /// @param extensionServices The status-line extensions; nullopt shows none.
+    MockTerm(PageSize size,
+             IDaemonExtensionSummaries const& daemonSummaries,
+             std::optional<StatusLineExtensionServices> extensionServices = std::nullopt):
+        MockTerm { createSettings(size, HistoryLimits {}, 1024),
+                   core::defaultEnvironment(),
+                   core::platform::NativeFileSystem::instance(),
+                   std::nullopt,
+                   &fixedOffsetLocalTime<>,
+                   std::nullopt,
+                   std::move(extensionServices),
+                   &daemonSummaries }
     {
     }
 
@@ -449,6 +473,11 @@ class MockTerm: public Terminal::NullEvents
     /// mistakes a progress sequence for a ConEmu notification.
     std::vector<std::pair<std::string, std::string>> notifications;
 
+    /// How often the bell rang.
+    std::size_t bells = 0;
+
+    void bell() override { ++bells; }
+
     void notify(std::string_view title, std::string_view body) override
     {
         notifications.emplace_back(std::string { title }, std::string { body });
@@ -574,6 +603,7 @@ class MockTerm: public Terminal::NullEvents
              LocalTimeConverter localTime,
              std::optional<LinkDetectionServices> linkServices,
              std::optional<StatusLineExtensionServices> extensionServices,
+             IDaemonExtensionSummaries const* daemonSummaries = nullptr,
              std::optional<GitHeadServices> gitServices = std::nullopt,
              std::optional<kitty_graphics::KittyMediumServices> kittyMedia = std::nullopt,
              ImageDecoder imageDecoder = {});
@@ -617,6 +647,7 @@ inline MockTerm<PtyDevice>::MockTerm(vtbackend::Settings settings,
                                      LocalTimeConverter localTime,
                                      std::optional<LinkDetectionServices> linkServices,
                                      std::optional<StatusLineExtensionServices> extensionServices,
+                                     IDaemonExtensionSummaries const* daemonSummaries,
                                      std::optional<GitHeadServices> gitServices,
                                      std::optional<kitty_graphics::KittyMediumServices> kittyMedia,
                                      ImageDecoder imageDecoder):
@@ -634,6 +665,7 @@ inline MockTerm<PtyDevice>::MockTerm(vtbackend::Settings settings,
                },
                std::move(linkServices),
                extensionServices,
+               daemonSummaries,
                gitServices,
                std::move(kittyMedia),
                std::move(imageDecoder) }

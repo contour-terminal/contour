@@ -31,9 +31,11 @@ std::expected<void, std::string> NativeFilePrivacy::restrictToOwner(std::filesys
     return {};
 }
 
-std::expected<std::string, std::string> NativeFilePrivacy::readPrivateFile(
-    std::filesystem::path const& path) const
+std::expected<std::string, std::string> readPrivateFileAt(int directory,
+                                                          std::string const& name,
+                                                          std::filesystem::path const& shownAs)
 {
+    auto const& path = shownAs;
     auto const failure = [&](std::string_view what) {
         return std::unexpected(std::format("cannot {} '{}': {}",
                                            what,
@@ -41,7 +43,7 @@ std::expected<std::string, std::string> NativeFilePrivacy::readPrivateFile(
                                            std::error_code { errno, std::generic_category() }.message()));
     };
     // Not through a link: a link planted in its place would have the check made on its target.
-    auto const fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    auto const fd = ::openat(directory, name.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0)
         return failure("open");
     auto const closed = core::Finally { [fd] { ::close(fd); } };
@@ -72,6 +74,12 @@ std::expected<std::string, std::string> NativeFilePrivacy::readPrivateFile(
             return content;
         content.append(buffer.data(), static_cast<std::size_t>(count));
     }
+}
+
+std::expected<std::string, std::string> NativeFilePrivacy::readPrivateFile(
+    std::filesystem::path const& path) const
+{
+    return readPrivateFileAt(AT_FDCWD, path.string(), path);
 }
 
 } // namespace vthost

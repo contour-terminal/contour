@@ -3,10 +3,11 @@
 #include <contour/config/HostUrl.hpp>
 
 #include <array>
+#include <cstddef>
 #include <format>
 #include <ranges>
 #include <string>
-#include <unordered_set>
+#include <unordered_map>
 #include <variant>
 #include <vector>
 
@@ -173,6 +174,7 @@ namespace
         ActionCategory { .name = "ShowSwitcher", .category = CommandCategory::Daemons },
         ActionCategory { .name = "NewDaemon", .category = CommandCategory::Daemons },
         ActionCategory { .name = "UpgradeDaemon", .category = CommandCategory::Daemons },
+        ActionCategory { .name = "ExtensionAction", .category = CommandCategory::Daemons },
     };
 
     // A missing row would make commandCategory() read past the end; a misplaced one is the test's to catch.
@@ -209,6 +211,7 @@ namespace
             .action = std::move(action),
             .category = category,
             .argument = argumentOf(arguments.title),
+            .placement = PalettePlacement::UnderItsAction,
         };
     }
 
@@ -239,7 +242,7 @@ CommandCategory commandCategory(actions::Action const& action) noexcept
 std::vector<Command> collectCommands(std::span<CommandSource const* const> sources)
 {
     auto result = std::vector<Command> {};
-    auto seen = std::unordered_set<std::string> {};
+    auto seen = std::unordered_map<std::string, std::size_t> {}; // id -> index into result
 
     for (auto const* source: sources)
     {
@@ -248,11 +251,19 @@ std::vector<Command> collectCommands(std::span<CommandSource const* const> sourc
 
         for (auto& command: source->commands())
         {
-            // First source wins, so a source given precedence can override a later one's version of
-            // the same command (see collectCommands()'s contract).
-            if (!seen.insert(command.id).second)
+            auto const [kept, inserted] = seen.try_emplace(command.id, result.size());
+            if (inserted)
+            {
+                result.push_back(std::move(command));
                 continue;
-            result.push_back(std::move(command));
+            }
+            // First source wins, so a source given precedence can override a later one's version of the
+            // same command -- except that a row its source named itself (PalettePlacement::OnItsOwn) beats
+            // a generic one whatever their order (see collectCommands()'s contract).
+            auto& keptCommand = result[kept->second];
+            if (keptCommand.placement == PalettePlacement::UnderItsAction
+                && command.placement == PalettePlacement::OnItsOwn)
+                keptCommand = std::move(command);
         }
     }
 
@@ -349,6 +360,23 @@ namespace
         return command;
     }
 } // namespace
+
+std::vector<Command> ExtensionCommandSource::commands() const
+{
+    auto result = std::vector<Command> {};
+    for (auto const& row: _rows.extensionRows())
+    {
+        // Each row is named by its extension ("Open Panel"), so it is listed and found by that name, not
+        // under the generic Extension Action drill-in by "example open"; its description says whose it
+        // is, so a row whose title a built-in command shares can still be told apart.
+        auto command = titledCommand(actions::ExtensionAction { .extension = row.extension, .id = row.id },
+                                     row.title,
+                                     std::format(ExtensionRowDescriptionFormat, row.extension));
+        command.placement = PalettePlacement::OnItsOwn;
+        result.push_back(std::move(command));
+    }
+    return result;
+}
 
 std::vector<Command> DaemonCommandSource::commands() const
 {
