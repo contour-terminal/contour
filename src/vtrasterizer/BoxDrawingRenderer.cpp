@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <vtrasterizer/BoxDrawingRenderer.hpp>
 
+#include <vtrasterizer/LegacyComputingGlyphs.hpp>
 #include <vtrasterizer/Pixmap.hpp>
 #include <vtrasterizer/Utils.hpp>
 
@@ -2294,13 +2295,16 @@ bool BoxDrawingRenderer::renderable(char32_t codepoint) noexcept
         return a <= codepoint && codepoint <= b;
     };
 
+    // Legacy computing symbols drawn nowhere here stay on the text path, where fonts can supply them.
     return ascending(0x239B, 0x23B3)                // mathematical brackets and symbols
            || ascending(0x2500, 0x259F)             // box drawing, block elements, shades
            || codepoint == 0x25B6                   // ▶ BLACK RIGHT-POINTING TRIANGLE
            || codepoint == 0x25BC                   // ▼ BLACK DOWN-POINTING TRIANGLE
            || isContourGlyph(codepoint)             // Contour's own: the fold column, gutter status marks
-           || ascending(0x1FB00, 0x1FBAF)           // more block sextants
+           || ascending(0x1FB00, 0x1FB92)           // more block sextants (U+1FB93 is unassigned)
+           || ascending(0x1FB94, 0x1FBAF)           //
            || ascending(0x1FBF0, 0x1FBF9)           // digits
+           || isLegacyComputingGlyph(codepoint)     // the rest of Symbols for Legacy Computing (+ Supplement)
            || ascending(0xEE00, 0xEE05)             // progress bar (Fira Code)
            || detail::isGitBranchDrawing(codepoint) //
            || detail::Braille::isBraille(codepoint) //
@@ -2347,6 +2351,9 @@ optional<atlas::Buffer> BoxDrawingRenderer::buildElements(char32_t codepoint,
     auto const foldBody = [size, lineThickness](FoldBodyPart part, FoldStrokeWeight weight) -> atlas::Buffer {
         return FoldBody { .size = size, .part = part, .stroke = foldStrokeThickness(weight, lineThickness) };
     };
+
+    if (auto legacyGlyph = legacyComputingGlyph(codepoint, size, lineThickness))
+        return legacyGlyph;
 
     if (detail::Braille::isBraille(codepoint))
         return Braille::build(codepoint, size, lineThickness, 4);
