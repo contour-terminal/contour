@@ -1912,6 +1912,7 @@ namespace
                 isHalf
                     ? pictureFrame(canvas.size(),
                                    Drawing { .fit = Fit::Picture,
+                                             .path = {},
                                              .offset = Vec { .x = 0, .y = static_cast<double>(sprite.half) },
                                              .orientation = orientation,
                                              .span = Vec { .x = 1, .y = 2 } })
