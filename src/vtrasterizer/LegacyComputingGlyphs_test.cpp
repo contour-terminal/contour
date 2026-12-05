@@ -8,7 +8,9 @@
 #include <bit>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <format>
+#include <limits>
 #include <map>
 #include <ranges>
 #include <span>
@@ -340,36 +342,72 @@ TEST_CASE("LegacyComputingGlyphs.edgeLinesKeepTheirWidth", "[legacy-computing]")
         CHECK(pixelAt(tile, TileSize, x, 0) == 0xFF);
 }
 
+namespace
+{
+
+/// One cell of a picture: its glyph and where the cell sits in the picture.
+struct PicturePart
+{
+    char32_t codepoint;
+    size_t column;
+    size_t row;
+};
+
+/// The width of a picture's ink over its height, its cells laid out at the given size.
+double inkAspect(std::span<PicturePart const> parts, ImageSize size)
+{
+    auto const width = unbox<size_t>(size.width);
+    auto const height = unbox<size_t>(size.height);
+    auto left = std::numeric_limits<size_t>::max();
+    auto right = size_t { 0 };
+    auto top = std::numeric_limits<size_t>::max();
+    auto bottom = size_t { 0 };
+    for (auto const& part: parts)
+    {
+        auto const tile = draw(part.codepoint, size);
+        for (auto const y: std::views::iota(size_t { 0 }, height))
+            for (auto const x: std::views::iota(size_t { 0 }, width))
+                if (pixelAt(tile, size, x, y) > 0x7F)
+                {
+                    left = std::min(left, (part.column * width) + x);
+                    right = std::max(right, (part.column * width) + x);
+                    top = std::min(top, (part.row * height) + y);
+                    bottom = std::max(bottom, (part.row * height) + y);
+                }
+    }
+    REQUIRE(left <= right);
+    return static_cast<double>(right - left + 1) / static_cast<double>(bottom - top + 1);
+}
+
+} // namespace
+
 TEST_CASE("LegacyComputingGlyphs.picturesKeepTheirShape", "[legacy-computing]")
 {
-    // The flying saucer halves U+1CCA4 and U+1CCA5 side by side: the ink is as wide for its height
-    // in a narrow cell as in a wide one.
-    auto const aspectOfSaucer = [](ImageSize size) {
-        auto const width = unbox<size_t>(size.width);
-        auto const height = unbox<size_t>(size.height);
-        auto left = 2 * width;
-        auto right = size_t { 0 };
-        auto top = height;
-        auto bottom = size_t { 0 };
-        for (auto const column: std::views::iota(size_t { 0 }, size_t { 2 }))
-        {
-            auto const tile = draw(static_cast<char32_t>(0x1CCA4 + column), size);
-            for (auto const y: std::views::iota(size_t { 0 }, height))
-                for (auto const x: std::views::iota(size_t { 0 }, width))
-                    if (pixelAt(tile, size, x, y) > 0x7F)
-                    {
-                        left = std::min(left, (column * width) + x);
-                        right = std::max(right, (column * width) + x);
-                        top = std::min(top, y);
-                        bottom = std::max(bottom, y);
-                    }
-        }
-        REQUIRE(left <= right);
-        return static_cast<double>(right - left + 1) / static_cast<double>(bottom - top + 1);
-    };
-    auto const narrow = aspectOfSaucer(ImageSize { Width(20), Height(50) });
-    auto const wide = aspectOfSaucer(ImageSize { Width(40), Height(48) });
-    CHECK(std::abs(narrow - wide) < 0.1 * narrow);
+    // The ink of a picture is as wide for its height in a narrow cell as in a wide one.
+    auto const saucer = std::array { PicturePart { 0x1CCA4, 0, 0 }, PicturePart { 0x1CCA5, 1, 0 } };
+    auto const goKart = std::array { PicturePart { 0x1CC00, 0, 0 } };
+    auto const stickFigure = std::array { PicturePart { 0x1CC03, 0, 0 } };
+    auto const robot = std::array { PicturePart { 0x1CC5B, 0, 0 }, PicturePart { 0x1CC5E, 0, 1 } };
+    auto const pictures = std::array { std::span<PicturePart const> { saucer },
+                                       std::span<PicturePart const> { goKart },
+                                       std::span<PicturePart const> { stickFigure },
+                                       std::span<PicturePart const> { robot } };
+    for (auto const& picture: pictures)
+    {
+        INFO(std::format("U+{:04X}", static_cast<uint32_t>(picture.front().codepoint)));
+        auto const narrow = inkAspect(picture, ImageSize { Width(20), Height(50) });
+        auto const wide = inkAspect(picture, ImageSize { Width(40), Height(48) });
+        CHECK(std::abs(narrow - wide) < 0.1 * narrow);
+    }
+}
+
+TEST_CASE("LegacyComputingGlyphs.shapesMeetingInAPixelCoverItWhole", "[legacy-computing]")
+{
+    // The television's frame ends and its left leg begins at y = 26 of 32 picture units. In a
+    // 20×64 cell that edge falls halfway down row 12 of U+1CCB4, so each shape covers half of the
+    // pixel above the leg: together they cover all of it, with no seam between them.
+    constexpr auto Size = ImageSize { Width(20), Height(64) };
+    CHECK(pixelAt(draw(0x1CCB4, Size), Size, 8, 12) == 0xFF);
 }
 
 TEST_CASE("LegacyComputingGlyphs.picturesKeepTheirHoles", "[legacy-computing]")

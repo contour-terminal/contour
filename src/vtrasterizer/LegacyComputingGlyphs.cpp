@@ -160,7 +160,8 @@ namespace
     };
 
     /// An anti-aliased single-channel drawing surface: every shape is a predicate over pixel
-    /// coordinates, sampled 4×4 times per pixel.
+    /// coordinates, sampled 4×4 times per pixel. Shapes paint and erase samples, and take()
+    /// averages them, so shapes that meet inside a pixel cover it as their union does.
     class Canvas
     {
       public:
@@ -169,7 +170,7 @@ namespace
             _width { unbox<int>(size.width) },
             _height { unbox<int>(size.height) },
             _stroke { static_cast<double>(std::max(1, lineThickness)) },
-            _buffer(size.area(), 0x00)
+            _samples(size.area() * static_cast<size_t>(Samples * Samples), 0x00)
         {
         }
 
@@ -296,7 +297,9 @@ namespace
                          .bottom = std::min(_height, static_cast<int>(std::max(from.y, to.y))) };
             for (auto const y: std::views::iota(bounds.top, std::max(bounds.top, bounds.bottom)))
                 for (auto const x: std::views::iota(bounds.left, std::max(bounds.left, bounds.right)))
-                    apply(x, y, 0xFF, ink);
+                    for (auto const sy: std::views::iota(0, Samples))
+                        for (auto const sx: std::views::iota(0, Samples))
+                            mark((x * Samples) + sx, (y * Samples) + sy, ink);
         }
 
         /// Coverage wherever the predicate over unit-cell coordinates holds.
@@ -310,7 +313,23 @@ namespace
                   [&](double x, double y) { return inside(x / width, y / height); });
         }
 
-        [[nodiscard]] atlas::Buffer take() { return std::move(_buffer); }
+        /// The drawing as coverage per pixel, the top row last as the atlas stores it.
+        [[nodiscard]] atlas::Buffer take() const
+        {
+            auto buffer = atlas::Buffer(_size.area(), 0x00);
+            for (auto const y: std::views::iota(0, _height))
+                for (auto const x: std::views::iota(0, _width))
+                {
+                    auto hits = 0;
+                    for (auto const sy: std::views::iota(0, Samples))
+                        for (auto const sx: std::views::iota(0, Samples))
+                            hits += _samples[sampleIndex((x * Samples) + sx, (y * Samples) + sy)];
+                    buffer[(static_cast<size_t>(_height - 1 - y) * static_cast<size_t>(_width))
+                           + static_cast<size_t>(x)] =
+                        static_cast<uint8_t>((hits * 0xFF) / (Samples * Samples));
+                }
+            return buffer;
+        }
 
       private:
         static constexpr auto Samples = 4;
@@ -380,33 +399,28 @@ namespace
         {
             for (auto const y: std::views::iota(bounds.top, std::max(bounds.top, bounds.bottom)))
                 for (auto const x: std::views::iota(bounds.left, std::max(bounds.left, bounds.right)))
-                {
-                    auto hits = 0;
                     for (auto const sy: std::views::iota(0, Samples))
                         for (auto const sx: std::views::iota(0, Samples))
                             if (inside(x + ((sx + 0.5) / Samples), y + ((sy + 0.5) / Samples)))
-                                ++hits;
-                    if (hits != 0)
-                        apply(x, y, static_cast<uint8_t>((hits * 0xFF) / (Samples * Samples)), ink);
-                }
+                                mark((x * Samples) + sx, (y * Samples) + sy, ink);
         }
 
-        void apply(int x, int y, uint8_t coverage, Ink ink)
+        [[nodiscard]] size_t sampleIndex(int sampleX, int sampleY) const noexcept
         {
-            auto& pixel = _buffer[(static_cast<size_t>(_height - 1 - y) * static_cast<size_t>(_width))
-                                  + static_cast<size_t>(x)];
-            switch (ink)
-            {
-                case Ink::Paint: pixel = std::max(pixel, coverage); break;
-                case Ink::Erase: pixel = std::min(pixel, static_cast<uint8_t>(0xFF - coverage)); break;
-            }
+            return (static_cast<size_t>(sampleY) * static_cast<size_t>(_width * Samples))
+                   + static_cast<size_t>(sampleX);
+        }
+
+        void mark(int sampleX, int sampleY, Ink ink)
+        {
+            _samples[sampleIndex(sampleX, sampleY)] = ink == Ink::Paint ? 1 : 0;
         }
 
         ImageSize _size;
         int _width;
         int _height;
         double _stroke;
-        atlas::Buffer _buffer;
+        std::vector<uint8_t> _samples; ///< One per sample, row by row from the top: 1 painted, 0 not.
     };
 
     /// Maps unit points through a frame.
@@ -1548,10 +1562,12 @@ namespace
                                            Vec { .x = back.x + (uy * 0.1), .y = back.y - (ux * 0.1) } }));
     }
 
-    /// A small open circle (an inversion bubble or a head) of a radius relative to the cell width.
+    /// A small open circle (an inversion bubble or a head) of a radius relative to the cell's shorter
+    /// side, so it stays round and fits a square frame whatever the cell's shape.
     void bubble(Canvas& canvas, Frame const& frame, Vec center, double radius)
     {
-        auto const pixels = radius * unbox<double>(canvas.size().width);
+        auto const pixels =
+            radius * std::min(unbox<double>(canvas.size().width), unbox<double>(canvas.size().height));
         canvas.arc(frame(center.x, center.y), Vec { .x = pixels, .y = pixels }, 0, 180, canvas.stroke());
     }
 
@@ -1590,7 +1606,7 @@ namespace
             case 0x1CC01: // right-pointing go-kart
             {
                 auto const frame =
-                    canvas.frame(Fit::Cell, Orientation { .quarterTurns = codepoint - 0x1CC00u });
+                    canvas.frame(Fit::Square, Orientation { .quarterTurns = codepoint - 0x1CC00u });
                 stroke(canvas, frame, std::array { Vec { .5, .25 }, Vec { .5, .8 } });
                 stroke(canvas, frame, std::array { Vec { .3, .25 }, Vec { .7, .25 } });
                 stroke(canvas, frame, std::array { Vec { .3, .08 }, Vec { .3, .42 } });
@@ -1607,7 +1623,7 @@ namespace
                 // Drawn pointing down, head at the bottom, then turned.
                 constexpr auto Turns = std::array { 1u, 3u, 0u };
                 auto const frame =
-                    canvas.frame(Fit::Cell, Orientation { .quarterTurns = Turns[codepoint - 0x1CC02] });
+                    canvas.frame(Fit::Square, Orientation { .quarterTurns = Turns[codepoint - 0x1CC02] });
                 stroke(canvas, frame, std::array { Vec { .15, .02 }, Vec { .5, .36 }, Vec { .85, .02 } });
                 stroke(canvas, frame, std::array { Vec { .5, .36 }, Vec { .5, .72 } });
                 stroke(canvas, frame, std::array { Vec { .15, .55 }, Vec { .85, .55 } });
@@ -1738,6 +1754,7 @@ namespace
         Fit fit = Fit::Cell;
         Mirror mirror = Mirror::None;
         Bitmap rows {};
+        int half = 0; ///< For Fit::Picture, a sprite one cell above another: 0 the top, 1 the bottom.
     };
 
     // clang-format off
@@ -1855,8 +1872,8 @@ namespace
             "..#..#..",
             ".##..##.",
         } },
-        Sprite { 0x1CC5A, Fit::Cell, Mirror::None, RobotTopLeft },           // top half left-facing robot
-        Sprite { 0x1CC5B, Fit::Cell, Mirror::None, Bitmap {     // top half forward-facing robot
+        Sprite { 0x1CC5A, Fit::Picture, Mirror::None, RobotTopLeft, 0 },        // top half left-facing robot
+        Sprite { 0x1CC5B, Fit::Picture, Mirror::None, Bitmap {  // top half forward-facing robot
             ".######.",
             ".#.##.#.",
             ".######.",
@@ -1865,10 +1882,10 @@ namespace
             "########",
             "##.##.##",
             "##.##.##",
-        } },
-        Sprite { 0x1CC5C, Fit::Cell, Mirror::Horizontal, RobotTopLeft },     // top half right-facing robot
-        Sprite { 0x1CC5D, Fit::Cell, Mirror::None, RobotBottomLeft },        // bottom half left-facing robot
-        Sprite { 0x1CC5E, Fit::Cell, Mirror::None, Bitmap {     // bottom half forward-facing robot
+        }, 0 },
+        Sprite { 0x1CC5C, Fit::Picture, Mirror::Horizontal, RobotTopLeft, 0 },  // top half right-facing robot
+        Sprite { 0x1CC5D, Fit::Picture, Mirror::None, RobotBottomLeft, 1 },     // bottom half left-facing robot
+        Sprite { 0x1CC5E, Fit::Picture, Mirror::None, Bitmap {  // bottom half forward-facing robot
             "########",
             ".######.",
             ".##..##.",
@@ -1877,8 +1894,8 @@ namespace
             ".##..##.",
             ".##..##.",
             "###..###",
-        } },
-        Sprite { 0x1CC5F, Fit::Cell, Mirror::Horizontal, RobotBottomLeft },  // bottom half right-facing robot
+        }, 1 },
+        Sprite { 0x1CC5F, Fit::Picture, Mirror::Horizontal, RobotBottomLeft, 1 }, // bottom half right-facing robot
     };
     // clang-format on
 
@@ -1888,14 +1905,27 @@ namespace
         {
             if (sprite.codepoint != codepoint)
                 continue;
-            auto const frame = canvas.frame(sprite.fit, Orientation { .mirror = sprite.mirror });
+            auto const orientation = Orientation { .mirror = sprite.mirror };
+            // A two-cell sprite is one picture of 8×16 square pixels, each cell showing its half.
+            auto const isHalf = sprite.fit == Fit::Picture;
+            auto const frame =
+                isHalf
+                    ? pictureFrame(canvas.size(),
+                                   Drawing { .fit = Fit::Picture,
+                                             .offset = Vec { .x = 0, .y = static_cast<double>(sprite.half) },
+                                             .orientation = orientation,
+                                             .span = Vec { .x = 1, .y = 2 } })
+                          .frame
+                    : canvas.frame(sprite.fit, orientation);
+            auto const rowsTall = isHalf ? 16.0 : 8.0;
+            auto const firstRow = isHalf ? 8 * sprite.half : 0;
             for (auto const row: std::views::iota(0, 8))
                 for (auto const column: std::views::iota(0, 8))
                     if (sprite.rows.at(static_cast<size_t>(row)).at(static_cast<size_t>(column)) == '#')
                         block(canvas,
                               frame,
-                              Vec { .x = column / 8.0, .y = row / 8.0 },
-                              Vec { .x = (column + 1) / 8.0, .y = (row + 1) / 8.0 });
+                              Vec { .x = column / 8.0, .y = (firstRow + row) / rowsTall },
+                              Vec { .x = (column + 1) / 8.0, .y = (firstRow + row + 1) / rowsTall });
         }
     }
 
@@ -2167,6 +2197,9 @@ namespace
 
     [[nodiscard]] GlyphRange const* findRange(char32_t codepoint) noexcept
     {
+        // Asked for every cell of ordinary text too, so most codepoints leave before the table.
+        if ((codepoint < 0x1CC00 || 0x1CEBF < codepoint) && (codepoint < 0x1FB00 || 0x1FBFF < codepoint))
+            return nullptr;
         auto const it = std::ranges::find_if(GlyphRanges, [codepoint](GlyphRange const& range) {
             return range.first <= codepoint && codepoint <= range.last;
         });
