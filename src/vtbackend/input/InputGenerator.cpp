@@ -402,23 +402,28 @@ std::string ExtendedKeyboardInputGenerator::encodeCharacter(char32_t ch,
                                            : static_cast<uint32_t>(unicode::simple_lowercase(ch));
     auto result = std::to_string(baseKey);
 
-    if (enabled(KeyboardEventFlag::ReportAlternateKeys))
+    if (!enabled(KeyboardEventFlag::ReportAlternateKeys))
+        return result;
+
+    // Shifted key = the character actually produced when Shift is active.
+    // For Shift+3→'#': shiftedKey=35. For Shift+A→'A': shiftedKey=65.
+    auto const producedKey = static_cast<uint32_t>(ch);
+    auto const shiftedKey = chord.contains(Modifier::Shift) && producedKey != baseKey ? producedKey : 0u;
+
+    // Base layout key = the same physical key in the standard US layout, which is how an application
+    // recognises Ctrl+С on a Ukrainian layout as Ctrl+C. Like kitty, it is sent only when it says
+    // something the key code does not.
+    auto const baseLayoutKey = static_cast<uint32_t>(unicode::simple_lowercase(keyIdentity.baseLayoutKey));
+    auto const sendBaseLayoutKey = baseLayoutKey != 0 && baseLayoutKey != baseKey;
+
+    if (shiftedKey != 0 || sendBaseLayoutKey)
+        result += ':';
+    if (shiftedKey != 0)
+        result += std::to_string(shiftedKey);
+    if (sendBaseLayoutKey)
     {
-        // Shifted key = the character actually produced when Shift is active.
-        // For Shift+3→'#': shiftedKey=35. For Shift+A→'A': shiftedKey=65.
-        //
-        // The spec's third field, the key's position in the standard PC-101 layout, is deliberately
-        // not emitted: no windowing system we support hands out a PC-101 key code, and the only
-        // value we could put there is the un-shifted key we already reported.
-        if (chord.contains(Modifier::Shift))
-        {
-            auto const producedKey = static_cast<uint32_t>(ch);
-            if (producedKey != baseKey)
-            {
-                result += ':';
-                result += std::to_string(producedKey);
-            }
-        }
+        result += ':';
+        result += std::to_string(baseLayoutKey);
     }
 
     return result;

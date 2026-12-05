@@ -39,15 +39,21 @@ namespace
         {
         }
 
-        [[nodiscard]] uint32_t levelZeroKeysymOf(uint32_t keycode, uint32_t group) const noexcept override
+        [[nodiscard]] uint32_t keysymOf(uint32_t keycode,
+                                        uint32_t group,
+                                        ShiftLevel level) const noexcept override
         {
             auto const layouts = xkb_keymap_num_layouts_for_key(_keymap.get(), keycode);
             if (layouts == 0)
                 return 0;
 
             xkb_keysym_t const* keysyms = nullptr;
-            auto const count = xkb_keymap_key_get_syms_by_level(
-                _keymap.get(), keycode, std::min<xkb_layout_index_t>(group, layouts - 1), 0, &keysyms);
+            auto const count =
+                xkb_keymap_key_get_syms_by_level(_keymap.get(),
+                                                 keycode,
+                                                 std::min<xkb_layout_index_t>(group, layouts - 1),
+                                                 static_cast<xkb_level_index_t>(level),
+                                                 &keysyms);
             return count > 0 ? keysyms[0] : 0;
         }
 

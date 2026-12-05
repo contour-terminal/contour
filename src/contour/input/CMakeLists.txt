@@ -17,6 +17,7 @@ add_library(contour_input STATIC
     MouseMapping.cpp MouseMapping.hpp
     NativeKeyEvent.cpp NativeKeyEvent.hpp
     QtKeyCapture.cpp QtKeyCapture.hpp
+    ShiftLevel.hpp
     Win32AltGrLevel.hpp
     Win32KeyboardPlatform.cpp
     XkbKeyboardPlatform.cpp

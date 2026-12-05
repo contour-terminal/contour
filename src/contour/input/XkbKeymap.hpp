@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <contour/input/ShiftLevel.hpp>
+
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -21,17 +23,21 @@ class XkbKeymap
     /// @param keycode The XKB keycode of the key (QKeyEvent::nativeScanCode()).
     /// @param group The XKB group (layout index) in force when the key was pressed, as the event reports it;
     ///        one beyond the last group the key has selects the last.
-    /// @return The keysym the key produces at shift level 0 of @p group -- what it types with no modifier
-    ///         held -- or 0 when the keymap has none for it.
-    [[nodiscard]] virtual uint32_t levelZeroKeysymOf(uint32_t keycode, uint32_t group) const noexcept = 0;
+    /// @param level The shift level asked about: level 0 is what the key types with no modifier held, level 1
+    ///        what it types with Shift.
+    /// @return The keysym the key produces at @p level of @p group, or 0 when the keymap has none for it.
+    [[nodiscard]] virtual uint32_t keysymOf(uint32_t keycode,
+                                            uint32_t group,
+                                            ShiftLevel level) const noexcept = 0;
 };
 
 /// One key of a fixed keymap.
 struct FixedXkbKey
 {
-    uint32_t keycode; ///< The XKB keycode.
-    uint32_t group;   ///< The group (layout index) the row is for.
-    uint32_t keysym;  ///< What the key types at level 0 of that group.
+    uint32_t keycode;                         ///< The XKB keycode.
+    uint32_t group;                           ///< The group (layout index) the row is for.
+    uint32_t keysym;                          ///< What the key types at that group and level.
+    ShiftLevel level = ShiftLevel::Unshifted; ///< The shift level the row is for.
 };
 
 /// @param keys The keymap, as one row per key and group.

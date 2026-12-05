@@ -17,7 +17,6 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
-#include <array>
 #include <chrono>
 #include <cstdint>
 #include <format>
@@ -47,17 +46,13 @@ constexpr auto P99Budget = std::chrono::nanoseconds { 1000 };
 {
     static auto const mac = contour::input::makeMacUsAnsiKeyboardLayout();
     static auto const win32 = contour::input::makeWin32UsKeyboardLayout();
-    static auto const keymapRows =
-        std::array { contour::input::FixedXkbKey { .keycode = 12, .group = 0, .keysym = 0x33 } };
-    static auto const xkb =
-        contour::input::makeXkbKeyboardLayout(contour::input::makeFixedXkbKeymap(keymapRows));
     switch (kind)
     {
         case KeyboardPlatformKind::Mac: return *mac;
         case KeyboardPlatformKind::Win32: return *win32;
         case KeyboardPlatformKind::Xkb: break;
     }
-    return *xkb;
+    return contour::test::xkbCharacterizationLayout();
 }
 
 /// Routes @p event as the session does: a named key once, or each character in turn.

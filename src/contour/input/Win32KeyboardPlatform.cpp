@@ -58,11 +58,9 @@ namespace
         {
             if ((event.qtModifiers & CtrlAltBits) != CtrlAltBits)
                 return AltGrLevel::Unknown;
-            auto const shift = (event.qtModifiers & static_cast<uint32_t>(Qt::ShiftModifier)) != 0
-                                   ? ShiftLevel::Shifted
-                                   : ShiftLevel::Unshifted;
             return _layout.altGrLevelOf(
-                { .virtualKey = event.nativeVirtualKey, .scanCode = event.nativeScanCode }, shift);
+                { .virtualKey = event.nativeVirtualKey, .scanCode = event.nativeScanCode },
+                shiftLevelOf(event.qtModifiers));
         }
 
         static constexpr auto AltGrEquivalent =

@@ -408,6 +408,11 @@ struct KeyIdentity
     /// this is '3', not '#'.
     char32_t unshiftedKey = 0;
 
+    /// The codepoint this physical key produces with no modifiers in the standard US (PC-101) layout --
+    /// the Kitty keyboard protocol's `base-layout-key`. For the key labelled С on a Ukrainian layout
+    /// this is 'c', which is what lets an application recognise Ctrl+С as Ctrl+C. Zero when unknown.
+    char32_t baseLayoutKey = 0;
+
     /// The Win32 virtual-key code (`VK_*`) for this key, as ConPTY's win32-input-mode reports it.
     /// Zero off Windows: no other platform has a VK code to give, and win32-input-mode is reachable
     /// everywhere (DECSET 9001 carries no platform guard), so a native value smuggled in here would
