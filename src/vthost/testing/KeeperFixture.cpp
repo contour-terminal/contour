@@ -2,6 +2,7 @@
 #include <vthost/testing/KeeperFixture.hpp>
 
 #include <vtpty/ExecutablePath.hpp>
+#include <vtpty/ProcessEnvironment.hpp>
 #include <vtpty/UnixUtils.hpp>
 
 #include <core/Environment.hpp>
@@ -353,7 +354,7 @@ namespace
             .daemonArguments = { std::string { ServeMode } },
             .environment =
                 [] {
-                    auto environment = keeper::processEnvironmentEntries();
+                    auto environment = vtpty::processEnvironmentEntries();
                     environment.push_back(std::format("{}=1", KeeperOnlyVariable));
                     return environment;
                 }(),

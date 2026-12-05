@@ -91,9 +91,12 @@ namespace
 {
 
 /// The budgets the hostile hosts are held to: short, so that a hang costs little, and far enough apart that
-/// the time a hang took names the budget that ended it.
+/// the time a hang took names the budget that ended it: each more than BudgetSlack from the next (700, 1100,
+/// 1500). The handshake's is the longest because it times the helper's start, which a loaded machine may not
+/// schedule for a while: at 300 ms, well-behaved helpers were stopped as too slow to start under `ctest -j4`;
+/// 1500 ms is five times that, and the next step up from the instantiation's.
 constexpr auto Timeouts =
-    HostTimeouts { .load = 700ms, .instantiate = 1100ms, .handshake = 300ms, .interruptGrace = 50ms };
+    HostTimeouts { .load = 700ms, .instantiate = 1100ms, .handshake = 1500ms, .interruptGrace = 50ms };
 
 /// How long past its budget a step that overran may take to fail, timed from when its watch was armed: the
 /// kill and its observation. The helper's start, and every step before the one that overran, are not timed.
@@ -114,8 +117,12 @@ constexpr auto BudgetSlack = 300ms;
 /// How long after a call or a read began the watchdog interrupts it, as the pool's would at its deadline.
 constexpr auto WatchdogDelay = 50ms;
 
-/// How long an operation on a hostile host may take to fail.
-constexpr auto FailureBound = 2s;
+/// How long an operation on a hostile host may take to fail. The longest is a load (operate()): the helper's
+/// start, which the handshake's budget bounds, then the load, which its own bounds, and the slack of the one
+/// that overran. An instantiation or a call runs on a host started already, within the instantiation's
+/// budget or the watchdog's, both shorter.
+constexpr auto FailureBound = Timeouts.handshake + Timeouts.load + BudgetSlack;
+static_assert(FailureBound > Timeouts.instantiate + BudgetSlack);
 
 /// How long any one thing a case waits for may take; it fails, rather than hang, beyond it.
 constexpr auto Patience = 5s;
@@ -690,7 +697,7 @@ class HostileExtension
     HostileExtension(HelperComposition const& composition, std::string_view mode):
         _backend { composition.backend(hostileHelper(mode)) },
         _engine { [this] {
-            auto created = vtextension::Engine::create(*_backend, Limits);
+            auto created = vtextension::Engine::create(*_backend, vtextension::World::StatusLine, Limits);
             REQUIRE(created.has_value());
             return std::move(*created);
         }() },
@@ -703,14 +710,14 @@ class HostileExtension
     [[nodiscard]] std::expected<std::shared_ptr<vtextension::CompiledExtension>, ExtensionError> acquire()
     {
         return _registry.acquire(
-            *_engine, registryKeyOf(_spec, vtextension::ExtensionWorld::StatusLine), _spec.module);
+            *_engine, registryKeyOf(_spec, vtextension::World::StatusLine), _spec.module);
     }
 
     /// @return A pane's instance of @p compiled.
     [[nodiscard]] std::expected<std::unique_ptr<vtextension::Instance>, ExtensionError> create(
         vtextension::CompiledExtension& compiled)
     {
-        return vtextension::Instance::create(*_engine, compiled, _services, _clock, Limits);
+        return vtextension::Instance::create(*_engine, compiled, _services, Limits);
     }
 
   private:

@@ -23,8 +23,9 @@
 namespace vtextension::wasm::remote::proto
 {
 
-/// The protocol version both ends must speak; the helper states it in its Hello.
-inline constexpr uint32_t ProtocolVersion = 7;
+/// The protocol version both ends must speak; the helper states it in its Hello. Version 8 adds the CPU time
+/// a guest call spent (CallHost::guestCpuNanoseconds, CallResult::guestCpuNanoseconds).
+inline constexpr uint32_t ProtocolVersion = 8;
 
 /// The size of a guest's memory page: what guest memory grows by, and what its object is rounded up to.
 inline constexpr uint64_t WasmPageBytes = uint64_t { 64 } * 1024;
@@ -435,6 +436,10 @@ struct CallHost
 {
     uint32_t functionIndex = 0;      ///< Which of the runtime's host functions, by index.
     std::vector<uint32_t> arguments; ///< Its i32 arguments; at most MaxHostParameters.
+    /// The CPU time the lane's thread spent since it last reported one, in nanoseconds: what the parent
+    /// charges the call's deadline (IWasmBackend::threadCpuClock()). 0 where the host cannot read its
+    /// thread's clock, or keeps no account; always 0 in a CallResult's `deferred`, which were made, not sent.
+    uint64_t guestCpuNanoseconds = 0;
 
     bool operator==(CallHost const&) const = default;
 };
@@ -457,6 +462,9 @@ struct CallResult
     std::vector<CallHost> deferred {};
     CopyStatus copied = CopyStatus::None; ///< What became of the bytes the Call asked to be copied out.
     std::vector<std::byte> bytes {};      ///< Those bytes, when Copied; at most the Call's maxBytes.
+    /// The CPU time the lane's thread spent since it last reported one, in nanoseconds, as
+    /// CallHost::guestCpuNanoseconds: the rest of what the call spent.
+    uint64_t guestCpuNanoseconds = 0;
 
     bool operator==(CallResult const&) const = default;
 };

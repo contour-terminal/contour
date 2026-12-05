@@ -3,6 +3,8 @@
 
 #ifndef _WIN32
 
+    #include <vtpty/UnixUtils.hpp>
+
     #include <core/Utf8Path.hpp>
 
     #include <sys/file.h>
@@ -97,15 +99,6 @@ namespace
         return std::make_unique<FileLease>(fd);
     }
 
-    /// @return flock(@p fd, @p operation), retried across signals.
-    [[nodiscard]] int lockRetryingInterrupts(int fd, int operation) noexcept
-    {
-        auto result = ::flock(fd, operation);
-        while (result == -1 && errno == EINTR)
-            result = ::flock(fd, operation);
-        return result;
-    }
-
     class NativeImageLeases final: public ImageLeases
     {
       public:
@@ -126,7 +119,7 @@ namespace
                 auto const fd = ::open(leaseFile.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
                 if (fd == -1)
                     return failure(leaseFile, lastError());
-                if (lockRetryingInterrupts(fd, LOCK_SH) == -1)
+                if (vtpty::util::lockRetryingInterrupts(fd, LOCK_SH) == -1)
                 {
                     auto const reason = lastError();
                     ::close(fd);
@@ -146,7 +139,7 @@ namespace
                 auto const fd = ::open(leaseFile.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
                 if (fd == -1)
                     return nullptr;
-                if (lockRetryingInterrupts(fd, LOCK_SH | LOCK_NB) == -1)
+                if (vtpty::util::lockRetryingInterrupts(fd, LOCK_SH | LOCK_NB) == -1)
                 {
                     ::close(fd); // claimed by a prune: busy
                     return nullptr;
@@ -163,7 +156,7 @@ namespace
             auto const fd = ::open(leaseFile.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
             if (fd == -1)
                 return nullptr;
-            if (lockRetryingInterrupts(fd, LOCK_EX | LOCK_NB) == -1 || !isFileAt(fd, leaseFile))
+            if (vtpty::util::lockRetryingInterrupts(fd, LOCK_EX | LOCK_NB) == -1 || !isFileAt(fd, leaseFile))
             {
                 ::close(fd);
                 return nullptr;
@@ -176,8 +169,9 @@ namespace
             auto const fd = ::open(leaseFile.c_str(), O_RDONLY | O_CLOEXEC);
             if (fd == -1)
                 return errno == ENOENT ? LeaseState::Free : LeaseState::Held;
-            auto const state =
-                lockRetryingInterrupts(fd, LOCK_EX | LOCK_NB) == 0 ? LeaseState::Free : LeaseState::Held;
+            auto const state = vtpty::util::lockRetryingInterrupts(fd, LOCK_EX | LOCK_NB) == 0
+                                   ? LeaseState::Free
+                                   : LeaseState::Held;
             ::close(fd); // and with it the exclusive lock, if it was taken
             return state;
         }

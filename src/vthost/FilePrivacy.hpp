@@ -80,6 +80,18 @@ class IFilePrivacy
         std::filesystem::path const& path) const = 0;
 };
 
+#ifndef _WIN32
+/// Reads a file that must be the current user's alone (checkPrivateFile()), through no link: the check is
+/// made on the open descriptor, so that what was checked is what is read.
+/// @param directory A descriptor of the directory @p name is in; AT_FDCWD for @p name as a path.
+/// @param name The file's name in @p directory.
+/// @param shownAs The file as a message names it.
+/// @return Its content, or why it cannot be read or is refused.
+[[nodiscard]] std::expected<std::string, std::string> readPrivateFileAt(int directory,
+                                                                        std::string const& name,
+                                                                        std::filesystem::path const& shownAs);
+#endif
+
 /// The OS's own: mode 0600/0700 on POSIX, a protected DACL granting only the current user on Windows.
 class NativeFilePrivacy final: public IFilePrivacy
 {

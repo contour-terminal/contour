@@ -153,8 +153,60 @@ std::expected<std::size_t, LaneRefusal> RemoteKindState::laneOfCurrentThread()
 
 void RemoteKindState::releaseLane(std::size_t lane) noexcept
 {
-    auto const lock = std::scoped_lock { _mutex };
-    _lanes.at(lane) = LaneState::Free;
+    {
+        auto const lock = std::scoped_lock { _mutex };
+        _lanes.at(lane) = LaneState::Free;
+    }
+    // Called on the thread giving it back: no call of it runs, so no deadline reads its credit any more.
+    forgetCpuCredit();
+}
+
+void RemoteKindState::creditCpu(std::chrono::nanoseconds spent)
+{
+    auto const thread = nativeThreadCpuClock().currentThread();
+    if (!thread || spent <= std::chrono::nanoseconds::zero())
+        return;
+    auto const lock = std::scoped_lock { _creditMutex };
+    auto& credited = _credited[thread->value];
+    credited = spent > std::chrono::nanoseconds::max() - credited ? std::chrono::nanoseconds::max()
+                                                                  : credited + spent;
+}
+
+void RemoteKindState::forgetCpuCredit() noexcept
+{
+    if (auto const thread = nativeThreadCpuClock().currentThread())
+    {
+        auto const lock = std::scoped_lock { _creditMutex };
+        _credited.erase(thread->value);
+    }
+}
+
+std::optional<ThreadCpuId> RemoteKindState::CreditedCpuClock::currentThread() const noexcept
+{
+    return nativeThreadCpuClock().currentThread();
+}
+
+std::optional<std::chrono::nanoseconds> RemoteKindState::CreditedCpuClock::consumed(
+    ThreadCpuId thread) const noexcept
+{
+    auto const own = nativeThreadCpuClock().consumed(thread);
+    if (!own)
+        return std::nullopt;
+    auto const lock = std::scoped_lock { _kind._creditMutex };
+    auto const credited = _kind._credited.find(thread.value);
+    if (credited == _kind._credited.end())
+        return own;
+    return credited->second > std::chrono::nanoseconds::max() - *own ? std::chrono::nanoseconds::max()
+                                                                     : *own + credited->second;
+}
+
+CpuCredit RemoteKindState::CreditedCpuClock::creditOfCurrentThread() const noexcept
+{
+    auto const thread = currentThread();
+    if (!thread)
+        return CpuCredit::None;
+    auto const lock = std::scoped_lock { _kind._creditMutex };
+    return _kind._credited.contains(thread->value) ? CpuCredit::Credited : CpuCredit::None;
 }
 
 std::size_t RemoteKindState::lanesInUse() const noexcept

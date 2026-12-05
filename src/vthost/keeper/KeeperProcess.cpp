@@ -5,8 +5,6 @@
     #include <sys/prctl.h>
 #endif
 
-#include <vtpty/UnixUtils.hpp>
-
 #include <core/log/LogStore.hpp>
 
 #include <charconv>
@@ -50,13 +48,6 @@ namespace
         return "ended";
     }
 } // namespace
-
-std::vector<std::string> processEnvironmentEntries()
-{
-    return std::ranges::to<std::vector>(
-        vtpty::util::environmentEntries()
-        | std::views::transform([](std::string_view entry) { return std::string { entry }; }));
-}
 
 std::optional<std::size_t> runningThreadCount()
 {

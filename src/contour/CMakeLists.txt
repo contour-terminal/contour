@@ -195,6 +195,7 @@ set_property(SOURCE
         "${CMAKE_CURRENT_SOURCE_DIR}/ContourGuiApp.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli/ShellIntegration_test.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/config/Config_test.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/display/PanelCornersRendering_test.cpp"
     APPEND PROPERTY COMPILE_DEFINITIONS ${_per_checkout_definitions})
 if(CONTOUR_FRONTEND_GUI)
     target_compile_definitions(contour_config PUBLIC CONTOUR_FRONTEND_GUI)
@@ -258,6 +259,7 @@ set(_header_files
     window/SidebarWorkspaceColor.hpp
     window/SwitcherStatus.hpp
     window/SwitcherRows.hpp
+    window/ExtensionRowsOf.hpp
     window/SwitcherKeys.hpp
     window/SwitcherText.hpp
     window/TabBarDropPolicy.hpp
@@ -288,6 +290,7 @@ set(_core_source_files
     window/SidebarTree.cpp
     window/SwitcherStatus.cpp
     window/SwitcherRows.cpp
+    window/ExtensionRowsOf.cpp
     window/SwitcherText.cpp
     window/TabLabel.cpp
 )
@@ -384,8 +387,11 @@ if(CONTOUR_FRONTEND_GUI)
         askpass/AskpassPromptSink.hpp
         remote/DaemonDriftFollower.hpp
         remote/DaemonLink.hpp
+        remote/LocalConsentProver.hpp
         remote/DaemonLinkHost.hpp
         remote/NativeController.hpp
+        remote/PaneReveals.hpp
+        remote/UrlOpens.hpp
         remote/RemoteController.hpp
         remote/ReactorThread.hpp
         remote/RemoteLayout.hpp
@@ -403,6 +409,7 @@ if(CONTOUR_FRONTEND_GUI)
         window/CommandPaletteModel.cpp
         window/ContextMenuModel.cpp
         window/DaemonDriftModel.cpp
+        window/DaemonExtensionConsentModel.cpp
         window/PromptHost.cpp
         window/BootstrapPrompt.cpp
         window/NewDefaultsNotice.cpp
@@ -453,6 +460,7 @@ if(CONTOUR_FRONTEND_GUI)
         askpass/AskpassPinPrompt.cpp
         askpass/AskpassPromptRouter.cpp
         remote/DaemonLink.cpp
+        remote/LocalConsentProver.cpp
         remote/StartupAttach.cpp
         remote/DaemonSwitchDirectory.cpp
         remote/NativeController.cpp
@@ -604,6 +612,7 @@ if(CONTOUR_FRONTEND_GUI)
         qml/KitShortcutField.qml
         qml/KitFontPicker.qml
         qml/PermissionDialog.qml
+        qml/DaemonExtensionConsentDialog.qml
         qml/AskpassDialog.qml
         qml/PromptWindow.qml
     )
@@ -780,7 +789,7 @@ target_link_libraries(contour_local_file PUBLIC core::base core::platform)
 target_include_directories(contour_local_file PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/..")
 # }}}
 
-# {{{ contour_extensions: a profile's status-line extensions, as the extension runtime takes them
+# {{{ contour_extensions: the extensions a configuration declares, as the extension runtime takes them
 # Qt-free, and tested in contour_test: the configuration-to-declaration mapping, which both the GUI's
 # sessions and `contour daemon` build their extensions from. The runtime itself is vtextension's, below
 # both. Exists only with CONTOUR_EXTENSIONS; vtextension's PUBLIC CONTOUR_EXTENSIONS definition is what the
@@ -1030,6 +1039,9 @@ if(CONTOUR_FRONTEND_GUI)
             askpass/AskpassPromptRouter_test.cpp
             window/PromptHost_test.cpp
             remote/StartupAttach_test.cpp
+            remote/PaneReveals_test.cpp
+            remote/UrlOpens_test.cpp
+            remote/LocalConsentProver_test.cpp
             remote/SwitchTrust_test.cpp
             remote/WorkspaceLister_test.cpp
             remote/RemoteController_test.cpp
@@ -1071,6 +1083,7 @@ if(CONTOUR_FRONTEND_GUI)
             display/ImageDecoding_test.cpp
             display/ImagePremultiply_test.cpp
             display/InGridVisualsRendering_test.cpp
+            display/PanelCornersRendering_test.cpp
             session/ExitCode_test.cpp
             session/MediaAccess_test.cpp
             session/WindowSwitching_test.cpp
@@ -1157,6 +1170,7 @@ if(CONTOUR_FRONTEND_GUI)
             window/TabLabel_test.cpp
             window/TabGlassShapes_test.cpp
             window/DaemonDriftModel_test.cpp
+            window/DaemonExtensionConsentModel_test.cpp
             window/DaemonDriftChoice_test.cpp
             window/NewDefaultsNotice_test.cpp
             geometry/CellRectangle_test.cpp
@@ -1185,6 +1199,7 @@ if(CONTOUR_FRONTEND_GUI)
             test/QmlToolTip_test.cpp
             test/QmlDialogs_test.cpp
             window/CommandPaletteModel_test.cpp
+            window/ExtensionPaletteRows_test.cpp
             window/SettingsController_test.cpp
             window/SettingsPreview_test.cpp
             window/SettingsBackdrop_test.cpp
@@ -1761,6 +1776,9 @@ if(CONTOUR_TESTING)
         cli/AgentIntegrations_test.cpp
         cli/AgentReport_test.cpp
         cli/AgentSkill_test.cpp
+        cli/AgentRecord_test.cpp
+        cli/AgentStats_test.cpp
+        cli/AgentTranscript_test.cpp
         cli/BackgroundExecutor_test.cpp
         cli/McpCommand_test.cpp
         cli/McpScope_test.cpp
@@ -1834,6 +1852,7 @@ if(CONTOUR_TESTING)
         window/SplitChrome_test.cpp
         window/ProgramStatusBadge_test.cpp
         window/RemoteChrome_test.cpp
+        window/ServedChrome_test.cpp
         window/SecureInputPolicy_test.cpp
         window/SecureLockPlacement_test.cpp
         window/HostChipState_test.cpp
@@ -1853,6 +1872,8 @@ if(CONTOUR_TESTING)
         window/SwitcherStatus_test.cpp
         window/SwitcherRows.cpp
         window/SwitcherRows_test.cpp
+        window/ExtensionRowsOf.cpp
+        window/ExtensionRowsOf_test.cpp
         window/PickerAccessory_test.cpp
         window/SwitcherKeys_test.cpp
         window/SwitcherText.cpp
@@ -1909,13 +1930,24 @@ if(CONTOUR_TESTING)
     target_compile_definitions(contour_test PRIVATE
         CONTOUR_CONTROL_WIT="${PROJECT_SOURCE_DIR}/wit/control/world.wit"
         CONTOUR_CONTROL_API_DOC="${PROJECT_SOURCE_DIR}/docs/control-api.md"
-        CONTOUR_CONFIG_TESTDATA="${CMAKE_CURRENT_SOURCE_DIR}/config/testdata")
+        CONTOUR_CONFIG_TESTDATA="${CMAKE_CURRENT_SOURCE_DIR}/config/testdata"
+        CONTOUR_AGENT_TRANSCRIPT_TESTDATA="${CMAKE_CURRENT_SOURCE_DIR}/cli/testdata/agent-transcript"
+        # The pages an extension reads, printed by `contour agent transcript`: its goldens, read in place.
+        CONTOUR_AGENT_TRANSCRIPT_CONTRACT="${PROJECT_SOURCE_DIR}/src/vtextension/contract/agent-transcript"
+        CONTOUR_AGENT_STATS_TESTDATA="${CMAKE_CURRENT_SOURCE_DIR}/cli/testdata/agent-stats"
+        # The reports an extension reads, printed by `contour agent stats`: its goldens, read in place.
+        CONTOUR_AGENT_STATS_CONTRACT="${PROJECT_SOURCE_DIR}/src/vtextension/contract/agent-stats"
+        # The records an extension hands `contour agent record`: each must append as the one compact line it is.
+        CONTOUR_AGENT_RUNS_CONTRACT="${PROJECT_SOURCE_DIR}/src/vtextension/contract/agent-runs")
+    # Real files: a directory (and, off Windows, a FIFO and a symbolic link) where a session log should be.
+    target_sources(contour_test PRIVATE cli/SessionLogOpener_test.cpp)
     if(NOT WIN32)
         # Catch2's TEST_CASE expands __COUNTER__, which Clang flags as a C2y extension under -Werror.
         target_compile_options(contour_test PRIVATE -Wno-c2y-extensions)
     endif()
     if(CONTOUR_EXTENSIONS)
         target_sources(contour_test PRIVATE
+            cli/DaemonExtensionWiring_test.cpp
             config/ExtensionDeclarations_test.cpp
         )
         # `contour daemon`'s extensions run in this process, on WAMR's backend: a test starts no extension host

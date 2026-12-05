@@ -7,13 +7,17 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <unordered_map>
 
 #include <vtextension/ExtensionError.hpp>
+#include <vtextension/ThreadCpuClock.hpp>
 #include <vtextension/wasm/WasmRuntime.hpp>
 #include <vtextension/wasm/remote/HostConnector.hpp>
 
@@ -73,7 +77,37 @@ class RemoteKindState: public std::enable_shared_from_this<RemoteKindState>
     /// @return The kind's serial, unique in the process.
     [[nodiscard]] uint64_t serial() const noexcept { return _serial; }
 
+    /// Charges the calling thread with CPU time a guest call of it spent in a host, as the host reported it
+    /// (proto::CallHost and proto::CallResult): the kind's clock (cpuClock()) reads it as the thread's own.
+    /// The charge lasts until the thread gives its lane back, once its outermost guard ended and no deadline
+    /// of its calls is armed any more.
+    /// @param spent What the host reported; added saturating.
+    void creditCpu(std::chrono::nanoseconds spent);
+
+    /// @return The clock the kind's deadlines are spent in (IWasmBackend::threadCpuClock()): a thread's own
+    /// CPU
+    ///         time, plus what its guest calls spent in hosts (creditCpu()).
+    [[nodiscard]] IThreadCpuClock const& cpuClock() const noexcept { return _cpuClock; }
+
   private:
+    /// A thread's own CPU clock, plus the CPU time its guest calls spent in hosts.
+    class CreditedCpuClock final: public IThreadCpuClock
+    {
+      public:
+        explicit CreditedCpuClock(RemoteKindState const& kind) noexcept: _kind { kind } {}
+
+        [[nodiscard]] std::optional<ThreadCpuId> currentThread() const noexcept override;
+        [[nodiscard]] std::optional<std::chrono::nanoseconds> consumed(
+            ThreadCpuId thread) const noexcept override;
+        [[nodiscard]] CpuCredit creditOfCurrentThread() const noexcept override;
+
+      private:
+        RemoteKindState const& _kind;
+    };
+
+    /// Drops the calling thread's credit (creditCpu()).
+    void forgetCpuCredit() noexcept;
+
     /// Whether a lane is held.
     enum class LaneState : uint8_t
     {
@@ -86,6 +120,10 @@ class RemoteKindState: public std::enable_shared_from_this<RemoteKindState>
     std::size_t _liveRuntimes = 0;                    ///< How many runtimes are alive.
     std::atomic<uint64_t> _generation {};             ///< The current bring-up generation.
     std::array<LaneState, MaxLaneChannels> _lanes {}; ///< Which lanes a thread holds.
+    mutable std::mutex _creditMutex;                  ///< Guards _credited, read by a watchdog thread.
+    /// What each thread's guest calls spent in hosts, by the thread's CPU clock (ThreadCpuId::value).
+    std::unordered_map<uint64_t, std::chrono::nanoseconds> _credited;
+    CreditedCpuClock _cpuClock { *this }; ///< Reads a thread's clock and its credit.
 };
 
 } // namespace vtextension::wasm::remote

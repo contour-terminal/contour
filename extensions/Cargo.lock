@@ -31,6 +31,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "daemon-probe"
+version = "0.1.0"
+dependencies = [
+ "manifest",
+ "wit-bindgen",
+]
+
+[[package]]
 name = "echo"
 version = "0.1.0"
 dependencies = [

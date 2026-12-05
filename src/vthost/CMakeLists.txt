@@ -63,12 +63,18 @@ add_library(vthost STATIC
     DaemonControl.cpp
     DaemonControl.hpp
     DaemonControlWire.hpp
+    DaemonConsentKey.cpp
+    DaemonConsentKey_posix.cpp
+    DaemonConsentKey_win32.cpp
+    DaemonSpawnLock.cpp
     DaemonIdentity.cpp
     DaemonIdentity.hpp
     DaemonLifecycle.hpp
     RelocationRequest.hpp
     ConnectionRegistry.cpp
     ConnectionRegistry.hpp
+    ConnectionWorkspaces.cpp
+    ConnectionWorkspaces.hpp
     DaemonRuntime.cpp
     DaemonUpgradeHooks.cpp
     DaemonUpgradeHooks.hpp
@@ -98,6 +104,7 @@ add_library(vthost STATIC
     GracefulClose.hpp
     HistorySeed.cpp
     HistorySeed.hpp
+    RepeatedText.hpp
     HostIdentity.cpp
     HostIdentity.hpp
     LoopDrain.hpp
@@ -105,6 +112,8 @@ add_library(vthost STATIC
     RerunPolicy.hpp
     ConnectionAcceptor.cpp
     ConnectionAcceptor.hpp
+    ExtensionActions.cpp
+    ExtensionActions.hpp
     ListeningSocket.hpp
     NativeSession.cpp
     NodeMove.cpp
@@ -113,9 +122,20 @@ add_library(vthost STATIC
     NativeSession.hpp
     ObjectRegistry.cpp
     ObjectRegistry.hpp
+    OwnedPaneStore.cpp
+    OwnedPaneStore.hpp
+    OwnedPanes.cpp
+    OwnedPanes.hpp
     PduPump.hpp
+    RevealOnLoop.cpp
+    RevealOnLoop.hpp
+    ServedSessions.cpp
+    ServedSessions.hpp
     SessionHost.cpp
     SessionHost.hpp
+    ShellPtyFactory.cpp
+    ShellPtyFactory.hpp
+    UrlToOpen.hpp
     WorkspaceGit.cpp
     WorkspaceGit.hpp
     CommandRunner.hpp
@@ -338,12 +358,14 @@ target_include_directories(vthost PUBLIC
     $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/src>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/include>
 )
-# The status-line extensions of the hosted sessions. Without them nothing of vtextension is linked, and
+# The status-line extensions of the hosted sessions, and the daemon's own. Without them nothing of vtextension is linked, and
 # vthost's own types keep one layout in both builds (@see ExtensionHosting.hpp).
 if(CONTOUR_EXTENSIONS)
     target_sources(vthost PRIVATE
         DaemonExtensions.cpp
         DaemonExtensions.hpp
+        DaemonWorldExtensions.cpp
+        DaemonWorldExtensions.hpp
         client/DaemonGrantReplies.cpp
         client/DaemonGrantReplies.hpp
     )
@@ -359,10 +381,12 @@ if(VTHOST_TESTING)
         AttachPlan_test.cpp
         ViewRouting_test.cpp
         AuthorizedKeys_test.cpp
+        DaemonConsentKey_test.cpp
         DaemonIdentity_test.cpp
         KnownDaemons_test.cpp
         ByteStream_test.cpp
         CellPixelBounds_test.cpp
+        ConnectionWorkspaces_test.cpp
         TabEdits_test.cpp
         TabMerge_test.cpp
         GracefulClose_test.cpp
@@ -370,7 +394,10 @@ if(VTHOST_TESTING)
         LoopDrain_test.cpp
         NodeMove_test.cpp
         ObjectRegistry_test.cpp
+        ServedSessions_test.cpp
         SessionHost_test.cpp
+        ShellPtyFactory_test.cpp
+        UrlToOpen_test.cpp
         FlushPolicy_test.cpp
         SessionSettings_test.cpp
         SessionEnd_test.cpp
@@ -389,6 +416,9 @@ if(VTHOST_TESTING)
         CommandRunner_test.cpp
         WorkspaceGit_test.cpp
         DaemonControl_test.cpp
+        DaemonConsent_test.cpp
+        ExtensionActions_test.cpp
+        DaemonWorldHosting_test.cpp
         DaemonRuntime_test.cpp
         ConnectionRegistry_test.cpp
         DaemonUpgradeHooks_test.cpp
@@ -427,6 +457,7 @@ if(VTHOST_TESTING)
         testing/SoftwareKeySource.hpp
         testing/TlsDaemon.hpp
         testing/PduExamples.hpp
+        testing/PduReading.hpp
         testing/PreNegotiationCodec.hpp
         testing/RecordedNameEncodings.hpp
         testing/RecordedSnapshots.hpp
@@ -438,6 +469,7 @@ if(VTHOST_TESTING)
         testing/ControlHarness.hpp
         testing/FakeCommandRunner.hpp
         testing/FakeDaemonControl.hpp
+        testing/FakeDaemonWorldHosting.hpp
         testing/FakeExtensionHosting.hpp
         testing/FakeHandoverMemory.hpp
         testing/FakeImageLeases.hpp
@@ -447,6 +479,7 @@ if(VTHOST_TESTING)
         testing/ForwardingFileSystem.hpp
         testing/GatedFileSystem.hpp
         testing/HandoverTesting.hpp
+        testing/ServedTesting.hpp
         testing/MemoryByteStream.hpp
         testing/StagingFileSystem.hpp
         testing/TestHelpers.hpp
@@ -510,12 +543,14 @@ if(VTHOST_TESTING)
         target_sources(vthost_test PRIVATE
             KeeperCrash_test.cpp keeperlink/KeeperChild_test.cpp keeperlink/KeeperDaemon_test.cpp
             keeperlink/KeeperLink_test.cpp
-            keeperlink/Recovery_test.cpp keeperlink/Structure_test.cpp testing/StartTrace_test.cpp)
+            keeperlink/Recovery_test.cpp keeperlink/Structure_test.cpp testing/StartTrace_test.cpp
+            ServedSession_test.cpp)
         target_link_libraries(vthost_test vthost_keeper_harness)
     endif()
     # vthost links no WebAssembly runtime; its tests compose one, as `contour daemon` does, in this process on
     # WAMR's backend: a test starts no extension host process.
     if(CONTOUR_EXTENSIONS)
+        target_sources(vthost_test PRIVATE DaemonWorldExtensions_test.cpp OwnedPanes_test.cpp)
         target_link_libraries(vthost_test vtextension_wamr)
     endif()
     # The release check reads which releases metainfo.xml names (@see proto/ReleasedVersions.hpp).
@@ -526,11 +561,31 @@ if(VTHOST_TESTING)
             VTHOST_TEST_SPAWNER_WASM="${CONTOUR_CARGO_TARGET_DIR}/${CONTOUR_WASM_TARGET}/release/spawner.wasm")
         add_dependencies(vthost_test spawner_wasm)
     endif()
+    # The daemon world end to end with Contour's own daemon-world guest (extensions/testing/daemon-probe),
+    # where guests are built: its tab across a live upgrade and a keeper recovery (ServedSession_test.cpp), its
+    # granted summary (DaemonWorldE2E_test.cpp) and the panes it opens (DaemonProbeRun_test.cpp, POSIX: its
+    # panes run a shell script).
+    if(CONTOUR_EXTENSIONS AND TARGET daemon-probe_wasm)
+        target_sources(vthost_test PRIVATE DaemonWorldE2E_test.cpp testing/DaemonProbeWorld.hpp testing/ProbeDashboard.hpp)
+        if(NOT WIN32)
+            target_sources(vthost_test PRIVATE DaemonProbeRun_test.cpp)
+        endif()
+        target_compile_definitions(vthost_test PRIVATE
+            CONTOUR_DAEMON_PROBE_WASM="${CONTOUR_CARGO_TARGET_DIR}/${CONTOUR_WASM_TARGET}/release/daemon_probe.wasm"
+            CONTOUR_DAEMON_PROBE_TESTDATA="${PROJECT_SOURCE_DIR}/extensions/testing/daemon-probe/testdata")
+        add_dependencies(vthost_test daemon-probe_wasm)
+    endif()
     # The daemon's font behaviour is checked with the echo guest, which renders the state it reads.
     if(CONTOUR_EXTENSIONS AND TARGET echo_wasm)
         target_compile_definitions(vthost_test PRIVATE
             VTHOST_TEST_ECHO_WASM="${CONTOUR_CARGO_TARGET_DIR}/${CONTOUR_WASM_TARGET}/release/echo.wasm")
         add_dependencies(vthost_test echo_wasm)
+    endif()
+    # The process runner's child, for the Windows tests that run a command through it (see vtpty's CMakeLists).
+    if(WIN32 AND TARGET process_runner_probe)
+        add_dependencies(vthost_test process_runner_probe)
+        target_compile_definitions(vthost_test PRIVATE
+            VTHOST_PROCESS_RUNNER_PROBE="$<TARGET_FILE:process_runner_probe>")
     endif()
     add_test(NAME vthost_test COMMAND vthost_test)
     # `ctest -L daemon` selects everything daemon mode must pass to be trusted -- see the same

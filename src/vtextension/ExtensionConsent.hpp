@@ -9,8 +9,10 @@
 
 #include <vtcontrol/Catalog.hpp>
 #include <vtextension/CommandPolicy.hpp>
+#include <vtextension/DaemonWorld.hpp>
 #include <vtextension/IHostServices.hpp>
 #include <vtextension/Manifest.hpp>
+#include <vtextension/UserSettableEnvironment.hpp>
 
 namespace vtextension
 {
@@ -69,6 +71,40 @@ struct ConsentQuestion
 ///         (vtcontrol's consentPhraseOf), a permission that can run commands as `May {phrase} (can run
 ///         commands).` with that weight. Every text the guest chose goes through neutralizedForDisplay().
 [[nodiscard]] ConsentQuestion consentQuestion(ExtensionConsentRequest const& request);
+
+/// A daemon-scoped extension asking to run in the background: for its manifest, the directories its roots
+/// resolved to and the user's variable sets, the things its grant is bound to (grantDigestOf(), which the
+/// asker computes from them: the question needs none of it).
+struct DaemonConsentRequest
+{
+    std::string hostId;              ///< Which installed extension asks: its config key and its module.
+    Manifest manifest;               ///< What it declares.
+    std::vector<ResolvedRoot> roots; ///< Its roots, resolved from its configuration, in declaration order.
+    /// The user's sets, checked: what the bound panes and commands may take.
+    std::vector<EnvironmentSet> environmentSets = {};
+};
+
+/// @param request A daemon-scoped extension's request.
+/// @return What the prompt asking it says. The title is `“{name}” wants to run in the background`. The lines,
+///         in order: `Module: {hostId}`; `Shown as: {title}` when the manifest declares a title; one
+///         `Directory ({label}): {path}` per resolved path, `Directory ({label}, created if missing): {path}`
+///         for a root declared `create`; one `Placeholder {{name}}: {kind}` per `arg`, its kind spelled as
+///         its line spells it (`number`, `path:<root>`, …); `It may run only these, which
+///         can reach the network as you:`, then `Each of them with:` and one `  {NAME}={value}` per
+///         `command-env` variable, then one `{command} ({short|long}, in {root}): {argv}` per command, each
+///         followed by one `  {NAME}={value}` per variable of its own `command-env-for`; one `It may open
+///         tabs running: {pane} (in {root}): {argv}` per pane, followed by its `pane-env` variables alike. A
+///         command or pane bound to a user's set (`command-env-set`, `pane-env-set`) is followed, after its
+///         own variables, by `  From the variable set the extension names: {NAME} ({shape}), {NAME}
+///         ({shape})`, the binding's variables in order, each with the shape its `env-set-var` declares. When
+///         the request carries sets, `Variable sets from your configuration:` follows the last pane, then per
+///         set `  {set}:` and one `    {NAME}={value}` per variable, or `  {set}: (empty)` for a set holding
+///         none; then the `pane-input` line, if declared; one `It may read files in: {root}` per readable
+///         root; `It shows its own tab: {scheme}://` for a served scheme. Commands, panes, placeholders,
+///         every environment line and every set line weigh CanRunCommands, every other line Observes: what is
+///         granted is what is shown. Every text the guest or its configuration chose goes through
+///         neutralizedForDisplay(), every argv through displayedCommandLine()'s quoting.
+[[nodiscard]] ConsentQuestion daemonConsentQuestion(DaemonConsentRequest const& request);
 
 /// What the user answered.
 enum class ConsentAnswer : uint8_t

@@ -2,6 +2,7 @@
 //
 // The CLI verbs' options as a command line spells them, read through the verbs' own definitions.
 
+#include <contour/cli/AgentSkill.hpp>
 #include <contour/cli/ContourApp.hpp>
 #include <contour/cli/DaemonVerbs.hpp>
 #include <contour/cli/ShellIntegration.hpp>
@@ -10,6 +11,7 @@
 #include <core/Utf8Path.hpp>
 #include <core/Utils.hpp>
 #include <core/log/LogStore.hpp>
+#include <core/testing/Environment.hpp>
 #include <core/testing/ScopedTempDir.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -22,6 +24,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <span>
 #include <sstream>
 #include <string>
@@ -339,3 +342,139 @@ TEST_CASE("ContourApp: no command declares an option name twice", "[contour][cli
         UNSCOPED_INFO(clash);
     CHECK(clashes.empty());
 }
+
+// {{{ contour agent transcript / stats, through the application as a user runs them
+namespace
+{
+
+constexpr auto AgentSession = std::string_view { "00000000-0000-4000-8000-0000000000aa" };
+
+/// What `contour agent ...` printed, and how it ended.
+struct VerbRun
+{
+    int status = 0;
+    std::string out;
+    std::string err;
+};
+
+/// A home directory holding one Claude Code session log, written in a worktree beneath it.
+struct AgentHome
+{
+    core::testing::ScopedTempDir temp { "contour-agent-verbs" };
+    std::filesystem::path worktree = temp.path() / "work" / "tree";
+
+    AgentHome()
+    {
+        auto const projects = home() / ".claude" / "projects" / "-work-tree";
+        std::filesystem::create_directories(projects);
+        std::filesystem::create_directories(worktree);
+        auto cwd = core::pathToUtf8(worktree);
+        for (auto at = cwd.find('\\'); at != std::string::npos; at = cwd.find('\\', at + 2))
+            cwd.replace(at, 1, "\\\\");
+        auto log = std::ofstream { projects / std::format("{}.jsonl", AgentSession), std::ios::binary };
+        log << std::format(
+            R"({{"type":"user","timestamp":"2026-11-19T10:00:00.000Z","version":"2.1.328","cwd":"{0}","promptId":"p1",)"
+            R"("message":{{"role":"user","content":"hello agent"}}}})"
+            "\n"
+            R"({{"type":"assistant","timestamp":"2026-11-19T10:00:05.000Z","version":"2.1.328","cwd":"{0}",)"
+            R"("message":{{"id":"m1","role":"assistant","content":[{{"type":"text","text":"hello user"}}],)"
+            R"("usage":{{"input_tokens":7,"output_tokens":11}}}}}})"
+            "\n",
+            cwd);
+    }
+
+    [[nodiscard]] std::filesystem::path home() const { return temp.path() / "home"; }
+
+    /// Runs `contour agent <verb> --session ... --cwd <worktree> <extra...>` with this home as the user's.
+    [[nodiscard]] VerbRun run(std::string_view verb, std::vector<std::string> extra = {}) const
+    {
+        auto const env = core::testing::FakeEnvironment { std::map<std::string, std::string, std::less<>> {
+            { std::string { contour::cli::AgentHomeVariable }, core::pathToUtf8(home()) } } };
+        auto const cwd = core::pathToUtf8(worktree);
+        auto arguments = std::vector<std::string> {
+            "contour", "agent", std::string { verb }, "session", std::string { AgentSession }, "cwd", cwd
+        };
+        arguments.insert(arguments.end(), extra.begin(), extra.end());
+        auto argv = std::vector<char const*> {};
+        for (auto const& argument: arguments)
+            argv.push_back(argument.c_str());
+
+        auto out = std::ostringstream {};
+        auto err = std::ostringstream {};
+        auto* const previousOut = std::cout.rdbuf(out.rdbuf());
+        auto* const previousErr = std::cerr.rdbuf(err.rdbuf());
+        auto app = contour::cli::ContourApp { env };
+        auto const status = app.run(static_cast<int>(argv.size()), argv.data());
+        std::cout.rdbuf(previousOut);
+        std::cerr.rdbuf(previousErr);
+        return VerbRun { .status = status, .out = out.str(), .err = err.str() };
+    }
+};
+
+} // namespace
+
+TEST_CASE("ContourApp: `agent transcript` prints a session's page as text", "[contour][cli][agent]")
+{
+    auto const home = AgentHome {};
+    auto const run = home.run("transcript");
+    INFO(run.err);
+    CHECK(run.status == 0);
+    CHECK(run.out.starts_with(std::format("session {} \u00b7 page 1 of 1", AgentSession)));
+    CHECK(run.out.contains("hello agent"));
+    CHECK(run.out.contains("hello user"));
+}
+
+TEST_CASE("ContourApp: `agent transcript --json --page` prints format 1 of that page",
+          "[contour][cli][agent]")
+{
+    auto const home = AgentHome {};
+    auto const run = home.run("transcript", { "json", "page", "1" });
+    INFO(run.err);
+    CHECK(run.status == 0);
+    CHECK(run.out.starts_with(R"({"format":1,"session":")"));
+    CHECK(run.out.contains(R"("text":"hello user")"));
+
+    auto const past = home.run("transcript", { "page", "2" });
+    CHECK(past.status != 0);
+    CHECK(past.out.empty());
+    CHECK(past.err.contains("page 2 of 1 does not exist"));
+}
+
+TEST_CASE("ContourApp: `agent transcript` refuses an agent it does not read and a format it does not print",
+          "[contour][cli][agent]")
+{
+    auto const home = AgentHome {};
+    auto const agent = home.run("transcript", { "agent", "codex" });
+    CHECK(agent.status != 0);
+    CHECK(agent.err.contains("unsupported agent codex"));
+    auto const format = home.run("transcript", { "format", "2" });
+    CHECK(format.status != 0);
+    CHECK(format.err.contains("unsupported transcript format 2"));
+}
+
+TEST_CASE("ContourApp: `agent stats` prints a session's statistics as text and as format 1",
+          "[contour][cli][agent]")
+{
+    auto const home = AgentHome {};
+    auto const text = home.run("stats");
+    INFO(text.err);
+    CHECK(text.status == 0);
+    CHECK(text.out.contains(std::format("session   {}", AgentSession)));
+    CHECK(text.out.contains("1 API calls"));
+
+    auto const json = home.run("stats", { "json" });
+    CHECK(json.status == 0);
+    CHECK(json.out.starts_with(R"({"format":1,"session":")"));
+    CHECK(json.out.contains(R"("apiCalls":1)"));
+    CHECK(json.out.contains(R"("input":7,"output":11)"));
+}
+
+TEST_CASE("ContourApp: `agent stats` finds no log of a session written elsewhere", "[contour][cli][agent]")
+{
+    auto const home = AgentHome {};
+    auto const run = home.run("stats", { "cwd", core::pathToUtf8(home.temp.path() / "elsewhere") });
+    CHECK(run.status != 0);
+    CHECK(run.out.empty());
+    CHECK(run.err.starts_with("no session log for "));
+}
+// }}}

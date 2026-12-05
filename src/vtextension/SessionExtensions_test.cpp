@@ -69,7 +69,7 @@ struct Fixture
 
     RunnerHarness harness;
     vtextension::ExtensionLimits limits {}; ///< What the engines are created with, and each extension costs.
-    vtextension::EngineProvider engines { *harness.backend, limits };
+    vtextension::EngineProvider engines { *harness.backend, vtextension::World::StatusLine, limits };
     core::platform::ManualClock clock {};
     vtextension::ExtensionRegistry registry { clock, limits };
     core::async::testing::ManualExecutor builds;

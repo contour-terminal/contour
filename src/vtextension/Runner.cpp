@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <vtextension/Runner.hpp>
 
+#include <vtbackend/screen/LocalTime.hpp>
 #include <vtbackend/screen/StatusLineCommandCache.hpp>
 
 #include <core/Assert.hpp>
@@ -27,6 +28,7 @@
 #include <vtextension/CommandLine.hpp>
 #include <vtextension/EventQueue.hpp>
 #include <vtextension/HostState.hpp>
+#include <vtextension/LaneCore.hpp>
 #include <vtextension/Surface.hpp>
 
 namespace vtextension
@@ -34,17 +36,6 @@ namespace vtextension
 
 namespace
 {
-
-    /// How far local civil time is ahead of UTC at an instant, as @p localTime reads it.
-    /// @param localTime The time zone.
-    /// @param when The instant; its offset may differ from another instant's, across daylight saving.
-    /// @return The offset, to the minute; negative west of Greenwich.
-    [[nodiscard]] std::chrono::minutes utcOffsetAt(vtbackend::LocalTimeConverter localTime,
-                                                   std::chrono::system_clock::time_point when) noexcept
-    {
-        auto const utc = std::chrono::floor<std::chrono::seconds>(when).time_since_epoch();
-        return std::chrono::round<std::chrono::minutes>(localTime(when).time_since_epoch() - utc);
-    }
 
     using core::platform::SteadyDuration;
     using core::platform::SteadyTimePoint;
@@ -75,9 +66,6 @@ namespace
                         std::chrono::milliseconds::zero());
     }
 
-    /// The most times a back-off doubles, however many faults faultsBeforeDisable allows.
-    constexpr auto MaxBackoffDoublings = std::size_t { 16 };
-
     /// @return What a host error from capturing a command is, for the guest.
     [[nodiscard]] ExtensionError commandError(vtpty::CommandCaptureError const& error) noexcept
     {
@@ -102,18 +90,18 @@ StatusLineSnapshot drawnNotice(std::string const& notice, Surface& surface, uint
 /// The runner's state, shared with the jobs and timers on its lane so that it outlives the Runner
 /// until its last job has run. Everything but the atomics, the queue and the callback gate is touched
 /// on the lane only.
-class Runner::Core final: public IHostServices, public std::enable_shared_from_this<Core>
+class Runner::Core final: public LaneCore<Core>, public IHostServices
 {
   public:
     Core(std::shared_ptr<Engine> engine,
          std::shared_ptr<CompiledExtension> compiled,
          RunnerConfig config,
          RunnerServices services):
+        LaneCore<Core> { services.scheduler, config.limits },
         _engine { std::move(engine) },
         _compiled { std::move(compiled) },
         _config { std::move(config) },
         _services { std::move(services) },
-        _lane { _services.scheduler.assignLane() },
         _queue { EventQueueLimits { .capacity = _config.limits.queueCapacity,
                                     .userVarNames = _config.limits.maxUserVars } },
         _policy { policyFor(*_compiled, _config, _services) }
@@ -146,16 +134,6 @@ class Runner::Core final: public IHostServices, public std::enable_shared_from_t
         }
     }
 
-    /// Runs @p job on the lane, keeping the core alive until it has run.
-    /// @throws What the scheduler throws when it cannot take the job.
-    template <typename Job>
-    void onLane(Job job)
-    {
-        _services.scheduler.post(_lane, [self = shared_from_this(), job = std::move(job)] {
-            self->guardedJob([&] { job(*self); });
-        });
-    }
-
     [[nodiscard]] std::shared_ptr<StatusLineSnapshot const> latest() const noexcept { return _latest.load(); }
     [[nodiscard]] RunnerState runnerState() const noexcept { return _state.load(std::memory_order_acquire); }
     [[nodiscard]] uint64_t dropCount() const noexcept { return _queue.dropCount(); }
@@ -164,27 +142,13 @@ class Runner::Core final: public IHostServices, public std::enable_shared_from_t
         return EventKinds::fromValue(_subscriptions.load(std::memory_order_acquire));
     }
     [[nodiscard]] RunnerConfig const& config() const noexcept { return _config; }
-
-    /// Leaks the core on purpose: what a Runner does when it cannot have its instance destroyed on the
-    /// lane. Allocates nothing.
-    void keepAliveForever() noexcept { _selfHold = shared_from_this(); }
-
-    /// Closes the callback gate and stops a command in flight; the lane's later jobs do nothing.
-    void close() noexcept
-    {
-        {
-            auto const lock = std::scoped_lock { _gateMutex };
-            _gate = Gate::Closed;
-        }
-        _stop.request_stop();
-    }
     // }}}
 
     // {{{ lane
     /// Creates and loads an instance.
     void start()
     {
-        _restartTimer.reset();
+        restartTimerFired();
         if (isClosed())
             return;
         setState(RunnerState::Starting);
@@ -202,7 +166,7 @@ class Runner::Core final: public IHostServices, public std::enable_shared_from_t
 
         // Instantiating runs the module's _initialize, if it exports one, which may log as load may.
         _logsThisCall = 0;
-        auto instance = Instance::create(*_engine, *_compiled, *this, clock(), _config.limits);
+        auto instance = Instance::create(*_engine, *_compiled, *this, _config.limits);
         if (!instance)
         {
             fault(instance.error());
@@ -257,7 +221,7 @@ class Runner::Core final: public IHostServices, public std::enable_shared_from_t
     void teardown() noexcept
     {
         cancelTimer(_wakeTimer);
-        cancelTimer(_restartTimer);
+        cancelRestart();
         _instance.reset();
         _surface.reset();
         // The engine and module go back to the owner side: their last reference must not die here.
@@ -266,28 +230,13 @@ class Runner::Core final: public IHostServices, public std::enable_shared_from_t
         _services.retirement.retire(std::move(_retirement));
     }
 
-    /// Runs one job body: no exception may leave a job, and one that would faults the instance.
-    template <typename Body>
-    void guardedJob(Body const& body) noexcept
+    /// What the lane does when not even a fault could be recorded (out of memory): stops the extension as it
+    /// is.
+    void disableWithoutRecording() noexcept
     {
-        try
-        {
-            body();
-        }
-        catch (...)
-        {
-            try
-            {
-                fault(ExtensionError::Trapped);
-            }
-            catch (...)
-            {
-                // Not even the fault could be recorded (out of memory): stop the extension as it is.
-                _instance.reset();
-                _subscriptions.store(0, std::memory_order_release);
-                setState(RunnerState::Disabled);
-            }
-        }
+        _instance.reset();
+        _subscriptions.store(0, std::memory_order_release);
+        setState(RunnerState::Disabled);
     }
     // }}}
 
@@ -314,7 +263,7 @@ class Runner::Core final: public IHostServices, public std::enable_shared_from_t
         auto snapshot = _hostState;
         auto const now = _services.wallClock.now();
         snapshot.now = std::chrono::floor<std::chrono::milliseconds>(now);
-        snapshot.utcOffset = utcOffsetAt(_services.localTime, now);
+        snapshot.utcOffset = vtbackend::utcOffsetAt(_services.localTime, now);
         return snapshot;
     }
 
@@ -331,7 +280,7 @@ class Runner::Core final: public IHostServices, public std::enable_shared_from_t
             return std::unexpected(argv.error());
         }
         return shellCommandLine(*argv, _services.shellDialect).and_then([&](std::string const& commandLine) {
-            return _services.capture.run(commandLine, vtbackend::MaxCommandRuntime, _stop.get_token())
+            return _services.capture.run(commandLine, vtbackend::MaxCommandRuntime, stopToken())
                 .transform_error(commandError);
         });
     }
@@ -371,6 +320,7 @@ class Runner::Core final: public IHostServices, public std::enable_shared_from_t
     // }}}
 
   private:
+    friend class LaneCore<Core>; // calls start() back, and fault() when a job threw
     /// Whether a drain job is on its way.
     enum class DrainState : uint8_t
     {
@@ -383,13 +333,6 @@ class Runner::Core final: public IHostServices, public std::enable_shared_from_t
     {
         Clean,
         Stale,
-    };
-
-    /// Whether callbacks may still be called.
-    enum class Gate : uint8_t
-    {
-        Open,
-        Closed,
     };
 
     /// Whether the user has been asked about this runner's commands.
@@ -408,22 +351,7 @@ class Runner::Core final: public IHostServices, public std::enable_shared_from_t
         return CommandPolicy(*compiled.manifest(), config.hostId, services.grants, config.runCommand);
     }
 
-    [[nodiscard]] core::platform::IClock& clock() const noexcept { return _services.scheduler.clock(); }
-
-    [[nodiscard]] bool isClosed() const noexcept { return _stop.stop_requested(); }
-
     void setState(RunnerState state) noexcept { _state.store(state, std::memory_order_release); }
-
-    /// Calls @p callback unless the Runner is gone; the Runner's destructor waits for it. @p callback must
-    /// therefore never wait on the Runner's owner, which may be in that destructor: callControl() is the
-    /// one callback that waits, and is called outside the gate.
-    template <typename Callback>
-    void throughGate(Callback const& callback)
-    {
-        auto const lock = std::scoped_lock { _gateMutex };
-        if (_gate == Gate::Open)
-            callback();
-    }
 
     void notify()
     {
@@ -442,12 +370,6 @@ class Runner::Core final: public IHostServices, public std::enable_shared_from_t
             if (_services.onPermissionNeeded)
                 _services.onPermissionNeeded(_config.hostId, *_compiled->manifest());
         });
-    }
-
-    void cancelTimer(std::optional<TimerId>& timer) noexcept
-    {
-        if (timer)
-            _services.scheduler.cancel(*std::exchange(timer, std::nullopt));
     }
 
     /// @return One cell of the surface, in pixels: the latest the terminal told, else the configured one.
@@ -557,7 +479,7 @@ class Runner::Core final: public IHostServices, public std::enable_shared_from_t
         cancelTimer(_wakeTimer);
         _wakeDue = *due;
         _wakeTimer =
-            _services.scheduler.schedule(_lane, delayUntil(*due - clock().now()), [weak = weak_from_this()] {
+            _services.scheduler.schedule(lane(), delayUntil(*due - clock().now()), [weak = weak_from_this()] {
                 if (auto const self = weak.lock())
                     self->guardedJob([&] { self->wake(); });
             });
@@ -577,12 +499,8 @@ class Runner::Core final: public IHostServices, public std::enable_shared_from_t
         _frameDue.reset();
         _render = RenderDemand::Clean;
 
-        auto const now = clock().now();
-        _faults.push_back(now);
-        while (_faults.front() + _config.limits.faultWindow < now)
-            _faults.pop_front();
-
-        if (_faults.size() >= _config.limits.faultsBeforeDisable)
+        auto const outcome = recordFault();
+        if (outcome.verdict == FaultLedger::Verdict::Disable)
         {
             _kinds = {};
             _subscriptions.store(0, std::memory_order_release);
@@ -594,14 +512,7 @@ class Runner::Core final: public IHostServices, public std::enable_shared_from_t
         }
 
         setState(RunnerState::BackingOff);
-        // Doubling per recent fault; the shift is capped so that no configured limit can overflow it.
-        auto const doublings = std::min<std::size_t>(_faults.size() - 1, MaxBackoffDoublings);
-        auto const backoff = _config.limits.initialBackoff * (uint64_t { 1 } << doublings);
-        cancelTimer(_restartTimer); // A fault while backing off (a job that threw) re-arms, never doubles.
-        _restartTimer = _services.scheduler.schedule(_lane, backoff, [weak = weak_from_this()] {
-            if (auto const self = weak.lock())
-                self->guardedJob([&] { self->start(); });
-        });
+        scheduleRestart(outcome.backoff);
     }
 
     /// @return The frame a disabled extension shows: the notice, drawn on its surface.
@@ -621,7 +532,6 @@ class Runner::Core final: public IHostServices, public std::enable_shared_from_t
     std::shared_ptr<CompiledExtension> _compiled;
     RunnerConfig _config;
     RunnerServices _services;
-    LaneId _lane;
 
     // Any thread.
     EventQueue _queue;
@@ -629,9 +539,6 @@ class Runner::Core final: public IHostServices, public std::enable_shared_from_t
     std::atomic<RunnerState> _state { RunnerState::Starting };
     std::atomic<uint16_t> _subscriptions { 0 };
     std::atomic<DrainState> _drain { DrainState::Idle };
-    std::mutex _gateMutex;
-    Gate _gate = Gate::Open; ///< Guarded by _gateMutex.
-    core::async::StopSource _stop;
 
     // The lane only.
     std::optional<CommandPolicy> _policy;
@@ -645,11 +552,8 @@ class Runner::Core final: public IHostServices, public std::enable_shared_from_t
     std::optional<SteadyTimePoint> _frameDue;
     std::optional<TimerId> _wakeTimer;
     SteadyTimePoint _wakeDue;
-    std::optional<TimerId> _restartTimer;
-    std::deque<SteadyTimePoint> _faults; ///< Within faultWindow, oldest first.
     uint64_t _generation = 0;
-    std::size_t _logsThisCall = 0;   ///< How many messages the current call logged.
-    std::shared_ptr<Core> _selfHold; ///< Set only by keepAliveForever().
+    std::size_t _logsThisCall = 0; ///< How many messages the current call logged.
     /// Allocated here, on the owner's thread, so that teardown on the lane allocates nothing.
     std::unique_ptr<RetiredExtension> _retirement = std::make_unique<RetiredExtension>();
 };

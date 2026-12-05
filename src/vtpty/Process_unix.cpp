@@ -5,6 +5,7 @@
 #include <vtpty/PreparedSpawn.hpp>
 #include <vtpty/Process.hpp>
 #include <vtpty/ProcessPlacement.hpp>
+#include <vtpty/ProgramLookup.hpp>
 #include <vtpty/Pty.hpp>
 #include <vtpty/SandboxInfo.hpp>
 #include <vtpty/SpawnSpec.hpp>
@@ -18,6 +19,8 @@
 #include <core/UserInfo.hpp>
 #include <core/Utils.hpp>
 #include <core/platform/NativeFileSystem.hpp>
+
+#include <gsl/gsl>
 
 #include <algorithm>
 #include <array>
@@ -99,12 +102,8 @@ namespace
 
 struct Process::Private
 {
-    string path;
-    vector<string> args;
-    fs::path cwd;
-    Environment env;
-    vector<string> removedEnvironment;
-    bool escapeSandbox;
+    ExecInfo exec;
+    SandboxEscape sandbox;
 
     unique_ptr<Pty> pty {};
     shared_ptr<ProcessPlacement> placement {};
@@ -144,9 +143,11 @@ struct Process::Private
     {
         if (pid == NoChild)
             return nullopt;
-        return AdoptedChild {
-            .pid = pid, .executable = path, .args = args, .cwd = cwd, .hangupGrace = hangupGrace
-        };
+        return AdoptedChild { .pid = pid,
+                              .executable = exec.program,
+                              .args = exec.arguments,
+                              .cwd = exec.workingDirectory,
+                              .hangupGrace = hangupGrace };
     }
 
     /// @return The child's id, or NoChild when there is none to ask about, wait for or signal.
@@ -157,21 +158,13 @@ struct Process::Private
     }
 };
 
-Process::Process(string const& path,
-                 vector<string> const& args,
-                 fs::path const& cwd,
-                 Environment const& env,
-                 vector<string> removedEnvironment,
-                 bool escapeSandbox,
+Process::Process(ExecInfo exe,
                  unique_ptr<Pty> pty,
+                 SandboxEscape sandbox,
                  shared_ptr<ProcessPlacement> placement,
                  HangupGrace hangupGrace):
-    _d(new Private { .path = path,
-                     .args = args,
-                     .cwd = cwd,
-                     .env = env,
-                     .removedEnvironment = std::move(removedEnvironment),
-                     .escapeSandbox = escapeSandbox,
+    _d(new Private { .exec = std::move(exe),
+                     .sandbox = sandbox,
                      .pty = std::move(pty),
                      .placement = std::move(placement),
                      .hangupGrace = hangupGrace },
@@ -190,6 +183,34 @@ bool Process::isFlatpak()
 ProgramHost Process::programHost(SandboxEscape escape)
 {
     return programHostFor(currentSandbox().state, escape);
+}
+
+HeldDirectorySpawn Process::heldDirectorySpawn(SandboxEscape escape)
+{
+    return heldDirectorySpawnOn(programHost(escape));
+}
+
+bool Process::findsProgram(ExecInfo const& exec)
+{
+    // The child's PATH as start() assembles it on this machine; what else it sets there never reaches PATH.
+    auto const environment = buildEnvironmentBlock(
+        util::environmentEntries(), exec.env, exec.removedEnvironment, EnvironmentNames::CaseSensitive);
+    auto const environmentPath = environmentValue(environment, "PATH", EnvironmentNames::CaseSensitive);
+    // A held directory's program is looked up as start() looks it up: on the PATH's absolute entries only,
+    // by what the directory holds -- so a program that spawn would refuse is named missing beforehand.
+    if (exec.directory)
+        return findHeldDirectoryProgram(exec.program,
+                                        execSearchPath(environmentPath.transform(
+                                            [](string_view value) { return string { value }; })),
+                                        [directory = exec.directory->descriptor()](string const& candidate) {
+                                            return util::isExecutableIn(directory, candidate);
+                                        })
+            .has_value();
+    auto const searchPath = string { environmentPath.value_or(string_view {}) };
+    return namesProgram(exec.program,
+                        ProgramSearch { .path = searchPath,
+                                        .workingDirectory = exec.workingDirectory,
+                                        .fileSystem = core::platform::NativeFileSystem::instance() });
 }
 
 SpawnProgress settleProgressOf(OwnedFd& settle) noexcept
@@ -218,12 +239,22 @@ std::expected<PreparedSpawn, StartFailure> prepareTrampolineSpawn(Pty& startedPt
     auto const descriptors = startedPty.spawnDescriptors();
     if (!descriptors)
         return spawnFailure("The terminal is not a Unix pseudo terminal.");
+    auto const host = Process::programHost(escape);
+    auto const passesOwnEnvironment = host == ProgramHost::ThisMachine;
+    // A directory held open is entered by its descriptor, which only this machine's trampoline can be handed:
+    // flatpak-spawn would be given the path, which is exactly what the handle exists not to trust.
+    if (exec.directory && (exec.directory->descriptor() < 0 || !passesOwnEnvironment))
+        return spawnFailure(std::format("The directory \"{}\" cannot be entered by its handle here.",
+                                        exec.directory->resolvedPath()));
+    // Removed since it was opened: entering it would start the program in a directory no name reaches.
+    if (exec.directory && exec.directory->isRemoved())
+        return std::unexpected(StartFailure {
+            .error = StartError::DirectoryMissing,
+            .detail = std::format("The directory \"{}\" was removed.", exec.directory->resolvedPath()) });
     auto const hasStdoutFastPipe = descriptors->stdoutFastPipeWriter.has_value();
 
     // When escaping the sandbox, flatpak-spawn is handed the variables as --env= arguments and the
     // child keeps our environment untouched.
-    auto const host = Process::programHost(escape);
-    auto const passesOwnEnvironment = host == ProgramHost::ThisMachine;
 
     // The environment is assembled here, so that the trampoline can install it as it is -- and always, so
     // that a trampoline another process forks (the PTY keeper) runs the program under this one's.
@@ -260,6 +291,24 @@ std::expected<PreparedSpawn, StartFailure> prepareTrampolineSpawn(Pty& startedPt
                     ProgramSearch { .path = searchPath,
                                     .workingDirectory = exec.workingDirectory,
                                     .fileSystem = core::platform::NativeFileSystem::instance() }));
+
+    // A program run in a directory held open is found here, on the PATH's absolute entries only, and the
+    // trampoline execs that path: searched there, after it entered the directory, an empty or relative entry
+    // would find what a program the user did not write put in it (findHeldDirectoryProgram()). A held
+    // directory is entered on this machine only, so the program is the invocation's own.
+    auto heldImage = std::optional<string> {};
+    if (exec.directory)
+    {
+        auto const path = environmentValue(childEnvironment, "PATH", EnvironmentNames::CaseSensitive);
+        heldImage = findHeldDirectoryProgram(
+            invocation.program,
+            execSearchPath(path.transform([](string_view value) { return string { value }; })),
+            [directory = exec.directory->descriptor()](string const& candidate) {
+                return util::isExecutableIn(directory, candidate);
+            });
+        if (!heldImage)
+            return spawnFailure(std::format("The program \"{}\" was not found.", invocation.program));
+    }
 
     auto childArgv = [&]() -> vector<string> {
         if (host == ProgramHost::ThisMachine)
@@ -311,13 +360,16 @@ std::expected<PreparedSpawn, StartFailure> prepareTrampolineSpawn(Pty& startedPt
         return spawnFailure(gate.error().message());
 
     auto spec = SpawnSpec {
+        .image = heldImage.value_or(string {}),
         .argv = std::move(childArgv),
-        .lookup = ExecLookup::SearchPath,
+        .lookup = heldImage ? ExecLookup::ExactPath : ExecLookup::SearchPath,
         .environment = std::move(childEnvironment),
         .launch =
             TerminalLaunch {
                 // The login shell the trampoline falls back to where the program cannot be executed.
-                .fallbackArgv = Process::loginShell(escape == SandboxEscape::Escapes),
+                // None for a spawn into a held directory, which runs that program or nothing, as on
+                // Windows: a shell would be started there with an environment meant for another program.
+                .fallbackArgv = exec.directory ? vector<string> {} : Process::loginShell(escape),
                 .workingDirectory = passesOwnEnvironment ? exec.workingDirectory.generic_string() : string {},
                 .controllingTerminal =
                     Process::isFlatpak() ? ControllingTerminal::Skip : ControllingTerminal::Acquire,
@@ -334,6 +386,8 @@ std::expected<PreparedSpawn, StartFailure> prepareTrampolineSpawn(Pty& startedPt
     };
     if (descriptors->stdoutFastPipeWriter)
         fds.push_back({ .slot = TrampolineSlot::FastPipe, .fd = *descriptors->stdoutFastPipeWriter });
+    if (exec.directory)
+        fds.push_back({ .slot = TrampolineSlot::WorkingDirectory, .fd = exec.directory->descriptor() });
 
     auto prepared = prepareTrampoline(std::move(spec), fds);
     if (!prepared)
@@ -351,14 +405,19 @@ StartResult Process::start()
     if (auto started = _d->pty->start(); !started)
         return started;
 
-    auto prepared = prepareTrampolineSpawn(*_d->pty,
-                                           ExecInfo { .program = _d->path,
-                                                      .arguments = _d->args,
-                                                      .workingDirectory = _d->cwd,
-                                                      .env = _d->env,
-                                                      .removedEnvironment = _d->removedEnvironment },
-                                           sandboxEscapeFromConfig(_d->escapeSandbox),
-                                           _d->placement->childOomScoreAdjust());
+    // Closed again unless the child runs on it, as Process::start() does on Windows: a refusal after the pty
+    // started leaves a device nobody will ever write to, which its pane would read forever.
+    auto running = false;
+    auto const closeUnlessRunning = gsl::finally([this, &running] {
+        if (!running)
+            _d->pty->close();
+    });
+
+    auto prepared =
+        prepareTrampolineSpawn(*_d->pty, _d->exec, _d->sandbox, _d->placement->childOomScoreAdjust());
+    // The spawn holds its own copy of the directory's descriptor now; this process lets its handle go, so
+    // that a worktree removed later is not held open by a handle nobody enters again.
+    _d->exec.directory.reset();
     if (!prepared)
         return std::unexpected(prepared.error());
 
@@ -379,6 +438,7 @@ StartResult Process::start()
 
     // Known before the master can read end-of-file: until closeSpawnDescriptors(), this process holds the
     // slave open, however soon the released program ends.
+    running = true;
     core::locked(_d->exitStatusMutex, [&] { _d->pid = *spawned; });
     core::locked(_d->settleSignalMutex, [&] { _d->settleSignal = std::move(prepared->settle); });
     _d->placement->placeThenRelease(
@@ -415,7 +475,7 @@ std::expected<std::unique_ptr<Process>, AdoptError> Process::adopt(AdoptedChild 
                                              child.cwd,
                                              Environment {},
                                              std::vector<std::string> {},
-                                             /*escapeSandbox=*/false,
+                                             SandboxEscape::Contained,
                                              std::move(pty),
                                              std::make_shared<NoPlacement>(),
                                              child.hangupGrace);
@@ -440,6 +500,10 @@ std::optional<AdoptedChild> Process::releaseChild()
 
 Process::~Process()
 {
+    // The pty goes first: a child still writing to a pty nobody reads any more never finishes ending
+    // (macOS keeps it until its output drains), and the wait would then be for good. close() hangs it up,
+    // and kills it once the grace has passed if it ignores that -- as it does for a close() of its own.
+    hangUpWithGrace();
     {
         auto const _ = lock_guard { _d->hangupWatchMutex };
         if (_d->hangupWatch)
@@ -449,6 +513,11 @@ Process::~Process()
 }
 
 void Process::close()
+{
+    hangUpWithGrace();
+}
+
+void Process::hangUpWithGrace()
 {
     // The kernel hangs the child up as its terminal's master closes, sending its session SIGHUP. A child
     // that ignores that would keep everyone waiting for it waiting for good -- a session's exit watcher,
@@ -590,17 +659,17 @@ namespace
 {
     /// Resolves the user's login shell, asking flatpak's host side when sandbox escape is requested.
     ///
-    /// @param escapeSandbox Whether the shell is to be run outside the flatpak sandbox.
+    /// @param escape Whether the shell is to be run outside the flatpak sandbox.
     /// @return argv of the login shell; `{"/bin/sh"}` if the user has no password-database entry.
-    [[nodiscard]] vector<string> resolveLoginShell(bool escapeSandbox)
+    [[nodiscard]] vector<string> resolveLoginShell(SandboxEscape escape)
     {
         if (auto const pw = core::currentUserPasswordEntry(); pw.has_value())
         {
 #ifdef __APPLE__
-            core::ignoreUnused(escapeSandbox);
+            core::ignoreUnused(escape);
             return { pw->shell };
 #else
-            if (Process::isFlatpak() && escapeSandbox)
+            if (Process::isFlatpak() && escape == SandboxEscape::Escapes)
             {
                 char buf[1024];
                 auto const cmd = std::format("flatpak-spawn --host getent passwd {}", pw->name);
@@ -624,20 +693,20 @@ namespace
     }
 } // namespace
 
-vector<string> Process::loginShell(bool escapeSandbox)
+vector<string> Process::loginShell(SandboxEscape escape)
 {
     // Memoized, because the login shell cannot change over the process lifetime and start() resolves
     // it before *every* spawn (@see start()).
     // Recomputing per session would mean a getpwuid_r() each time, and under flatpak sandbox escape an
     // entire `flatpak-spawn --host getent passwd` subprocess. Each branch initializes on first use;
     // initialization of a function-local static is thread safe.
-    if (escapeSandbox)
+    if (escape == SandboxEscape::Escapes)
     {
-        static auto const shell = resolveLoginShell(true);
+        static auto const shell = resolveLoginShell(SandboxEscape::Escapes);
         return shell;
     }
 
-    static auto const shell = resolveLoginShell(false);
+    static auto const shell = resolveLoginShell(SandboxEscape::Contained);
     return shell;
 }
 
@@ -666,8 +735,8 @@ string Process::workingDirectory() const
 {
     // Between fork() and the chdir() the trampoline does before it settles, the child is still in this
     // process's directory, which it is about to leave: the one it starts in is the answer.
-    if (!_d->cwd.empty() && spawnProgress() == SpawnProgress::InProgress)
-        return _d->cwd.string();
+    if (!_d->exec.workingDirectory.empty() && spawnProgress() == SpawnProgress::InProgress)
+        return _d->exec.workingDirectory.string();
 
     auto const childPid = _d->child();
     if (childPid == NoChild)

@@ -118,7 +118,7 @@ nav:
       - hint mode: demo/hint-mode.md
       - input modes: input-modes.md
       - drag and drop: demo/drag-and-drop.md
-      - status-line extensions: extensions.md
+      - extensions: extensions.md
       - quick terminal: quick-terminal.md
       - accessibility: accessibility.md
       - secure input: secure-input.md
