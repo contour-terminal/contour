@@ -115,6 +115,8 @@ TEST_CASE("SidebarControls: one glyph means one thing in a bar", "[sidebar][side
         CHECK(face.glyph.empty());          // never a text glyph beside the bar's icons
         for (auto const& item: HeaderBarItems)
         {
+            if (face == sidebarControlFace(SidebarLook::HeaderPane, SidebarControl::NewTab))
+                continue; // New tab deliberately uses the same face in both places.
             CHECK(face.iconName != item.iconName);
             CHECK(face.bundledIcon != item.bundledIcon);
         }
@@ -125,16 +127,35 @@ TEST_CASE("SidebarControls: one glyph means one thing in a bar", "[sidebar][side
         CHECK(row.faces[0] != row.faces[1]);
         CHECK(row.faces[1] != row.faces[2]);
         CHECK(row.faces[0] != row.faces[2]);
+        auto const& workspace = sidebarControlFace(row.look, SidebarControl::NewWorkspace);
+        auto const& tab = sidebarControlFace(row.look, SidebarControl::NewTab);
+        CHECK((workspace.iconName != tab.iconName || workspace.bundledIcon != tab.bundledIcon
+               || workspace.glyph != tab.glyph));
     }
     CHECK(sidebarControlName(SidebarControl::NewWorkspace) == "newWorkspace");
+}
+
+TEST_CASE("workspace control placement is shared by every native look", "[sidebar][sidebarcontrols]")
+{
+    using namespace contour::config;
+    for (auto const& row: SidebarLookRows)
+    {
+        INFO(static_cast<int>(row.look));
+        CHECK(row.span == SidebarSpan::UnderBand);
+        CHECK(row.title == SidebarTitle::InSidebar);
+        CHECK(row.add == SidebarAddPlace::TitleRow);
+        CHECK(row.heading == SidebarHeading::Named);
+    }
 }
 
 TEST_CASE("SidebarControls: only the new-workspace control takes a dropped pane or tab, on every look",
           "[sidebar][sidebarcontrols]")
 {
     for (auto const& row: SidebarControlRows)
-        for (auto const control:
-             { SidebarControl::Toggle, SidebarControl::NewWorkspace, SidebarControl::Filter })
+        for (auto const control: { SidebarControl::Toggle,
+                                   SidebarControl::NewWorkspace,
+                                   SidebarControl::Filter,
+                                   SidebarControl::NewTab })
             CHECK((row.faces[static_cast<size_t>(control)].drop == SidebarControlDrop::NewWorkspace)
                   == (control == SidebarControl::NewWorkspace));
 }
@@ -145,6 +166,7 @@ TEST_CASE("SidebarControls: each control runs an action of the catalog, whatever
     CHECK(sidebarControlCommand(SidebarControl::Toggle) == "ToggleSidebar");
     CHECK(sidebarControlCommand(SidebarControl::NewWorkspace) == "NewWorkspace");
     CHECK(sidebarControlCommand(SidebarControl::Filter) == "FilterWorkspaces");
+    CHECK(sidebarControlCommand(SidebarControl::NewTab) == "CreateNewTab");
     for (auto const command: SidebarControlCommands)
     {
         INFO(command);

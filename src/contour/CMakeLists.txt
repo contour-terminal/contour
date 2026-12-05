@@ -522,6 +522,7 @@ if(CONTOUR_FRONTEND_GUI)
         qml/Breadcrumb.qml
         qml/Sidebar.qml
         qml/SidebarControlButton.qml
+        qml/WorkspaceControls.qml
         qml/SidebarRow.qml
         qml/SidebarHoverCard.qml
         qml/SidebarNewWorkspaceDrop.qml

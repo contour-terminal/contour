@@ -1281,6 +1281,23 @@ TEST_CASE("Every snapshot script builds on the macOS and Terminal rows (offscree
                 static_cast<void>(checkSidebarScript(scene, variant));
                 checkSidebarRowSpacing(scene, variant);
                 break;
+            case SnapshotScript::SidebarAttentionIdle: {
+                auto const* action = scene.root().findChild<QQuickItem*>(QStringLiteral("sidebarFooterJump"));
+                REQUIRE(action != nullptr);
+                CHECK_FALSE(action->isEnabled());
+                auto const* label =
+                    scene.root().findChild<QQuickItem*>(QStringLiteral("sidebarFooterJumpLabel"));
+                REQUIRE(label != nullptr);
+                CHECK(label->property("text").toString() == QStringLiteral("No panes need attention"));
+                break;
+            }
+            case SnapshotScript::SidebarFilter: {
+                auto const* field = scene.root().findChild<QQuickItem*>(QStringLiteral("sidebarFilterField"));
+                REQUIRE(field != nullptr);
+                CHECK(field->isVisible());
+                CHECK(field->property("text").toString().isEmpty());
+                break;
+            }
             case SnapshotScript::SidebarNeedsYou:
             case SnapshotScript::SidebarCollapsed:
             case SnapshotScript::SidebarTopTabs:
@@ -1606,6 +1623,15 @@ TEST_CASE("Chrome snapshots: every script on every row this process draws", "[di
         auto scene = ChromeSnapshotScene { variant };
         scene.show();
         REQUIRE(QTest::qWaitForWindowExposed(&scene.subject(), 3000));
+        if (variant.script == SnapshotScript::SidebarAttentionIdle)
+        {
+            auto const* action = scene.root().findChild<QQuickItem*>(QStringLiteral("sidebarFooterJump"));
+            REQUIRE(action != nullptr);
+            REQUIRE_FALSE(action->isEnabled());
+            auto const* label = scene.root().findChild<QQuickItem*>(QStringLiteral("sidebarFooterJumpLabel"));
+            REQUIRE(label != nullptr);
+            REQUIRE(label->property("text").toString() == QStringLiteral("No panes need attention"));
+        }
         auto const image = scene.grab();
         CHECK(scene.diagnostics().isEmpty());
         REQUIRE_FALSE(image.isNull());

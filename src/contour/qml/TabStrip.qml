@@ -36,6 +36,8 @@ Row {
     required property var controller
     // The ApplicationWindow, so a delegate can call restoreTerminalFocus() when a rename closes.
     required property var window
+    /// A workspace group already provides tab creation and its profile menu.
+    property bool suppressNewTab: false
 
     // The width the title bar leaves the tabs: its own width less the window controls, its chips, the drag
     // reserve and this strip's fixed parts (fixedWidth). Assigned by TitleBar.
@@ -603,7 +605,7 @@ Row {
     // ToolbarButton). A Loader, so the shape without it has no second "newTabButton" for a test to find.
     Loader {
         id: newTabLoader
-        active: !root.pill && chromeStyle.tabStyle.showsNewTabButton
+        active: !root.suppressNewTab && !root.pill && chromeStyle.tabStyle.showsNewTabButton
         y: root.joined ? root.joinedButtonY : 0
         height: root.joined ? chromeStyle.size.stripButton : root.height
         sourceComponent: ToolButton {
@@ -655,7 +657,7 @@ Row {
     Loader {
         id: newTabMenuLoader
         active: !root.pill && chromeStyle.layout.profileMenu === chromeStyle.layout.caret
-                && chromeStyle.tabStyle.showsNewTabButton
+                && !root.suppressNewTab && chromeStyle.tabStyle.showsNewTabButton
         y: root.joined ? root.joinedButtonY : 0
         height: root.joined ? chromeStyle.size.stripButton : root.height
         sourceComponent: ToolButton {

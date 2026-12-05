@@ -3796,12 +3796,16 @@ TEST_CASE("TerminalSessionManager: a configuration that fails to reload says so 
     contour::test::ScopedController const first { testApp.manager() };
     contour::test::ScopedController const second { testApp.manager() };
     auto const failure = QStringLiteral("Contour could not reload its configuration:");
+    auto firstShortcuts = QSignalSpy { &*first, &contour::window::WindowController::shortcutsChanged };
+    auto secondShortcuts = QSignalSpy { &*second, &contour::window::WindowController::shortcutsChanged };
 
     contour::test::writeConfigFile(testApp.configFile(), "profiles: [\n");
     REQUIRE_FALSE(testApp.manager().reloadAllSessions());
     CHECK(first->notices().bannerText().startsWith(failure));
     CHECK(second->notices().bannerText().startsWith(failure));
     CHECK(first->notices().bannerActionText() == "Show in Editor");
+    CHECK(firstShortcuts.empty());
+    CHECK(secondShortcuts.empty());
 
     // Its action opens the file it is about.
     first->notices().triggerBannerAction();
@@ -3814,6 +3818,8 @@ TEST_CASE("TerminalSessionManager: a configuration that fails to reload says so 
     REQUIRE(testApp.manager().reloadAllSessions());
     CHECK(first->notices().bannerText().isEmpty());
     CHECK(second->notices().bannerText().isEmpty());
+    CHECK(firstShortcuts.count() == 1);
+    CHECK(secondShortcuts.count() == 1);
 }
 
 // {{{ Secure input: a lock while the terminal hides typing, and the OS's secure keyboard entry
@@ -5432,13 +5438,13 @@ TEST_CASE("jumping to the next attention shows the pane in its workspace and mar
     REQUIRE(window->directorySource() != nullptr);
 
     // Nothing asks for the user: a jump changes nothing.
-    window->jumpToNextAttention();
+    REQUIRE(QMetaObject::invokeMethod(window.controller, "jumpToNextAttention"));
     CHECK(window->displayedWorkspace() == second);
 
     auto const key = manager.paneKeyOf(hidden->modelSessionId());
     std::ignore = window->tabAttention().noteBell(
         key, contour::platform::SessionVisibility::Hidden, contour::window::OutputOrigin::Live);
-    window->jumpToNextAttention();
+    REQUIRE(QMetaObject::invokeMethod(window.controller, "jumpToNextAttention"));
     CHECK(window->displayedWorkspace() == first);
     CHECK(window->tabAttention().of(key).bell == BellMark::None);
 

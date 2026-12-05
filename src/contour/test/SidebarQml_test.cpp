@@ -162,6 +162,7 @@ struct SidebarScene
     PaneTree paneTree = PaneTree::Leaf; ///< Whether the window shows a pane tree.
     /// The sidebar's width in logical pixels; the row's own default when unset.
     std::optional<int> width = std::nullopt;
+    std::optional<QFont> font = std::nullopt; ///< The chrome font, when testing non-default metrics.
     ClaudeTab claudeTab = ClaudeTab::OnePane; ///< Whether claude's tab is split.
     std::string billingTitle = "billing";     ///< The first workspace's name, which the location chip shows.
     int tabCount = 2;                         ///< How many tabs the window has.
@@ -239,7 +240,10 @@ struct SidebarWindow
         controller.setSidebarWorkspaceColorStyle(scene.workspaceColorStyle);
         controller.setSidebarRowSpacing(scene.rowSpacing);
 
-        root = contour::test::loadMainWindow(engine, controller, warnings, setupOf(scene.row, scene.motion));
+        auto setup = setupOf(scene.row, scene.motion);
+        if (scene.font)
+            setup.font = *scene.font;
+        root = contour::test::loadMainWindow(engine, controller, warnings, setup);
         if (scene.visibility == contour::config::SidebarVisibility::Shown)
             controller.showSidebar(scene.width.value_or(static_cast<int>(token("width"))));
         window = qobject_cast<QQuickWindow*>(root.get());
@@ -1111,24 +1115,13 @@ TEST_CASE("the chip shows the label and a marker when another workspace needs yo
     }
 }
 
-TEST_CASE("＋ triggers NewWorkspace (offscreen)", "[contour][gui][qml][sidebar]")
+TEST_CASE("the grouped workspace action creates a workspace (offscreen)", "[contour][gui][qml][sidebar]")
 {
     for (auto const row: drawnRows())
     {
         INFO("row " << static_cast<int>(row));
         auto scene = SidebarWindow { { .row = row } };
-        // The header bar's part above the sidebar holds it, or the sidebar's footer (a source list's, a
-        // navigation pane's, the cell tree's), or its own title row.
-        auto const inHeader = scene.token("titleInHeaderBar") != 0;
-        auto const inFooter = scene.token("addInFooter") != 0;
-        auto const name = [&] {
-            if (inHeader)
-                return QStringLiteral("headerNewWorkspaceButton");
-            if (inFooter)
-                return QStringLiteral("sidebarFooterNewWorkspaceButton");
-            return QStringLiteral("sidebarNewWorkspaceButton");
-        }();
-        auto* plus = scene.item(name);
+        auto* plus = scene.visibleItem(QStringLiteral("sidebarNewWorkspaceButton"));
         REQUIRE(plus != nullptr);
         CHECK(plus->isVisible());
         scene.click(*plus);
@@ -1330,7 +1323,7 @@ TEST_CASE("the chip names what the other workspaces ask (offscreen)",
     }
 }
 
-TEST_CASE("the + is in reach whether the header bar draws the title row or not (offscreen)",
+TEST_CASE("workspace creation stays in reach with or without a tab strip (offscreen)",
           "[contour][gui][qml][sidebar]")
 {
     for (auto const row: drawnRows())
@@ -1720,6 +1713,33 @@ TEST_CASE("the sidebar toggle stays at one spot while it hides and shows the sid
     }
 }
 
+TEST_CASE("the sidebar toggle stays keyboard reachable while hidden and shown (offscreen)",
+          "[contour][gui][qml][sidebar][workspacecontrols][reviewfix]")
+{
+    for (auto const row: drawnRows())
+    {
+        auto scene = SidebarWindow { { .row = row } };
+        scene.controller.toggleSidebar();
+        QCoreApplication::processEvents();
+        for (auto const key: { Qt::Key_Return, Qt::Key_Space, Qt::Key_Return, Qt::Key_Space })
+        {
+            auto* toggle = scene.visibleItem(QStringLiteral("sidebarToggle"));
+            REQUIRE(toggle != nullptr);
+            scene.controller.focusToolbarItem(0);
+            QCoreApplication::processEvents();
+            REQUIRE(toggle->hasActiveFocus());
+            CHECK(toggle->property("focusRingShown").toBool());
+            auto const wasShown = toggle->property("checked").toBool();
+            QTest::keyClick(scene.window, key);
+            QCoreApplication::processEvents();
+            auto* after = scene.visibleItem(QStringLiteral("sidebarToggle"));
+            REQUIRE(after != nullptr);
+            CHECK(after->property("checked").toBool() != wasShown);
+            CHECK((scene.item(QStringLiteral("sidebar")) != nullptr) != wasShown);
+        }
+    }
+}
+
 TEST_CASE("the Terminal row's sidebar toggle is whole cells wide (offscreen)", "[contour][gui][qml][sidebar]")
 {
     if (!std::ranges::contains(drawnRows(), ChromeStyle::Terminal))
@@ -1734,8 +1754,7 @@ TEST_CASE("the Terminal row's sidebar toggle is whole cells wide (offscreen)", "
     CHECK(std::abs(std::remainder(sceneRectOf(*toggle).x(), cell)) < 0.01);
 }
 
-TEST_CASE("the sidebar's header is the title bar's, its buttons excepted (offscreen)",
-          "[contour][gui][qml][sidebar]")
+TEST_CASE("empty sidebar headings retain window gestures (offscreen)", "[contour][gui][qml][sidebar]")
 {
     for (auto const row: drawnRows())
     {
@@ -1783,29 +1802,6 @@ TEST_CASE("the sidebar's header is the title bar's, its buttons excepted (offscr
             dragFrom(*scene.window, behindLights);
             CHECK(activations.count() > activationsBefore);
         }
-
-        // Its buttons keep their clicks: a drag that starts on one moves no window.
-        auto const activationsBefore = activations.count();
-        auto buttons = std::vector<QQuickItem*> {};
-        for (auto const& name:
-             { inHeader ? QStringLiteral("headerNewWorkspaceButton")
-                        : QStringLiteral("sidebarNewWorkspaceButton"),
-               inHeader ? QStringLiteral("headerSidebarFilterButton") : QStringLiteral("sidebarFilterButton"),
-               QStringLiteral("sidebarToggle") })
-            if (auto* button = SidebarWindow::findNamed(*header, name);
-                button != nullptr && button->isVisible())
-                buttons.push_back(button);
-        // The filter button stands in the title row on every row; the "+" and the toggle only on some.
-        REQUIRE_FALSE(buttons.empty());
-        for (auto* button: buttons)
-        {
-            INFO(button->objectName().toStdString());
-            dragFrom(*scene.window, sceneRectOf(*button).center().toPoint());
-            CHECK(activations.count() == activationsBefore);
-        }
-        scene.click(*buttons.front());
-        CHECK((scene.controller.newWorkspaces == 1
-               || scene.item(QStringLiteral("sidebarFilterField"))->isVisible()));
 
         // Last, since the menu it opens takes the pointer.
         QTest::mouseClick(scene.window, Qt::RightButton, Qt::NoModifier, onTitle);
@@ -1888,16 +1884,14 @@ TEST_CASE("the keyboard is back on its row once the row's menu closes (offscreen
     }
 }
 
-TEST_CASE("the filter button opens the filter, its hint drawn past the caret (offscreen)",
+TEST_CASE("the filter button toggles and clears the filter, its hint drawn past the caret (offscreen)",
           "[contour][gui][qml][sidebar]")
 {
     for (auto const row: drawnRows())
     {
         INFO("row " << static_cast<int>(row));
         auto scene = SidebarWindow { { .row = row } };
-        auto const inHeader = scene.token("titleInHeaderBar") != 0;
-        auto* button = scene.visibleItem(inHeader ? QStringLiteral("headerSidebarFilterButton")
-                                                  : QStringLiteral("sidebarFilterButton"));
+        auto* button = scene.visibleItem(QStringLiteral("sidebarFilterButton"));
         REQUIRE(button != nullptr);
         scene.click(*button);
         auto* field = scene.item(QStringLiteral("sidebarFilterField"));
@@ -1911,7 +1905,173 @@ TEST_CASE("the filter button opens the filter, its hint drawn past the caret (of
         QTest::keyClick(scene.window, 'b');
         CHECK_FALSE(hint->isVisible());
         CHECK(scene.controller.sidebarModel().isFiltered());
+        CHECK(button->property("checked").toBool());
+        scene.click(*button);
+        CHECK_FALSE(field->isVisible());
+        CHECK(field->property("text").toString().isEmpty());
+        CHECK_FALSE(scene.controller.sidebarModel().isFiltered());
+        CHECK_FALSE(button->property("checked").toBool());
+        scene.click(*button);
+        CHECK(field->isVisible());
     }
+}
+
+TEST_CASE("the filter command preserves and refocuses a query while the button toggles it (offscreen)",
+          "[contour][gui][qml][sidebar][reviewfix]")
+{
+    for (auto const row: drawnRows())
+        for (auto const tabBar:
+             { contour::config::TabBarVisibility::Always, contour::config::TabBarVisibility::Never })
+        {
+            auto scene = SidebarWindow {
+                { .row = row, .placement = contour::config::TabPlacement::Top, .tabBar = tabBar }
+            };
+            // The command must first make a hidden sidebar exist, then open its filter.
+            scene.controller.toggleSidebar();
+            QCoreApplication::processEvents();
+            REQUIRE(scene.item(QStringLiteral("sidebar")) == nullptr);
+            scene.controller.openSidebarFilter();
+            QCoreApplication::processEvents();
+            auto* field = scene.visibleItem(QStringLiteral("sidebarFilterField"));
+            REQUIRE(field != nullptr);
+            REQUIRE(field->hasActiveFocus());
+            for (auto const key: std::string_view { "bill" })
+                QTest::keyClick(scene.window, key);
+            REQUIRE(scene.controller.sidebarModel().isFiltered());
+            QTest::keyClick(scene.window, Qt::Key_Down);
+            REQUIRE_FALSE(field->hasActiveFocus());
+            for (auto const attempt: { 0, 1 })
+            {
+                INFO("command invocation " << attempt);
+                scene.controller.openSidebarFilter();
+                QCoreApplication::processEvents();
+                CHECK(field->isVisible());
+                CHECK(field->hasActiveFocus());
+                CHECK(field->property("text").toString() == QStringLiteral("bill"));
+                CHECK(scene.controller.sidebarModel().isFiltered());
+            }
+            auto* button = scene.visibleItem(QStringLiteral("sidebarFilterButton"));
+            REQUIRE(button != nullptr);
+            scene.click(*button);
+            CHECK_FALSE(field->isVisible());
+            CHECK(field->property("text").toString().isEmpty());
+            CHECK_FALSE(scene.controller.sidebarModel().isFiltered());
+            scene.click(*button);
+            CHECK(field->isVisible());
+            CHECK(field->hasActiveFocus());
+        }
+}
+
+TEST_CASE("the sidebar creates tabs separately from workspaces (offscreen)", "[contour][gui][qml][sidebar]")
+{
+    for (auto const row: drawnRows())
+    {
+        auto scene = SidebarWindow { { .row = row } };
+        auto* button = scene.visibleItem(QStringLiteral("sidebarNewTabButton"));
+        REQUIRE(button != nullptr);
+        scene.controller.calls.clear();
+        scene.click(*button);
+        CHECK(scene.controller.calls.contains(QStringLiteral("createNewTab")));
+        CHECK(scene.controller.newWorkspaces == 0);
+    }
+}
+
+TEST_CASE("workspace actions stay together beside the titlebar toggle on every row (offscreen)",
+          "[contour][gui][qml][sidebar][workspacecontrols]")
+{
+    for (auto const row: drawnRows())
+        for (auto const placement:
+             { contour::config::TabPlacement::Sidebar, contour::config::TabPlacement::Top })
+        {
+            INFO("row " << static_cast<int>(row) << ", placement " << static_cast<int>(placement));
+            auto scene = SidebarWindow { { .row = row, .placement = placement } };
+            auto const* band = scene.visibleItem(QStringLiteral("titleBar"));
+            auto const* sidebar = scene.visibleItem(QStringLiteral("sidebar"));
+            REQUIRE(band != nullptr);
+            REQUIRE(sidebar != nullptr);
+            auto const bandRect = sceneRectOf(*band);
+            CHECK(sceneRectOf(*sidebar).top() >= bandRect.bottom());
+            auto const* toggle = scene.visibleItem(QStringLiteral("sidebarToggle"));
+            REQUIRE(toggle != nullptr);
+            auto previous = sceneRectOf(*toggle);
+            for (auto const* name:
+                 { "sidebarNewTabButton", "sidebarNewWorkspaceButton", "sidebarFilterButton" })
+            {
+                auto const* button = scene.visibleItem(QString::fromLatin1(name));
+                REQUIRE(button != nullptr);
+                auto const rect = sceneRectOf(*button);
+                CHECK(bandRect.contains(rect));
+                CHECK(rect.center().y() == Catch::Approx(previous.center().y()));
+                CHECK(rect.left() >= previous.right());
+                previous = rect;
+            }
+            CHECK(scene.visibleItem(QStringLiteral("headerNewTab")) == nullptr);
+            CHECK(scene.visibleItem(QStringLiteral("newTabButton")) == nullptr);
+            CHECK(scene.item(QStringLiteral("sidebarFooterNewWorkspaceButton")) == nullptr);
+        }
+}
+
+TEST_CASE("the grouped New tab profile menu is anchored to its button (offscreen)",
+          "[contour][gui][qml][sidebar][workspacecontrols]")
+{
+    for (auto const row: drawnRows())
+    {
+        auto scene = SidebarWindow { { .row = row } };
+        auto* button = scene.visibleItem(QStringLiteral("sidebarNewTabButton"));
+        REQUIRE(button != nullptr);
+        QSignalSpy const windowMenus(&scene.controller, SIGNAL(titleBarContextMenuRequested()));
+        QTest::mouseClick(
+            scene.window, Qt::RightButton, Qt::NoModifier, sceneRectOf(*button).center().toPoint());
+        QCoreApplication::processEvents();
+        CHECK(scene.controller.newTabMenuOpenings == 1);
+        CHECK(windowMenus.empty());
+        auto* menu = scene.root->findChild<QObject*>(QStringLiteral("newTabMenu"));
+        REQUIRE(menu != nullptr);
+        REQUIRE(QTest::qWaitFor([&] { return menu->property("opened").toBool(); }, 2000));
+        CHECK(menu->property("parent").value<QQuickItem*>() == button);
+        CHECK(menu->property("y").toReal() >= button->height());
+    }
+}
+
+TEST_CASE("the workspace group moves into the sidebar header when the band is hidden (offscreen)",
+          "[contour][gui][qml][sidebar][workspacecontrols]")
+{
+    auto fallbacks = 0;
+    auto font = QGuiApplication::font();
+    // Cell widths and line heights need not have the same ratio on every host font.
+    font.setStretch(GENERATE(100, 200));
+    for (auto const row:
+         { ChromeStyle::MacOS, ChromeStyle::Fluent, ChromeStyle::ContourLinux, ChromeStyle::Terminal })
+    {
+        auto scene = SidebarWindow { { .row = row,
+                                       .placement = contour::config::TabPlacement::Top,
+                                       .tabBar = contour::config::TabBarVisibility::Never,
+                                       .font = font } };
+        auto const* band = scene.item(QStringLiteral("titleBar"));
+        REQUIRE(band != nullptr);
+        if (band->isVisible())
+            continue;
+        ++fallbacks;
+        auto const* header = scene.visibleItem(QStringLiteral("sidebarTitleRow"));
+        REQUIRE(header != nullptr);
+        auto const headerRect = sceneRectOf(*header);
+        for (auto const* name:
+             { "sidebarToggle", "sidebarNewTabButton", "sidebarNewWorkspaceButton", "sidebarFilterButton" })
+        {
+            auto* button = scene.visibleItem(QString::fromLatin1(name));
+            REQUIRE(button != nullptr);
+            auto const buttonRect = sceneRectOf(*button);
+            INFO("row=" << static_cast<int>(row) << " button=" << name << " header=" << headerRect.x() << ','
+                        << headerRect.y() << ',' << headerRect.width() << ',' << headerRect.height()
+                        << " button=" << buttonRect.x() << ',' << buttonRect.y() << ',' << buttonRect.width()
+                        << ',' << buttonRect.height());
+            CHECK(headerRect.contains(buttonRect));
+        }
+        scene.controller.calls.clear();
+        scene.click(*scene.visibleItem(QStringLiteral("sidebarNewTabButton")));
+        CHECK(scene.controller.calls.contains(QStringLiteral("createNewTab")));
+    }
+    CHECK(fallbacks > 0);
 }
 
 TEST_CASE("the sidebar's buttons are icons in an icon bar, and the + is not the new tab's (offscreen)",
@@ -1931,7 +2091,7 @@ TEST_CASE("the sidebar's buttons are icons in an icon bar, and the + is not the 
             case ChromeStyle::ContourLinux: {
                 // The header bar's icons, themed, as its own items are.
                 CHECK(toggle->property("iconName").toString() == QStringLiteral("sidebar-show-symbolic"));
-                auto const* plus = scene.visibleItem(QStringLiteral("headerNewWorkspaceButton"));
+                auto const* plus = scene.visibleItem(QStringLiteral("sidebarNewWorkspaceButton"));
                 REQUIRE(plus != nullptr);
                 CHECK(plus->property("iconName").toString() == QStringLiteral("folder-new-symbolic"));
                 CHECK_FALSE(iconOf(*plus).isEmpty());
@@ -2049,6 +2209,64 @@ TEST_CASE("the footer leaves out counts that are zero (offscreen)", "[contour][g
     }
 }
 
+TEST_CASE("the footer names its attention action and disables it when no pane qualifies (offscreen)",
+          "[contour][gui][qml][sidebar][attentionux]")
+{
+    for (auto const row: drawnRows())
+    {
+        auto scene = SidebarWindow { { .row = row } };
+        auto* action = scene.item(QStringLiteral("sidebarFooterJump"));
+        auto* label = scene.item(QStringLiteral("sidebarFooterJumpLabel"));
+        auto* chord = scene.item(QStringLiteral("sidebarFooterChord"));
+        REQUIRE(action != nullptr);
+        REQUIRE(label != nullptr);
+        REQUIRE(chord != nullptr);
+        CHECK(action->isEnabled());
+        CHECK(label->property("text").toString() == QStringLiteral("Next needing attention"));
+        auto const* accessible = accessibleOf(*action);
+        REQUIRE(accessible != nullptr);
+        CHECK(accessible->property("role").toInt() == QAccessible::Button);
+        CHECK(accessible->property("description").toString().contains(QStringLiteral("Ordinary output")));
+        scene.click(*action);
+        CHECK(scene.controller.attentionJumps == 1);
+        scene.controller.focusToolbarItem(scene.controller.reportedToolbarItems - 1);
+        QCoreApplication::processEvents();
+        CHECK(action->hasActiveFocus());
+        for (auto const key: { Qt::Key_Return, Qt::Key_Space })
+            QTest::keyClick(scene.window, key);
+        CHECK(scene.controller.attentionJumps == 3);
+
+        auto& pane = scene.controller.sidebarSource().listed.workspaces.front().tabs.front().panes.front();
+        pane.status.clear();
+        scene.controller.sidebarModel().refreshNow();
+        QCoreApplication::processEvents();
+        CHECK_FALSE(action->isEnabled());
+        CHECK_FALSE(chord->isVisible());
+        CHECK(label->property("text").toString() == QStringLiteral("No panes need attention"));
+        scene.click(*action);
+        CHECK(scene.controller.attentionJumps == 3);
+
+        // Disabled actions still explain themselves and expose the configured shortcut.
+        scene.hover(*action);
+        auto* tip = scene.root->findChild<QObject*>(QStringLiteral("sidebarFooterJumpToolTip"));
+        REQUIRE(tip != nullptr);
+        REQUIRE(QTest::qWaitFor([&] { return tip->property("visible").toBool(); }, 2000));
+        CHECK(tip->property("shownShortcut").toString() == chord->property("text").toString());
+        CHECK_FALSE(tip->property("shownShortcut").toString().isEmpty());
+        scene.controller.chords = contour::command::ChordIndex {};
+        emit scene.controller.shortcutsChanged();
+        QCoreApplication::processEvents();
+        CHECK(tip->property("shownShortcut").toString().isEmpty());
+
+        pane.status = { recordOf(vtbackend::ProgramState::Done) };
+        scene.controller.sidebarModel().setFilter(QStringLiteral("nothing matches"));
+        scene.controller.sidebarModel().refreshNow();
+        QCoreApplication::processEvents();
+        CHECK(action->isEnabled());
+        CHECK(label->property("text").toString() == QStringLiteral("Next needing attention"));
+    }
+}
+
 TEST_CASE("the chip drops its workspaces down below itself (offscreen)", "[contour][gui][qml][sidebar]")
 {
     for (auto const row: drawnRows())
@@ -2105,7 +2323,8 @@ TEST_CASE("the selection is inset alike on both sides and keeps the row's traili
     }
 }
 
-TEST_CASE("the footer names its chord in the row's own notation (offscreen)", "[contour][gui][qml][sidebar]")
+TEST_CASE("the footer follows shortcut rebinding and unbinding in the row's own notation (offscreen)",
+          "[contour][gui][qml][sidebar]")
 {
     for (auto const row: drawnRows())
     {
@@ -2124,6 +2343,21 @@ TEST_CASE("the footer names its chord in the row's own notation (offscreen)", "[
               == (row == ChromeStyle::MacOS ? QStringLiteral("⌃⇧J") : QStringLiteral("Ctrl+Shift+J")));
         CHECK(chord->property("text").toString() == expected);
         CHECK(chord->isVisible());
+        scene.controller.chords = contour::command::ChordIndex {};
+        scene.controller.chords->emplace(
+            "JumpToNextAttention",
+            contour::command::ShortcutChord { .modifiers = vtbackend::Modifiers { vtbackend::Modifier::Alt },
+                                              .input = contour::command::ShortcutInput { U'K' } });
+        emit scene.controller.shortcutsChanged();
+        QCoreApplication::processEvents();
+        CHECK(chord->property("text").toString()
+              == QString::fromStdString(
+                  contour::command::shortcutText(scene.controller.chords->at("JumpToNextAttention"), style)));
+        scene.controller.chords->clear();
+        emit scene.controller.shortcutsChanged();
+        QCoreApplication::processEvents();
+        CHECK(chord->property("text").toString().isEmpty());
+        CHECK_FALSE(chord->isVisible());
     }
 }
 
@@ -2166,7 +2400,10 @@ TEST_CASE("at the narrowest sidebar the footer keeps its counts whole, in fewer 
             else if (chord->isVisible())
             {
                 CHECK(text == QStringLiteral("1 needs you · 1 working"));
-                CHECK(counts->x() + counts->property("implicitWidth").toReal() <= chord->x() + 0.5);
+                auto const* label = scene.item(QStringLiteral("sidebarFooterJumpLabel"));
+                REQUIRE(label != nullptr);
+                CHECK_FALSE(label->property("truncated").toBool());
+                CHECK(sceneRectOf(*label).right() <= sceneRectOf(*chord).left());
             }
         }
     }
@@ -2442,12 +2679,14 @@ TEST_CASE("every sidebar control's tooltip names the chord its action is bound t
     constexpr auto Rebound =
         std::string_view { "  - { mods: [Primary, Alt], key: 'B', action: ToggleSidebar }\n"
                            "  - { mods: [Primary, Alt], key: 'N', action: NewWorkspace }\n"
-                           "  - { mods: [Primary, Alt], key: 'F', action: FilterWorkspaces }\n" };
+                           "  - { mods: [Primary, Alt], key: 'F', action: FilterWorkspaces }\n"
+                           "  - { mods: [Primary, Alt], key: 'T', action: CreateNewTab }\n" };
     using contour::window::SidebarControl;
     using vtbackend::Modifier;
     // In SidebarControl order, as the expected chords below are.
-    constexpr auto Controls =
-        std::array { SidebarControl::Toggle, SidebarControl::NewWorkspace, SidebarControl::Filter };
+    constexpr auto Controls = std::array {
+        SidebarControl::Toggle, SidebarControl::NewWorkspace, SidebarControl::Filter, SidebarControl::NewTab
+    };
 
     for (auto const row: drawnRows())
         for (auto const visibility:
@@ -2483,12 +2722,20 @@ TEST_CASE("every sidebar control's tooltip names the chord its action is bound t
                 return control->property("control").toString() == QStringLiteral("toggle");
             }));
 
-            for (auto const& [mapping, toggle, newWorkspace, filter]:
-                 { std::tuple { Predating, toggleDefault, newWorkspaceDefault, QString {} },
+            for (auto const& [mapping, toggle, newWorkspace, filter, newTab]:
+                 { std::tuple { Predating,
+                                toggleDefault,
+                                newWorkspaceDefault,
+                                QString {},
+                                spelled(row == ChromeStyle::MacOS
+                                            ? vtbackend::Modifiers { Modifier::Super }
+                                            : vtbackend::Modifiers { Modifier::Control, Modifier::Shift },
+                                        U'T') },
                    std::tuple { Rebound,
                                 spelled(primaryAlt, U'B'),
                                 spelled(primaryAlt, U'N'),
-                                spelled(primaryAlt, U'F') } })
+                                spelled(primaryAlt, U'F'),
+                                spelled(primaryAlt, U'T') } })
             {
                 scene.controller.chords = contour::command::chordIndex(bindingsOf(row, mapping));
                 for (auto* control: controls)
@@ -2504,7 +2751,7 @@ TEST_CASE("every sidebar control's tooltip names the chord its action is bound t
                     CHECK(control->property("toolTipCommand").toString().toStdString()
                           == contour::window::sidebarControlCommand(*which));
                     auto const expected =
-                        std::array { toggle, newWorkspace, filter }[static_cast<std::size_t>(*which)];
+                        std::array { toggle, newWorkspace, filter, newTab }[static_cast<std::size_t>(*which)];
                     auto const* tip = openToolTipOf(*scene.window, *control);
                     CHECK_FALSE(tip->property("text").toString().isEmpty());
                     CHECK(tip->property("shownShortcut").toString().toStdString() == expected.toStdString());
@@ -3047,9 +3294,20 @@ TEST_CASE("a shown sidebar's daemon control is in the chrome's keyboard walk, an
     auto* chip = sidebarDaemonChipOf(scene);
     REQUIRE(chip != nullptr);
 
-    // The walk counts it, and its first stop is the control at the window's leading end.
-    CHECK(scene.controller.reportedToolbarItems >= 1);
-    scene.controller.focusToolbarItem(0);
+    // The shared four-button group leads the walk; the daemon control follows it.
+    REQUIRE(scene.controller.reportedToolbarItems >= 5);
+    auto index = 0;
+    for (auto const* name:
+         { "sidebarToggle", "sidebarNewTabButton", "sidebarNewWorkspaceButton", "sidebarFilterButton" })
+    {
+        auto* button = scene.visibleItem(QString::fromLatin1(name));
+        REQUIRE(button != nullptr);
+        scene.controller.focusToolbarItem(index++);
+        QCoreApplication::processEvents();
+        CHECK(button->hasActiveFocus());
+        CHECK(button->property("focusRingShown").toBool());
+    }
+    scene.controller.focusToolbarItem(4);
     QCoreApplication::processEvents();
     CHECK(chip->hasActiveFocus());
     CHECK(chip->property("focusRingShown").toBool());
@@ -3139,14 +3397,8 @@ TEST_CASE("in process a shown sidebar keeps its heading and carries no daemon co
     auto* title = scene.visibleItem(QStringLiteral("sidebarTitle"));
     if (title == nullptr)
         title = scene.visibleItem(QStringLiteral("headerSidebarTitle"));
-    // macOS leaves the row unnamed (no heading to replace); the others read "Workspaces".
-    if (row == ChromeStyle::MacOS)
-        CHECK(title == nullptr);
-    else
-    {
-        REQUIRE(title != nullptr);
-        CHECK(title->property("text").toString() == QStringLiteral("Workspaces"));
-    }
+    REQUIRE(title != nullptr);
+    CHECK(title->property("text").toString() == QStringLiteral("Workspaces"));
 }
 
 TEST_CASE("with no band, a shown sidebar's daemon control is the one place that names the daemon (offscreen)",
