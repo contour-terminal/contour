@@ -2886,8 +2886,9 @@ void Terminal::recordInFlightTail(std::string_view consumed)
         return;
     }
 
-    // Too long to keep: dropped, and so is a handover until the sequence ends.
-    if (inFlight > _settings.inFlightTailLimit) [[unlikely]]
+    // Too long to keep, or not to be replayed: dropped, and so is a handover until the sequence ends.
+    if (inFlight > _settings.inFlightTailLimit || _inFlightTailReplayability == TailReplayability::Forbidden)
+        [[unlikely]]
     {
         std::string {}.swap(_inFlightTail);
         _inFlightTailCompleteness = TailCompleteness::Overflowed;
@@ -8563,6 +8564,11 @@ void Terminal::hardReset()
     // @see Screen_context_test.cpp, "osc3008 survives a hard reset".
 
     resetColorPalette();
+
+    // The sixel color registers are shared between images, so what one defined would otherwise outlive RIS.
+    // DECSTR leaves them.
+    _sixelColorPalette->setSize(_maxSixelColorRegisters);
+    (*_sixelColorPalette).reset();
 
     // A hard reset (RIS) clears the application-assigned window-frame/tab color (DECAC item 2). The
     // frame color is not part of the color palette, so it must be reset explicitly. (Soft reset

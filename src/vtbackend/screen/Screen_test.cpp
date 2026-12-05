@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <vtbackend/core/Primitives.hpp>
+#include <vtbackend/graphics/SixelParser.hpp>
 #include <vtbackend/input/InputGenerator.hpp>
 #include <vtbackend/screen/Screen.hpp>
 #include <vtbackend/screen/ScreenTestFixtures.hpp>
@@ -24,6 +25,7 @@
 #include <format>
 #include <ranges>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -5111,7 +5113,7 @@ std::string chessBoardEndingInItsLastBand()
 /// New Line.
 std::string sixelOfHeight(int height)
 {
-    auto sixel = std::string { "\033Pq\"1;1#0;2;0;0;0#0" };
+    auto sixel = std::string { "\033P0;1q\"1;1#0;2;0;0;0#0" };
     for (auto const band: std::views::iota(0, (height + 5) / 6))
     {
         auto const bits = std::min(6, height - (band * 6));
@@ -5248,25 +5250,775 @@ TEST_CASE("Sixel.cursor_after_a_scrolling_image_is_on_its_last_band", "[screen][
 
     SECTION("last band inside the image")
     {
+        // Pixels 96 to 101, of which the last two are below the image's last row: the page scrolls once
+        // more for them, and the row that exposes is filled with the background.
         auto const outcome = draw(chessBoardEndingInItsLastBand());
-        CHECK(outcome.cursor == BottomLeft);
-        CHECK(outcome.imageRowOnLine7 == LineOffset(9));
+        CHECK(outcome.cursor == CellLocation { .line = LineOffset(6), .column = ColumnOffset(0) });
+        CHECK(outcome.imageRowOnLine6 == LineOffset(9));
+        CHECK_FALSE(outcome.imageRowOnLine7.has_value()); // erased
     }
     SECTION("a trailing Graphics New Line scrolls once more to start its band")
     {
         auto const outcome = draw(ChessBoard);
         CHECK(outcome.cursor == BottomLeft);
         CHECK(outcome.imageRowOnLine6 == LineOffset(9));
+        CHECK_FALSE(outcome.imageRowOnLine7.has_value()); // erased
+    }
+    SECTION("a height that is only declared does not scroll")
+    {
+        // One band of data in an image declared 100 pixels tall: only the sixel active position scrolls the
+        // page, and it stays on the first row. The background is drawn down to the bottom margin.
+        auto const outcome = draw("\033Pq\"1;1;10;100#1~~~~~~~~~~\033\\"sv);
+        CHECK(outcome.cursor == CellLocation { .line = LineOffset(5), .column = ColumnOffset(0) });
+        CHECK_FALSE(outcome.imageRowOnLine6.has_value()); // erased
         CHECK_FALSE(outcome.imageRowOnLine7.has_value());
     }
-    SECTION("a last band scrolled off the top leaves the cursor on the page's first row")
+}
+
+TEST_CASE("Sixel.scrolling_makes_room_for_the_whole_last_band", "[screen][sixel]")
+{
+    // How far the page scrolled, and where the cursor is, once @p sixel was drawn from @p line (1-based)
+    // of an 8-line page. A marker right of the image is what is followed.
+    struct Outcome
     {
-        // One band of data in an image declared 100 pixels tall: the band starts on the image's first
-        // row, which scrolling has moved two lines above the page.
-        auto const outcome = draw("\033Pq\"1;1;10;100#1~~~~~~~~~~\033\\"sv);
-        CHECK(outcome.cursor == CellLocation { .line = LineOffset(0), .column = ColumnOffset(0) });
-        CHECK(outcome.imageRowOnLine7 == LineOffset(9));
+        int scrolled = 0;
+        CellLocation cursor;
+        bool hasImage = false;
+    };
+    auto const draw = [](int cellHeight,
+                         int line,
+                         std::string_view sixel,
+                         std::string_view setup = "",
+                         std::string_view beforeSixel = "") {
+        auto mock = MockTerm { PageSize { LineCount(8), ColumnCount(12) }, LineCount(20) };
+        mock.terminal.setCellPixelSize(ImageSize { Width(10), Height::cast_from(cellHeight) });
+        auto& screen = mock.terminal.primaryScreen();
+        mock.writeToScreen(setup);
+        mock.writeToScreen(std::format("\033[{};12HA\033[{};1H", line, line));
+        mock.writeToScreen(beforeSixel);
+        mock.writeToScreen(sixel);
+        auto const candidates = std::views::iota(0, 12);
+        auto const found = std::ranges::find_if(candidates, [&](int scrolled) {
+            return screen.at(LineOffset(line - 1 - scrolled), ColumnOffset(11)).toUtf8() == "A";
+        });
+        REQUIRE(found != candidates.end());
+        auto const& cursor = screen.cursor().position;
+        return Outcome { .scrolled = *found,
+                         .cursor = cursor,
+                         .hasImage = screen.at(cursor.line, ColumnOffset(0)).imageFragment() != nullptr };
+    };
+    auto const at = [](int line) {
+        return CellLocation { .line = LineOffset(line), .column = ColumnOffset(0) };
+    };
+
+    SECTION("a last band only partly painted")
+    {
+        // 20 pixels in one 20-pixel row, but the last band ends at 24. It starts at 18, on the first row.
+        auto const outcome = draw(20, 8, sixelOfHeight(20));
+        CHECK(outcome.scrolled == 1);
+        CHECK(outcome.cursor == at(6));
     }
+    SECTION("a last band that fits exactly does not scroll")
+    {
+        auto const outcome = draw(6, 7, sixelOfHeight(12));
+        CHECK(outcome.scrolled == 0);
+        CHECK(outcome.cursor == at(7));
+    }
+    SECTION("an image elsewhere on the page does not scroll")
+    {
+        CHECK(draw(20, 7, sixelOfHeight(20)).scrolled == 0);
+    }
+    SECTION("a transparent image's trailing band")
+    {
+        // The band at 6 does not fit, so the page scrolls until it does with a pixel to spare: two rows.
+        auto const outcome = draw(6, 8, "\033P0;1q\"1;1#1~-\033\\");
+        CHECK(outcome.scrolled == 2);
+        CHECK(outcome.cursor == at(6));
+    }
+    SECTION("inside a scroll region")
+    {
+        auto const outcome = draw(20, 6, sixelOfHeight(20), "\033[2;6r");
+        CHECK(outcome.scrolled == 1);
+        CHECK(outcome.cursor == at(4));
+    }
+    SECTION("in origin mode, inside a scroll region")
+    {
+        // Line 5 of the region is line 6 of the page.
+        auto const outcome = draw(20, 6, sixelOfHeight(20), "\033[2;6r", "\033[?6h\033[5;1H");
+        CHECK(outcome.scrolled == 1);
+        CHECK(outcome.cursor == at(4));
+    }
+    SECTION("below the scroll region nothing is drawn")
+    {
+        auto const outcome = draw(20, 8, sixelOfHeight(20), "\033[2;6r");
+        CHECK(outcome.scrolled == 0);
+        CHECK(outcome.cursor == at(7));
+        CHECK_FALSE(outcome.hasImage);
+    }
+    SECTION("DECSDM does not scroll")
+    {
+        CHECK(draw(20, 8, sixelOfHeight(20), "\033[?80h").scrolled == 0);
+    }
+}
+
+namespace
+{
+/// What the pixel at @p x, @p y of the page shows of an image, if any.
+std::optional<RGBAColor> imagePixel(MockTerm<vtpty::MockPty>& mock, int x, int y)
+{
+    auto const cellSize = mock.terminal.cellPixelSize();
+    auto const width = unbox<int>(cellSize.width);
+    auto const height = unbox<int>(cellSize.height);
+    auto const fragment = mock.terminal.primaryScreen()
+                              .at(LineOffset::cast_from(y / height), ColumnOffset::cast_from(x / width))
+                              .imageFragment();
+    if (!fragment)
+        return std::nullopt;
+    auto const data = fragment->data();
+    auto const offset =
+        ((static_cast<size_t>(y % height) * static_cast<size_t>(width)) + static_cast<size_t>(x % width)) * 4;
+    if (data.at(offset + 3) == 0)
+        return std::nullopt;
+    return RGBAColor { data[offset], data[offset + 1], data[offset + 2], data[offset + 3] };
+}
+
+auto constexpr SixelRed = RGBAColor { 255, 0, 0, 255 };
+auto constexpr SixelGreen = RGBAColor { 0, 255, 0, 255 };
+} // namespace
+
+TEST_CASE("Sixel.a_requested_background_erases", "[screen][sixel]")
+{
+    // A page of text on a colored background, and a green image in one corner.
+    auto mock = MockTerm { PageSize { LineCount(4), ColumnCount(6) } };
+    mock.terminal.setCellPixelSize(ImageSize { Width(10), Height(20) });
+    auto& screen = mock.terminal.primaryScreen();
+    for (auto const line: std::views::iota(1, 5))
+        mock.writeToScreen(std::format("\033[{};1H\033[41mABCDEF", line));
+    mock.writeToScreen("\033[2;2H\033P9;1q#0;2;0;100;0!10~\033\\\033[H");
+    // E for erased, I for an image over erased, i for one over text, t for text.
+    auto const page = [&] {
+        auto result = std::string {};
+        for (auto const line: std::views::iota(0, 4))
+        {
+            for (auto const column: std::views::iota(0, 6))
+            {
+                auto const cell = screen.at(LineOffset(line), ColumnOffset(column));
+                auto const isErased =
+                    cell.toUtf8().empty() && cell.graphicsAttributes() == GraphicsAttributes {};
+                if (cell.imageFragment())
+                    result += isErased ? 'I' : 'i';
+                else
+                    result += isErased ? 'E' : 't';
+            }
+            result += '/';
+        }
+        return result;
+    };
+    REQUIRE(page() == "tttttt/titttt/tttttt/tttttt/");
+
+    SECTION("by P2 of 0, 2 or omitted")
+    {
+        auto const* const requested = GENERATE("", "0", "0;0", "0;2", ";", "9;0;0");
+        CAPTURE(requested);
+        mock.writeToScreen(std::format("\033P{}q\"1;1;20;40#1!10~\033\\", requested));
+        CHECK(page() == "IEtttt/EEtttt/tttttt/tttttt/");
+    }
+    SECTION("to the edges without a size")
+    {
+        mock.writeToScreen("\033P9q#1~\033\\");
+        CHECK(page() == "IEEEEE/EEEEEE/EEEEEE/EEEEEE/");
+    }
+    SECTION("from where the first sixel arrives")
+    {
+        mock.writeToScreen("\033Pq\"4;1-\"1;1;20;36#1~\033\\");
+        CHECK(page() == "tttttt/iitttt/EEtttt/tttttt/");
+        CHECK(imagePixel(mock, 12, 23) == SixelGreen);
+        CHECK(imagePixel(mock, 12, 24) == std::nullopt);
+    }
+    SECTION("not by P2 of 1")
+    {
+        mock.writeToScreen("\033P9;1q\"1;1;20;40#1!10~\033\\");
+        CHECK(page() == "ittttt/titttt/tttttt/tttttt/");
+    }
+    SECTION("the text of cells it covers wholly, the pixels of others")
+    {
+        mock.writeToScreen("\033P9;0q\"1;1;15;23#1~\033\\");
+        CHECK(page() == "Ittttt/titttt/tttttt/tttttt/");
+        CHECK(imagePixel(mock, 14, 22) == std::nullopt);
+        CHECK(imagePixel(mock, 15, 22) == SixelGreen);
+        CHECK(imagePixel(mock, 14, 23) == SixelGreen);
+    }
+    SECTION("text an earlier image hid, along with a part of that")
+    {
+        mock.writeToScreen("\033[H\033P9;1q#1!20~-!20~-!20~-!20^\033\\");
+        CHECK(page() == "iitttt/iitttt/tttttt/tttttt/");
+        auto const* const painted = GENERATE("?", "@");
+        mock.writeToScreen(std::format("\033[H\033P9;0q\"1;1;15;10#1{}\033\\", painted));
+        CHECK(page() == "IItttt/iitttt/tttttt/tttttt/");
+        CHECK(imagePixel(mock, 14, 9) == std::nullopt);
+        CHECK(imagePixel(mock, 15, 9).has_value());
+        CHECK(imagePixel(mock, 14, 10).has_value());
+    }
+    SECTION("but not text behind opaque pixels")
+    {
+        mock.writeToScreen("\033P9;0q\"1;1;10;20#1!10~-!10~-!10~-!10~\033\\");
+        CHECK(page() == "ittttt/iitttt/tttttt/tttttt/");
+    }
+    SECTION("wide characters as a whole, and not what is drawn where one was")
+    {
+        mock.writeToScreen("\033[1;1H\u5B57\033[H");
+        // Opaque in the left half, nothing but background in the right one.
+        mock.writeToScreen("\033P9;0q\"1;1;20;20#1!10~-!10~-!10~-!10~\033\\");
+        CHECK(screen.at(LineOffset(0), ColumnOffset(0)).imageFragment());
+        CHECK(screen.at(LineOffset(0), ColumnOffset(0)).toUtf8().empty());
+        CHECK(page().substr(1, 5) == "Etttt");
+    }
+}
+
+TEST_CASE("Sixel.a_background_erases_no_more_than_it_covers", "[screen][sixel]")
+{
+    auto mock = MockTerm { PageSize { LineCount(4), ColumnCount(6) } };
+    mock.terminal.setCellPixelSize(ImageSize { Width(10), Height(20) });
+    auto& screen = mock.terminal.primaryScreen();
+    // Over all of the first four columns of two lines.
+    auto constexpr Green = "\033[H\033P9;1q#1;2;0;100;0!40~-!40~-!40~-!40~-!40~-!40~-!40N\033\\\033[H";
+
+    SECTION("the image over the other half of a wide character")
+    {
+        mock.writeToScreen("\033[1;2H\u5B57");
+        mock.writeToScreen(Green);
+        mock.writeToScreen("\033[41m\033P9;0q\"1;1;20;20?\033\\");
+        auto const other = screen.at(LineOffset(0), ColumnOffset(2));
+        CHECK(imagePixel(mock, 25, 5) == SixelGreen);
+        CHECK(other.toUtf8().empty());
+        CHECK(other.graphicsAttributes() == GraphicsAttributes {});
+        CHECK(imagePixel(mock, 15, 5) == std::nullopt);
+    }
+    SECTION("nor the pixels it leaves in either half")
+    {
+        mock.writeToScreen("\033[H\u5B57");
+        mock.writeToScreen(Green);
+        mock.writeToScreen("\033P9;0q\"1;1;20;10?\033\\");
+        for (auto const x: { 5, 15 })
+        {
+            CHECK(imagePixel(mock, x, 5) == std::nullopt);
+            CHECK(imagePixel(mock, x, 15) == SixelGreen);
+        }
+    }
+    SECTION("the image over the rest of a tall character")
+    {
+        mock.writeToScreen("\033[H\033]66;s=2;A\a");
+        mock.writeToScreen(Green);
+        mock.writeToScreen("\033P9;0q\"1;1;20;20?\033\\");
+        CHECK(imagePixel(mock, 5, 5) == std::nullopt);
+        CHECK(imagePixel(mock, 5, 25) == SixelGreen);
+        CHECK(screen.at(LineOffset(0), ColumnOffset(0)).toUtf8().empty());
+        CHECK_FALSE(screen.at(LineOffset(1), ColumnOffset(0)).isFlagEnabled(CellFlag::MulticellContinuation));
+    }
+    SECTION("a picture of kitty's in a cell it covers in part")
+    {
+        mock.writeToScreen("\033_Ga=T,f=32,s=1,v=1,c=2,r=1,C=1;AAD//w==\033\\");
+        REQUIRE(screen.at(LineOffset(0), ColumnOffset(0)).imageFragment());
+        mock.writeToScreen("\033P9;0q\"1;1;10;10?\033\\");
+        CHECK(screen.at(LineOffset(0), ColumnOffset(0)).imageFragment());
+        mock.writeToScreen("\033P9;0q\"1;1;10;20?\033\\");
+        CHECK_FALSE(screen.at(LineOffset(0), ColumnOffset(0)).imageFragment());
+        CHECK(screen.at(LineOffset(0), ColumnOffset(1)).imageFragment());
+    }
+}
+
+TEST_CASE("Sixel.a_background_erases_in_the_default_rendition", "[screen][sixel]")
+{
+    auto mock = MockTerm { PageSize { LineCount(3), ColumnCount(6) } };
+    mock.terminal.setCellPixelSize(ImageSize { Width(10), Height(20) });
+    auto& screen = mock.terminal.primaryScreen();
+
+    SECTION("rows scrolled in with a background color")
+    {
+        mock.writeToScreen("\033[41m\033[3;1H\033P9;0q\"1;1;20;20#1~-~-~-~-?\033\\");
+        auto const erased = screen.at(LineOffset(2), ColumnOffset(1));
+        CHECK(erased.empty());
+        CHECK(erased.graphicsAttributes() == GraphicsAttributes {});
+    }
+    SECTION("the hyperlink of what it covers, for that of the image")
+    {
+        mock.writeToScreen("\033]8;;http://example.org\033\\AB\033]8;;\033\\\033[H");
+        REQUIRE(screen.at(LineOffset(0), ColumnOffset(0)).hyperlink() != HyperlinkId {});
+        mock.writeToScreen("\033P9;0q\"1;1;20;20?\033\\");
+        CHECK(screen.at(LineOffset(0), ColumnOffset(0)).hyperlink() == HyperlinkId {});
+        mock.writeToScreen("\033]8;;http://example.com\033\\\033P9;0q\"1;1;20;20?\033\\\033]8;;\033\\");
+        CHECK(screen.at(LineOffset(0), ColumnOffset(1)).hyperlink() != HyperlinkId {});
+    }
+    SECTION("in reverse screen mode, too")
+    {
+        mock.writeToScreen("\033[?5hAB\033[H\033P9;0q\"1;1;20;20?\033\\");
+        CHECK(screen.at(LineOffset(0), ColumnOffset(0)).graphicsAttributes() == GraphicsAttributes {});
+    }
+}
+
+TEST_CASE("Sixel.redrawing_a_frame_uploads_one_image", "[screen][sixel]")
+{
+    // Its edges lie inside of cells, where the new frame and what the last one left share a cell.
+    auto mock = MockTerm { PageSize { LineCount(3), ColumnCount(6) } };
+    mock.terminal.setCellPixelSize(ImageSize { Width(10), Height(20) });
+    auto const draw = [&] {
+        mock.writeToScreen("\033[H\033P9;0q\"1;1;35;12#1!35~-!35~\033\\");
+        return mock.terminal.primaryScreen()
+            .at(LineOffset(0), ColumnOffset(0))
+            .imageFragment()
+            ->rasterizedImage()
+            .image()
+            .id()
+            .value;
+    };
+    draw();
+    auto const second = draw();
+    CHECK(draw() == second + 1);
+}
+
+TEST_CASE("Sixel.an_image_uses_no_more_registers_than_are_set", "[screen][sixel]")
+{
+    auto mock = MockTerm { PageSize { LineCount(3), ColumnCount(6) } };
+    mock.terminal.setCellPixelSize(ImageSize { Width(10), Height(20) });
+    mock.writeToScreen("\033[?1;3;16S");
+    auto const palette = mock.terminal.sixelColorPalette();
+    REQUIRE(palette->size() == 16);
+    auto sixel = std::string { "\033P9;1q" };
+    for (auto const number: std::views::iota(0, 16))
+        sixel += std::format("#{};2;100;0;0", number);
+    sixel += "#15;2;0;100;0"; // the last one, in register 0
+    sixel += "#16;2;0;0;100"; // one too many
+    mock.writeToScreen(sixel + "~\033\\");
+    CHECK(palette->size() == 16);
+    CHECK(palette->at(0) == SixelGreen.rgb());
+    CHECK(palette->at(1) == SixelRed.rgb());
+    CHECK(palette->at(15) == SixelRed.rgb());
+}
+
+TEST_CASE("Sixel.stays_inside_the_margins", "[screen][sixel]")
+{
+    // An opaque image of no declared size has a background that reaches to the margins, on every side.
+    auto const erasedCells = [](std::string_view setup) {
+        auto mock = MockTerm { PageSize { LineCount(5), ColumnCount(6) }, LineCount(20) };
+        mock.terminal.setCellPixelSize(ImageSize { Width(10), Height(20) });
+        mock.writeToScreen("\033#8"); // a page of E
+        mock.writeToScreen(setup);
+        mock.writeToScreen("\033Pq\"1;1#1~\033\\");
+        auto result = std::string {};
+        for (auto const line: std::views::iota(0, 5))
+        {
+            for (auto const column: std::views::iota(0, 6))
+                result +=
+                    mock.terminal.primaryScreen().at(LineOffset(line), ColumnOffset(column)).toUtf8().empty()
+                        ? '#'
+                        : '.';
+            result += '/';
+        }
+        return result;
+    };
+    CHECK(erasedCells("\033[2;3H") == "....../..####/..####/..####/..####/");
+    CHECK(erasedCells("\033[2;4r\033[2;3H") == "....../..####/..####/..####/....../");
+    CHECK(erasedCells("\033[1;4r\033[?69h\033[2;5s\033[2;3H") == "....../..###./..###./..###./....../");
+    // Outside the margins it is not drawn, but above the top one it is.
+    CHECK(erasedCells("\033[?69h\033[2;5s\033[2;6H") == "....../....../....../....../....../");
+    CHECK(erasedCells("\033[3;4r\033[2;3H") == "....../..####/..####/..####/....../");
+    // Sixel display mode disregards both margins and cursor.
+    CHECK(erasedCells("\033[2;4r\033[?80h\033[2;3H") == "######/######/######/######/######/");
+}
+
+TEST_CASE("Sixel.a_scroll_region_scrolls_the_image_inside_it", "[screen][sixel]")
+{
+    // Six rows in a region of three: the last three are seen, and the rows around the region are left alone.
+    auto mock = MockTerm { PageSize { LineCount(5), ColumnCount(6) }, LineCount(20) };
+    mock.terminal.setCellPixelSize(ImageSize { Width(10), Height(7) });
+    mock.writeToScreen("\033[2;4r\033[1;6HT\033[5;6HB\033[2;1H");
+    mock.writeToScreen("\033P0;1q\"1;1#1~-~-~-~-~-~-~\033\\"); // 42 pixels: six rows
+    auto const& screen = mock.terminal.primaryScreen();
+    for (auto const line: std::views::iota(1, 4))
+    {
+        auto const fragment = screen.at(LineOffset(line), ColumnOffset(0)).imageFragment();
+        REQUIRE(fragment);
+        CHECK(fragment->offset().line == LineOffset(line + 2));
+    }
+    CHECK_FALSE(screen.at(LineOffset(0), ColumnOffset(0)).imageFragment());
+    CHECK_FALSE(screen.at(LineOffset(4), ColumnOffset(0)).imageFragment());
+    CHECK(screen.at(LineOffset(0), ColumnOffset(5)).toUtf8() == "T");
+    CHECK(screen.at(LineOffset(4), ColumnOffset(5)).toUtf8() == "B");
+    CHECK(screen.cursor().position == CellLocation { .line = LineOffset(3), .column = ColumnOffset(0) });
+}
+
+TEST_CASE("Sixel.transparent_pixels_keep_an_earlier_image", "[screen][sixel]")
+{
+    auto mock = MockTerm { PageSize { LineCount(6), ColumnCount(10) } };
+    mock.terminal.setCellPixelSize(ImageSize { Width(10), Height(20) });
+    // Red, 20x24: two columns and two rows.
+    mock.writeToScreen("\033P9;1q#1;2;100;0;0#1!20~-!20~-!20~-!20~\033\\\033[H");
+
+    SECTION("pixel by pixel")
+    {
+        // Green, one row of pixels over the first cell, and one pixel in the third row of cells.
+        mock.writeToScreen("\033P9;1q#1;2;0;100;0#1!10@-------@\033\\");
+        CHECK(imagePixel(mock, 5, 0) == SixelGreen);
+        CHECK(imagePixel(mock, 5, 1) == SixelRed);  // the same cell, left transparent
+        CHECK(imagePixel(mock, 15, 0) == SixelRed); // a cell right of it
+        CHECK(imagePixel(mock, 5, 23) == SixelRed); // a cell nothing is painted in
+        CHECK(imagePixel(mock, 5, 24) == std::nullopt);
+        CHECK(imagePixel(mock, 0, 42) == SixelGreen);
+    }
+    SECTION("but not where a background is asked for")
+    {
+        mock.writeToScreen("\033P9;0q\"1;1;10;20#1;2;0;100;0#1!10@\033\\");
+        CHECK(imagePixel(mock, 5, 0) == SixelGreen);
+        CHECK(imagePixel(mock, 5, 19) == std::nullopt);
+        CHECK(imagePixel(mock, 15, 0) == SixelRed);
+    }
+    SECTION("at the edge of a background, too")
+    {
+        // The background ends in the middle of the second cell, where nothing is painted.
+        mock.writeToScreen("\033P9;0q\"1;1;15;10#1;2;0;100;0#1@\033\\");
+        CHECK(imagePixel(mock, 14, 9) == std::nullopt);
+        CHECK(imagePixel(mock, 15, 9) == SixelRed);
+        CHECK(imagePixel(mock, 14, 10) == SixelRed);
+        CHECK(imagePixel(mock, 5, 10) == SixelRed);
+    }
+}
+
+TEST_CASE("Sixel.redefining_a_register_leaves_earlier_images", "[screen][sixel]")
+{
+    // An image is drawn with the colors its registers have when it ends, and keeps them: the registers are
+    // shared, but a later image's definitions are not for what is on the page already.
+    auto mock = MockTerm { PageSize { LineCount(6), ColumnCount(10) } };
+    mock.terminal.setCellPixelSize(ImageSize { Width(10), Height(20) });
+    mock.writeToScreen("\033P9;1q#1;2;0;100;0~#1;2;100;0;0\033\\");
+    CHECK(imagePixel(mock, 0, 0) == SixelRed);
+    mock.writeToScreen("\033[3;1H\033P9;1q#1;2;0;100;0~\033\\");
+    CHECK(imagePixel(mock, 0, 0) == SixelRed);
+    CHECK(imagePixel(mock, 0, 40) == SixelGreen);
+}
+
+TEST_CASE("Sixel.leaves_the_hyperlink_of_the_text_below", "[screen][sixel]")
+{
+    auto mock = MockTerm { PageSize { LineCount(3), ColumnCount(6) } };
+    mock.terminal.setCellPixelSize(ImageSize { Width(10), Height(20) });
+    auto& screen = mock.terminal.primaryScreen();
+    auto const linkAt = [&](int column) {
+        return screen.at(LineOffset(0), ColumnOffset(column)).hyperlink();
+    };
+    mock.writeToScreen("\033]8;;http://example.org\033\\AB\033]8;;\033\\\033[H");
+    auto const link = linkAt(0);
+    REQUIRE(link != HyperlinkId {});
+    mock.writeToScreen("\033P9;0q\"1;1;20;12#1!20~\033\\"); // neither cell is covered wholly
+    CHECK(screen.at(LineOffset(0), ColumnOffset(0)).imageFragment());
+    CHECK(linkAt(0) == link);
+    CHECK(linkAt(1) == link);
+
+    // One drawn inside a hyperlink is part of it.
+    mock.writeToScreen("\033[1;5H\033]8;;http://example.com\033\\\033P9;1q#1~\033\\\033]8;;\033\\");
+    CHECK(linkAt(4) != HyperlinkId {});
+    CHECK(linkAt(4) != link);
+}
+
+TEST_CASE("Sixel.RIS_restores_the_color_registers", "[screen][sixel]")
+{
+    auto mock = MockTerm { PageSize { LineCount(3), ColumnCount(6) } };
+    mock.terminal.setCellPixelSize(ImageSize { Width(10), Height(20) });
+    auto const draw = [&] {
+        mock.terminal.setCellPixelSize(ImageSize { Width(10), Height(20) });
+        mock.writeToScreen("\033[H\033P9;1q#1~\033\\");
+        return imagePixel(mock, 0, 0);
+    };
+    mock.writeToScreen("\033P9;1q#1;2;100;0;0\033\\");
+    CHECK(draw() == SixelRed);
+    mock.writeToScreen("\033[!p"); // DECSTR does not
+    CHECK(draw() == SixelRed);
+    mock.writeToScreen("\033c");
+    CHECK(draw() == RGBAColor { VT340DefaultColorPalette[1] });
+}
+
+TEST_CASE("Sixel.taller_than_the_maximum_image_size", "[screen][sixel]")
+{
+    // 2400 pixels, 400 bands, on a terminal that takes images 600 pixels tall: 120 rows of 20 pixels.
+    auto constexpr Lines = 6;
+    auto mock = MockTerm { PageSize { LineCount(Lines), ColumnCount(10) }, LineCount(500) };
+    mock.terminal.setCellPixelSize(ImageSize { Width(10), Height(20) });
+    auto& screen = mock.terminal.primaryScreen();
+    auto const drawTall = [&](std::string_view introducer) {
+        auto sixel = std::string { introducer };
+        for (auto const band: std::views::iota(0, 400))
+            // A register for itself among the bands of a piece: redefining one recolors what it painted.
+            sixel += std::format("{}#{};2;{};{};50#{}!10~",
+                                 band != 0 ? "-" : "",
+                                 band % 200,
+                                 band % 101,
+                                 band / 4,
+                                 band % 200);
+        mock.writeToScreen(sixel + "\033\\");
+    };
+    auto const wrongPixels = [&](int imageTop) {
+        auto wrong = 0;
+        for (auto const row: std::views::iota(0, 120))
+            for (auto const y: std::views::iota(0, 20))
+            {
+                auto const fragment = screen.at(LineOffset(imageTop + row), ColumnOffset(0)).imageFragment();
+                if (!fragment)
+                    return -1 - row;
+                auto const data = fragment->data();
+                auto const offset = static_cast<size_t>(y) * 10 * 4;
+                auto const band = static_cast<unsigned>(((row * 20) + y) / 6);
+                auto const expected = sixelColorFromRgb100(band % 101, band / 4, 50);
+                wrong += RGBColor { data[offset], data[offset + 1], data[offset + 2] } == expected ? 0 : 1;
+            }
+        return wrong;
+    };
+
+    SECTION("scrolls through, every row of it")
+    {
+        auto const* const introducer =
+            GENERATE("\033P9;1q", "\033P9;1q\"1;1;10;2400", "\033P9;0q\"1;1", "\033P9;0q\"1;1;10;2400");
+        CAPTURE(introducer);
+        mock.writeToScreen("\033[3;1H");
+        drawTall(introducer);
+        // The last band, 2394 to 2399, ends on the bottom margin, for which the page scrolls once more.
+        auto const imageTop = screen.cursor().position.line.value - (2394 / 20);
+        CHECK(screen.cursor().position.column == ColumnOffset(0));
+        CHECK(wrongPixels(imageTop) == 0);
+        CHECK(unbox<int>(screen.historyLineCount()) == 2 - imageTop);
+    }
+    SECTION("in sixel display mode the page shows its top")
+    {
+        mock.writeToScreen("\033[?80h\033[3;1H");
+        drawTall("\033P9;1q");
+        CHECK(screen.cursor().position == CellLocation { .line = LineOffset(2), .column = ColumnOffset(0) });
+        CHECK(unbox<int>(screen.historyLineCount()) == 0);
+        // Band 19, in the color that band 219, which is not seen, has given its register since.
+        CHECK(imagePixel(mock, 0, 119) == RGBAColor { sixelColorFromRgb100(17, 54, 50) });
+    }
+    SECTION("no image is taller than the maximum")
+    {
+        drawTall("\033P9;1q");
+        auto images = std::set<Image const*> {};
+        for (auto const line: std::views::iota(-unbox<int>(screen.historyLineCount()), Lines))
+            if (auto const fragment = screen.at(LineOffset(line), ColumnOffset(0)).imageFragment())
+            {
+                auto const& image = fragment->rasterizedImage().image();
+                images.insert(&image);
+                CHECK(image.size().height <= mock.terminal.maxImageSize().height);
+            }
+        CHECK(images.size() == 4);
+    }
+    SECTION("while it is being received, a state handover waits")
+    {
+        mock.writeToScreen("\033P9;1q#1~");
+        CHECK(mock.terminal.inFlightTailCompleteness() == TailCompleteness::Complete);
+        for ([[maybe_unused]] auto const band: std::views::iota(0, 150))
+            mock.writeToScreen("-~");
+        CHECK(mock.terminal.inFlightTailCompleteness() == TailCompleteness::Overflowed);
+        mock.writeToScreen("\033\\\033P9;1q#1~");
+        CHECK(mock.terminal.inFlightTailCompleteness() == TailCompleteness::Complete);
+        mock.writeToScreen("\033\\");
+    }
+}
+
+TEST_CASE("Sixel.canvas_smaller_than_the_page", "[screen][sixel]")
+{
+    // An image is taken in pieces as it outgrows the canvas an application negotiated, in the middle of a
+    // page: no further than it declares may its background go, as if it were in one piece.
+    auto const picture = [](ImageSize canvas, std::string_view start, std::string_view raster, int bands) {
+        auto mock = MockTerm { PageSize { LineCount(12), ColumnCount(6) }, LineCount(50) };
+        mock.terminal.setCellPixelSize(ImageSize { Width(10), Height(20) });
+        mock.terminal.setImageCanvasCeiling(ImageSize { Width(1000), Height(1000) });
+        mock.writeToScreen(std::format("\033[?2;3;{};{}S", canvas.width, canvas.height));
+        auto sixel = std::format("{}\033P9;0q{}#1;2;100;0;0#1", start, raster);
+        for (auto const band: std::views::iota(0, bands))
+            sixel += band % 3 == 1 ? "-" : "!10~-"; // every third one is blank
+        mock.writeToScreen(sixel + "\033\\");
+        auto rows = std::string {};
+        for (auto const y: std::views::iota(0, 240))
+        {
+            for (auto const x: { 5, 15, 25 })
+            {
+                auto const pixel = imagePixel(mock, x, y);
+                auto const painted = pixel == SixelRed ? 'R' : 'k';
+                rows += pixel ? painted : '.';
+            }
+            rows += '\n';
+        }
+        return std::pair { rows, mock.terminal.primaryScreen().cursor().position };
+    };
+    auto const* const start = GENERATE("\033[1;1H", "\033[4;1H", "\033[11;1H");
+    auto const* const raster =
+        GENERATE("\"1;1;20;80", "\"1;1;20;200", "\"1;1;20;20", "\"1;1;20;0", "\"1;1;0;80", "\"1;1");
+    auto const bands = GENERATE(1, 13, 30, 60);
+    auto const canvas = GENERATE(ImageSize { Width(100), Height(60) },
+                                 ImageSize { Width(100), Height(50) },
+                                 ImageSize { Width(100), Height(41) });
+    CAPTURE(start, raster, bands, canvas);
+    auto const whole = picture(ImageSize { Width(1000), Height(1000) }, start, raster, bands);
+    auto const pieces = picture(canvas, start, raster, bands);
+    CHECK(pieces.first == whole.first);
+    CHECK(pieces.second == whole.second);
+}
+
+TEST_CASE("Sixel.scrolls_inside_left_and_right_margins", "[screen][sixel]")
+{
+    auto mock = MockTerm { PageSize { LineCount(6), ColumnCount(8) }, LineCount(50) };
+    mock.terminal.setCellPixelSize(ImageSize { Width(10), Height(20) });
+    mock.writeToScreen("\033[1;1HL1\033[4;1HL4\033[4;8HR");
+    mock.writeToScreen("\033[2;5r\033[?69h\033[3;6s\033[4;3H");
+    // Nine bands are 54 pixels, three rows, one of which does not fit: the last band is in the third.
+    auto sixel = std::string { "\033P9;1q" };
+    for (auto const band: std::views::iota(0, 9))
+        sixel += std::format("{}#{};2;{};0;0#{}!60~", band != 0 ? "-" : "", band, 20 + band, band);
+    mock.writeToScreen(sixel + "\033\\");
+
+    auto const bandAt = [&](int line) -> int {
+        auto const pixel = imagePixel(mock, 25, (line * 20) + 10);
+        return pixel ? (pixel->red() * 100 / 255) - 20 + (pixel->red() * 100 % 255 > 127 ? 1 : 0) : -1;
+    };
+    CHECK(bandAt(1) == -1);
+    CHECK(bandAt(2) == 10 / 6);
+    CHECK(bandAt(3) == 30 / 6);
+    CHECK(bandAt(4) == 50 / 6);
+    CHECK(imagePixel(mock, 59, 90) != std::nullopt); // up to the right margin
+    CHECK(imagePixel(mock, 60, 90) == std::nullopt);
+    CHECK(imagePixel(mock, 19, 90) == std::nullopt);
+    auto const& screen = mock.terminal.primaryScreen();
+    CHECK(screen.cursor().position == CellLocation { .line = LineOffset(4), .column = ColumnOffset(2) });
+    // What is outside the margins did not scroll.
+    CHECK(screen.at(LineOffset(3), ColumnOffset(0)).toUtf8() == "L");
+    CHECK(screen.at(LineOffset(3), ColumnOffset(7)).toUtf8() == "R");
+}
+
+TEST_CASE("Sixel.transparent_over_images_of_other_protocols", "[screen][sixel]")
+{
+    auto mock = MockTerm { PageSize { LineCount(3), ColumnCount(6) } };
+    mock.terminal.setCellPixelSize(ImageSize { Width(10), Height(20) });
+    auto const drawStripe = [&] {
+        mock.writeToScreen("\033[H\033P9;1q#2;2;0;100;0#2!10@\033\\");
+    };
+
+    SECTION("a Good Image Protocol picture stays, as it belongs to its cells as a sixel does")
+    {
+        // 1x1 red, over one cell, resized to fill it.
+        mock.writeToScreen("\033P!go=s,f=3,w=1,h=1,c=1,r=1,z=3;!/wAA/w==\033\\");
+        REQUIRE(imagePixel(mock, 5, 10) == SixelRed);
+        drawStripe();
+        CHECK(imagePixel(mock, 5, 0) == SixelGreen);
+        CHECK(imagePixel(mock, 5, 10) == SixelRed);
+    }
+    SECTION("a kitty picture is not baked in, but stays in the cells the sixel does not touch")
+    {
+        mock.writeToScreen("\033_Ga=T,f=24,s=1,v=1,c=2,r=1,C=1;/wAA\033\\");
+        REQUIRE(mock.terminal.primaryScreen().at(LineOffset(0), ColumnOffset(0)).imageFragment());
+        drawStripe();
+        CHECK(imagePixel(mock, 5, 0) == SixelGreen);
+        CHECK(imagePixel(mock, 5, 10) == std::nullopt);
+        CHECK(mock.terminal.primaryScreen().at(LineOffset(0), ColumnOffset(1)).imageFragment());
+    }
+}
+
+TEST_CASE("Image.autoscroll_respects_origin_mode_and_margins", "[screen]")
+{
+    // An iTerm2 image of two columns and @p lines lines, drawn at a place on the page. The text printed next
+    // goes to the line right below it.
+    auto const draw = [](int lines, std::string_view setup) {
+        auto mock = MockTerm<vtpty::MockPty> {
+            PageSize { LineCount(8), ColumnCount(10) },
+            ImageDecoder {
+                [](ImageFormat, std::span<uint8_t const>, ImageSize& size) -> std::optional<Image::Data> {
+                    size = ImageSize { Width(1), Height(1) };
+                    return Image::Data { 255, 0, 0, 255 };
+                } },
+            HistoryLimits::plain(LineCount(20))
+        };
+        mock.terminal.setCellPixelSize(ImageSize { Width(10), Height(20) });
+        mock.writeToScreen("\033[1;9HT\033[8;9HB");
+        mock.writeToScreen(setup);
+        mock.writeToScreen(std::format("\033]1337;File=inline=1;width=2;height={}:AAAA\a", lines));
+        auto const& screen = mock.terminal.primaryScreen();
+        auto shown = std::string {};
+        for (auto const line: std::views::iota(0, 8))
+        {
+            auto const fragment = screen.at(LineOffset(line), ColumnOffset(2)).imageFragment();
+            shown += fragment ? static_cast<char>('0' + fragment->offset().line.value) : '.';
+        }
+        shown += screen.at(LineOffset(0), ColumnOffset(8)).toUtf8();
+        shown += screen.at(LineOffset(7), ColumnOffset(8)).toUtf8();
+        return std::pair { shown, screen.cursor().position };
+    };
+    auto const at = [](int line) {
+        return CellLocation { .line = LineOffset(line), .column = ColumnOffset(2) };
+    };
+
+    SECTION("on the page")
+    {
+        CHECK(draw(2, "\033[2;3H") == std::pair { ".01.....TB"s, at(3) });
+    }
+    SECTION("scrolling the page")
+    {
+        CHECK(draw(3, "\033[7;3H") == std::pair { "....012."s, at(7) });
+    }
+    SECTION("in origin mode")
+    {
+        CHECK(draw(2, "\033[2;7r\033[?6h\033[1;3H") == std::pair { ".01.....TB"s, at(3) });
+    }
+    SECTION("scrolling a region, whose surroundings stay")
+    {
+        CHECK(draw(3, "\033[2;6r\033[5;3H") == std::pair { "..012...TB"s, at(5) });
+        CHECK(draw(3, "\033[2;6r\033[?6h\033[4;3H") == std::pair { "..012...TB"s, at(5) });
+    }
+    SECTION("below a region, where nothing scrolls")
+    {
+        CHECK(draw(1, "\033[2;5r\033[7;3H") == std::pair { "......0.TB"s, at(7) });
+    }
+}
+
+TEST_CASE("Sixel.is_drawn_unscaled", "[screen][sixel]")
+{
+    // A 15x6 image over two cells of 10x20 is drawn pixel by pixel from the top left. It was once enlarged
+    // to the cells' width, with what that left of them painted in the background: a border on a window
+    // with a translucent background.
+    auto mock = MockTerm { PageSize { LineCount(4), ColumnCount(8) } };
+    mock.terminal.setCellPixelSize(ImageSize { Width(10), Height(20) });
+    auto const* const sgr = GENERATE("", "\033[41m");
+    mock.writeToScreen(sgr);
+    mock.writeToScreen("\033P0;1q\"1;1;15;6#1!15~\033\\");
+    auto const fragment = mock.terminal.primaryScreen().at(LineOffset(0), ColumnOffset(1)).imageFragment();
+    REQUIRE(fragment);
+    auto const data = fragment->data();
+    REQUIRE(data.size() == size_t { 10 } * 20 * 4);
+    for (auto const y: std::views::iota(0u, 20u))
+        for (auto const x: std::views::iota(0u, 10u))
+        {
+            INFO(std::format("x={} y={}", x, y));
+            CHECK(data[(((y * 10) + x) * 4) + 3] == (x < 5 && y < 6 ? 0xFF : 0));
+        }
+
+    // A cell drawn at twice the size is the same cell, scaled.
+    auto const placement = fragment->rasterizedImage().fragmentPlacement(fragment->offset(),
+                                                                         ImageSize { Width(20), Height(40) });
+    CHECK(placement.coversCell);
+    CHECK(placement.sourceX == 0.5f);
+    CHECK(placement.sourceWidth == 0.5f);
+    CHECK(placement.sourceHeight == 1.0f);
+}
+
+TEST_CASE("Image.gap_shows_the_cell_unless_a_background_is_selected", "[screen]")
+{
+    // A 10x10 kitty image in a cell of 10x20. With the default background the rest of the cell is left to
+    // it: an opaque fill drew a border over a background image.
+    auto const gapColorAfter = [](std::string_view sgr) {
+        auto mock = MockTerm { PageSize { LineCount(4), ColumnCount(8) } };
+        mock.terminal.setCellPixelSize(ImageSize { Width(10), Height(20) });
+        mock.writeToScreen(sgr);
+        mock.writeToScreen("\033_Ga=T,f=24,s=1,v=1,c=1,r=1;/wAA\033\\");
+        auto const fragment =
+            mock.terminal.primaryScreen().at(LineOffset(0), ColumnOffset(0)).imageFragment();
+        REQUIRE(fragment);
+        return fragment->rasterizedImage().defaultColor();
+    };
+    CHECK(gapColorAfter("").alpha() == 0);
+    CHECK(gapColorAfter("\033[48;2;1;2;3m") == RGBAColor { 1, 2, 3, 0xFF });
 }
 
 TEST_CASE("SGRSAVE and SGRRESTORE", "[screen]")
