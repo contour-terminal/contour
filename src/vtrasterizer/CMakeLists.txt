@@ -2,6 +2,7 @@ set(_header_files
     AtlasBudget.hpp
     BackgroundRenderer.hpp
     BoxDrawingRenderer.hpp
+    LegacyComputingGlyphs.hpp
     SoftFontRenderer.hpp
     ChipRenderer.hpp
     CursorRenderer.hpp
@@ -27,6 +28,7 @@ set(_header_files
 set(_source_files
     BackgroundRenderer.cpp
     BoxDrawingRenderer.cpp
+    LegacyComputingGlyphs.cpp
     SoftFontRenderer.cpp
     ChipRenderer.cpp
     CursorRenderer.cpp
@@ -47,6 +49,7 @@ set(_test_files
     TextClusterGrouper_test.cpp
     ClusterFit_test.cpp
     BoxDrawingRenderer_test.cpp
+    LegacyComputingGlyphs_test.cpp
     SoftFontRenderer_test.cpp
     ChipRenderer_test.cpp
     DecorationRenderer_test.cpp
