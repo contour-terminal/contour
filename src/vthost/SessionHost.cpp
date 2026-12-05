@@ -769,7 +769,7 @@ std::optional<SessionId> SessionHost::seedSession(SessionSpawnRequest const& inc
     // displays; the sessions the host builds light need no record, as it is what an absent one means.
     if (_profiles && _defaultColorPreference != HostedColorPreference)
     {
-        settings.colorPalette = _profiles->colorPalette(profileName, _defaultColorPreference);
+        seedColorPalette(settings, profileName, _defaultColorPreference);
         _colorPreferences.insert_or_assign(id.value, _defaultColorPreference);
     }
 
@@ -2290,6 +2290,14 @@ std::expected<void, OperationError> SessionHost::performOperation(proto::Perform
                },
                row->perform);
     return {};
+}
+
+void SessionHost::seedColorPalette(vtbackend::Settings& settings,
+                                   std::string_view profileName,
+                                   vtbackend::ColorPreference preference) const
+{
+    if (_profiles)
+        settings.colorPalette = _profiles->colorPalette(profileName, preference);
 }
 
 void SessionHost::adoptColorPreference(vtbackend::ColorPreference preference)

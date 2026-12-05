@@ -1989,6 +1989,16 @@ class SessionHost final: public vtworkspace::ModelEvents
     ///         whose settings are a client's own. Defined in handover/HandoverRestore.cpp.
     [[nodiscard]] vtbackend::Settings handoverBaseSettings(handover::HandoverSession const& session) const;
 
+    /// Sets the palette a session is built under: the one its profile has for @p preference, in place of the
+    /// profile's configured one, which is the light scheme's. A host with no profile catalog leaves @p
+    /// settings as they are.
+    /// @param settings The settings a terminal is about to be built on.
+    /// @param profileName The profile the session runs under.
+    /// @param preference The color preference a client stated for the session.
+    void seedColorPalette(vtbackend::Settings& settings,
+                          std::string_view profileName,
+                          vtbackend::ColorPreference preference) const;
+
     /// @param request A spawn request.
     /// @return The pane's UUID: the preset one, or a fresh one.
     [[nodiscard]] vtcontrol::Uuid paneUuidFor(SessionSpawnRequest const& request);
