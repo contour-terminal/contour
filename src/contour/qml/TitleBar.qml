@@ -35,6 +35,14 @@ Item {
 
     required property var controller // this window's WindowController (Main.qml: appWindow.win)
     required property var window
+    /// The sidebar filter's state, mirrored for its header-bar button.
+    property bool sidebarFilterShown: false
+    /// The visible filter button toggles; the FilterWorkspaces command opens and focuses.
+    signal sidebarFilterToggleRequested()
+    /// The active workspace group's New tab button, including the hidden-band fallback.
+    property Item workspaceNewTabAnchor: null
+    readonly property Item workspaceNewTabButton: sidebarToggleSlot.item ? sidebarToggleSlot.item.newTabButton : null
+    readonly property bool workspaceActionsGrouped: !!root.sidebarToggle.shown
 
     /// Which bar this is: "band" (the window's own bar) or "tabs" (a bar holding only the tabs).
     property string role: "band"
@@ -80,11 +88,12 @@ Item {
     readonly property Item driftSlot: driftSlotItem
     /// The tab strip, while the middle holds the tabs; null otherwise.
     readonly property Item tabStrip: tabStripLoader.item
-    /// The band's toolbar items that are on screen, in visual order: the daemon control of a header bar's
-    /// sidebar part or the location chip, the drift chip, then the new-tab button. What the toolbar's
+    /// The band's toolbar items in visual order: the workspace group, location and drift chips,
+    /// and the standalone New tab button while the group is collapsed. What the toolbar's
     /// keyboard focus walks (WindowController.focusedToolbarIndex).
     readonly property var toolbarItems: {
-        const items = [headerDaemonChipSlot.item, workspaceChipSlot.item, driftSlotItem.chip, newTabSlot.item]
+        const controls = sidebarToggleSlot.item ? sidebarToggleSlot.item.toolbarItems : []
+        const items = controls.concat([workspaceChipSlot.item, driftSlotItem.chip, newTabSlot.item])
         return items.filter((item) => item !== null && item.visible)
     }
     /// Whether the window's keyboard focus is in the toolbar: an item that also holds active focus rings.
@@ -130,9 +139,6 @@ Item {
     // up to whole cells there, so the tabs after it stay on the cell grid.
     property real nativeControlsInset: 0
 
-    /// The width of the sidebar below a header bar that draws its title row ("Workspaces" and +, the
-    /// ContourLinux row; chromeStyle.sidebar.titleInHeaderBar): the bar's leading part spans it. 0 for none.
-    property real sidebarWidth: 0
     /// Whether the band starts at the sidebar's edge (the look's choice), rather than spanning the window.
     property bool besideSidebar: false
     /// The sidebar's toggle as UiStyleProvider::sidebarToggle answers it (Main.qml): `host` "band" puts it at
@@ -320,7 +326,7 @@ Item {
             return [];
         // The new-tab item goes with tab_style.new_tab_button, as the strip's and the band's "+" do.
         return chromeStyle.headerBarItems.filter(row => root.header.slots[row.item] === slot
-                                                 && (row.menu !== "newTab" || chromeStyle.tabStyle.showsNewTabButton));
+                                                 && (row.menu !== "newTab" || (!root.workspaceActionsGrouped && chromeStyle.tabStyle.showsNewTabButton)));
     }
 
     // What the bar's parts before and after the tabs take, from their preferred widths, which do not
@@ -332,7 +338,6 @@ Item {
                                               + leadingSeparator.Layout.leftMargin + leadingSeparator.Layout.rightMargin
                                               + sidebarToggleSlot.Layout.preferredWidth
                                               + sidebarToggleSlot.Layout.rightMargin
-                                              + sidebarPart.Layout.preferredWidth
                                               + leadingItems.Layout.preferredWidth + leadingItems.Layout.rightMargin
     readonly property real leadingPartsWidth: root.leadingPartsWithoutChip
                                               + workspaceChipSlot.Layout.preferredWidth
@@ -356,10 +361,6 @@ Item {
     // and centre are and whether its sidebar is on screen. `chip` keeps a lightweight mock controller
     // (offscreen tests) without the chip local.
     readonly property string chipPlace: root.controller && root.controller.chip ? root.controller.chip.place : "none"
-    // Whether the daemon control stands in the header bar's sidebar part, in the heading's place: the one
-    // answer the heading's visibility and the control's loading both follow.
-    readonly property bool daemonChipInHeader: sidebarPart.shown && root.chipPlace === "sidebar" && !!root.controller
-
     // How the band's room is shared between the location chip and the tab well (UiStyleProvider.allocateBand):
     // the bar less every other part, the drag reserve and the strip's fixed parts is what the two share, and the
     // chip yields first, so no tab goes icon-only before the chip is at its last step. With many tabs that
@@ -462,11 +463,8 @@ Item {
             color: chromeStyle.bandColors.headerSeparator
         }
 
-        // The sidebar's toggle, at the bar's leading end after the window's own controls (beside the traffic
-        // lights on macOS, the header bar's start on ContourLinux): there whether the sidebar is shown or
-        // hidden, so a second click on the same spot undoes the first. Where a shown sidebar takes the band's
-        // leading end (beside the band), its title row holds the toggle at the same spot instead
-        // (Sidebar.qml). On the Terminal row it is whole cells wide.
+        // The shared workspace group follows the OS controls. Its toggle stays at the same position
+        // when the sidebar is hidden; the other actions appear beside it while the sidebar is shown.
         Loader {
             id: sidebarToggleSlot
             objectName: "bandSidebarToggleSlot"
@@ -474,95 +472,15 @@ Item {
             Layout.alignment: Qt.AlignVCenter
             Layout.preferredWidth: active && item ? item.implicitWidth : 0
             Layout.rightMargin: active ? chromeStyle.space.s3 : 0
-            sourceComponent: SidebarControlButton {
-                objectName: "sidebarToggle"
-                control: "toggle"
+            sourceComponent: WorkspaceControls {
+                controller: root.controller
+                sidebarToggle: root.sidebarToggle
+                filterShown: root.sidebarFilterShown
+                onFilterToggleRequested: root.sidebarFilterToggleRequested()
                 extent: Math.min(chromeStyle.size.toolbarButton, root.implicitHeight)
-                implicitWidth: chromeStyle.snapToCells(extent)
+                colors: chromeStyle.bandColors
                 glyphColor: root.isHeader ? root.headerInk : chromeStyle.bandColors.tabText
-                accessibleName: root.sidebarToggle.label ?? ""
-                checkable: true
-                checked: root.sidebarToggle.shown ?? false
-                onClicked: if (root.controller && root.controller.toggleSidebar) root.controller.toggleSidebar()
-            }
-        }
-
-        // The header bar's part above the sidebar: its title, the sidebar's filter button and the button that
-        // adds a workspace -- themed symbolic icons, as the bar's own items are -- as wide as the sidebar below,
-        // less what precedes it in the bar. Its empty places are the title bar's.
-        Item {
-            id: sidebarPart
-            objectName: "headerSidebarPart"
-            readonly property bool shown: root.isHeader && root.sidebarWidth > 0
-            visible: sidebarPart.shown
-            Layout.fillHeight: true
-            Layout.preferredWidth: !sidebarPart.shown ? 0
-                : Math.max(sidebarPartRow.implicitWidth,
-                           root.sidebarWidth - barRow.anchors.leftMargin - leadingSlot.Layout.preferredWidth
-                           - leadingSeparator.Layout.preferredWidth - leadingSeparator.Layout.leftMargin
-                           - leadingSeparator.Layout.rightMargin - sidebarToggleSlot.Layout.preferredWidth
-                           - sidebarToggleSlot.Layout.rightMargin)
-
-            TitleBarGestures {
-                objectName: "headerSidebarGestures"
-                anchors.fill: parent
-                windowController: root.controller
-            }
-
-            Text {
-                objectName: "headerSidebarTitle"
-                visible: !root.daemonChipInHeader
-                anchors.left: parent.left
-                anchors.right: sidebarPartRow.left
-                anchors.verticalCenter: parent.verticalCenter
-                textFormat: Text.PlainText
-                text: qsTr("Workspaces")
-                font: chromeStyle.type.bodyStrong
-                color: chromeStyle.bandColors.tabText
-                elide: Text.ElideRight
-                Accessible.role: Accessible.Heading
-                Accessible.name: text
-            }
-
-            // The daemon control, in the heading's place while the sidebar shows: the band holds no chip then.
-            Loader {
-                id: headerDaemonChipSlot
-                active: root.daemonChipInHeader
-                anchors.left: parent.left
-                anchors.verticalCenter: parent.verticalCenter
-                sourceComponent: WorkspaceChip {
-                    objectName: "headerSidebarDaemonChip"
-                    daemonOnly: true
-                    sidebar: root.controller.sidebar
-                    controller: root.controller
-                    available: Math.max(0, sidebarPartRow.x - chromeStyle.space.s3)
-                    toolbarHasFocus: root.toolbarHasFocus
-                }
-            }
-
-            Row {
-                id: sidebarPartRow
-                anchors.right: parent.right
-                anchors.rightMargin: chromeStyle.space.s3
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: chromeStyle.space.s3
-
-                SidebarControlButton {
-                    objectName: "headerSidebarFilterButton"
-                    control: "filter"
-                    glyphColor: root.headerInk
-                    accessibleName: qsTr("Filter workspaces")
-                    onClicked: if (root.controller && root.controller.openSidebarFilter) root.controller.openSidebarFilter()
-                }
-
-                SidebarControlButton {
-                    objectName: "headerNewWorkspaceButton"
-                    control: "newWorkspace"
-                    glyphColor: root.headerInk
-                    accessibleName: qsTr("New workspace")
-                    dropSidebar: root.controller ? root.controller.sidebar : null
-                    onClicked: if (root.controller && root.controller.newWorkspace) root.controller.newWorkspace()
-                }
+                toolbarHasFocus: root.toolbarHasFocus
             }
         }
 
@@ -628,6 +546,7 @@ Item {
                 availableWidth: Math.max(0, root.width - root.fixedPartsWidth - tabStripLoader.Layout.leftMargin
                                             - chromeStyle.space.dragReserve - tabStrip.fixedWidth)
                 controller: root.controller
+                suppressNewTab: root.workspaceActionsGrouped
                 // Threaded down so a closed inline rename can hand keyboard focus back to the terminal.
                 window: root.window
             }
@@ -734,7 +653,7 @@ Item {
         Loader {
             id: newTabSlot
             // The header bar draws its own new-tab item instead.
-            active: root.isBand && root.isPill && !root.isHeader && root.centre !== "empty"
+            active: root.isBand && !root.workspaceActionsGrouped && root.isPill && !root.isHeader && root.centre !== "empty"
                     && chromeStyle.tabStyle.showsNewTabButton
             Layout.alignment: Qt.AlignVCenter
             Layout.preferredWidth: active ? implicitWidth : 0
@@ -959,7 +878,8 @@ Item {
             const menu = newTabMenuLoader.item;
             if (!menu)
                 return;
-            const anchor = root.isHeader ? root.headerMenuAnchors["newTab"]
+            const anchor = root.workspaceNewTabAnchor ? root.workspaceNewTabAnchor
+                         : root.isHeader ? root.headerMenuAnchors["newTab"]
                          : root.isPill ? newTabSlot.item
                          : tabStripLoader.item ? tabStripLoader.item.newTabMenuAnchor : null;
             if (anchor)

@@ -145,6 +145,8 @@ enum class SnapshotScript : uint8_t
     ServedTab,          //!< A served tab, active, beside a shell tab: its marker and its pane's strip.
     ServedTabInactive,  //!< The same with the shell tab active: the served tab's marker at rest.
     ServedTabMinimal,   //!< served-tab under Minimal: the strip keeps its row's height, the grid below it.
+    SidebarFilter,      //!< Workspace filter shown, empty and focused.
+    SidebarAttentionIdle, //!< No eligible attention target; the footer explains the disabled action.
 };
 
 /// The daemon extension's question a script's window asks (ScriptAction::OpenDaemonConsent).
@@ -245,6 +247,8 @@ enum class ScriptAction : uint8_t
     OpenWorkspaceColorPicker,  //!< The sidebar's colour picker over billing's row, as Custom… opens it.
     OpenSidebarTabColorPicker, //!< The sidebar's tab colour picker over build's row, as its Custom… opens it.
     OpenDaemonConsent,         //!< The window's daemon asks the row's daemon extension question.
+    OpenSidebarFilter,         //!< Toggles the workspace filter on.
+    ClearSidebarAttention,     //!< Clears pane status/bells so the footer has no jump target.
 };
 
 /// What a script's tabs carry beyond their titles.
@@ -2500,6 +2504,16 @@ inline constexpr auto SnapshotScripts = std::array {
                         .activeTab = 0,
                         .density = config::ChromeDensity::Minimal,
                         .served = ServedDecor::FirstTab },
+    SnapshotScriptRow { .script = SnapshotScript::SidebarFilter,
+                        .name = "sidebar-filter",
+                        .tabCount = 3,
+                        .action = ScriptAction::OpenSidebarFilter,
+                        .sidebar = SnapshotSidebar::Tree },
+    SnapshotScriptRow { .script = SnapshotScript::SidebarAttentionIdle,
+                        .name = "sidebar-attention-idle",
+                        .tabCount = 3,
+                        .action = ScriptAction::ClearSidebarAttention,
+                        .sidebar = SnapshotSidebar::Tree },
 };
 
 static_assert(std::ranges::all_of(SnapshotScripts,
