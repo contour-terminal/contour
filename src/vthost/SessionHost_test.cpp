@@ -3314,7 +3314,11 @@ TEST_CASE("SessionHost.extension.controlVerb", "[vthost][host][extensions][contr
     auto client = vthost::SessionStreamEvents {};
     h.host->subscribeStream(&client);
 
-    h.turnUntil([&] { return h.indicatorText(session).contains("not granted yet"); });
+    // The worker writes the indicator, the loop records the question it posts: wait for both.
+    h.turnUntil([&] {
+        return h.indicatorText(session).contains("not granted yet")
+               && !h.host->pendingPermissionRequests().empty();
+    });
     INFO(h.indicatorText(session));
     CHECK(h.indicatorText(session).contains("needs grant 'read': not granted yet"));
     REQUIRE(h.host->pendingPermissionRequests().size() == 1);
@@ -3354,7 +3358,11 @@ TEST_CASE("SessionHost.extension.controlClosesItsOwnPane", "[vthost][host][exten
     auto client = vthost::SessionStreamEvents {};
     h.host->subscribeStream(&client);
 
-    h.turnUntil([&] { return h.indicatorText(session).contains("not granted yet"); });
+    // The worker writes the indicator, the loop records the question it posts: wait for both.
+    h.turnUntil([&] {
+        return h.indicatorText(session).contains("not granted yet")
+               && !h.host->pendingPermissionRequests().empty();
+    });
     INFO(h.indicatorText(session));
     CHECK(h.indicatorText(session).contains("needs grant 'write': not granted yet"));
     REQUIRE(h.host->pendingPermissionRequests().size() == 1);
