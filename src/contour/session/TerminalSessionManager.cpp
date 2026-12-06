@@ -2550,6 +2550,7 @@ std::expected<void, std::string> TerminalSessionManager::reloadAllSessions()
             controller->applyTabBarFromConfig(_app.config().tabBarPosition.value(),
                                               _app.config().tabBarVisibility.value());
             controller->applyTabPlacementFromConfig(_app.config().tabPlacement.value());
+            emit controller->shortcutsChanged();
             if (rowSnappingChanged)
                 if (auto* session = controller->activeSession(); session != nullptr)
                     if (auto* display = session->display(); display != nullptr)

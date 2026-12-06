@@ -101,12 +101,17 @@ has no default chord; bind one in `input_mapping`. Each control's tooltip names 
 binding you add shows there at once.
 
 By pointer, the **sidebar toggle** at the start of the title band (beside the traffic lights on macOS, at the
-header bar's start on Linux, in the sidebar's own top row while a macOS sidebar is shown) hides and shows it,
+header bar's start on Linux) hides and shows it,
 from the same spot both ways. The title bar's menu has **Show Sidebar** / **Hide Sidebar**, and so has the View
 menu on macOS. When no title band is on screen (full screen, or `tab_bar: never` with the title bar hidden) and
 the sidebar is hidden, the terminal's own right-click menu offers **Show Sidebar**, so the sidebar can always
 be brought back the way it went. The width you drag it to and whether you left it shown are
 remembered per user and win over the configured start state.
+
+While the sidebar is shown, **New tab**, **New workspace** and **Filter** sit together beside its toggle
+in the title band, in that order on every OS. Their icons and styling follow the platform. When the title
+band is hidden, the same group appears above the sidebar heading. Right-click or press and hold **New tab**
+to choose a profile. Other tab-creation buttons yield while this group is shown.
 
 ## Keyboard
 
@@ -124,10 +129,13 @@ With the focus in the sidebar (**⌘⇧E** or **Ctrl+Shift+D**):
 | Escape | While a filter is typed, clear it; otherwise leave the sidebar and give the focus back to the terminal |
 | Any printable key | Start filtering |
 
-**Type to filter.** The filter button in the sidebar's top row (a funnel; in the header bar on Linux) opens
-the same field. Typing narrows the tree to rows whose title, reason or git text contains what you typed
+**Type to filter.** The filter button beside the title band's sidebar toggle opens the same field.
+Click it again to clear and hide the filter. Typing narrows the tree to rows whose title, reason or git text contains what you typed
 (case-insensitive for ASCII). Every parent of a match stays and is expanded while the filter is set. The
 filter is only a view: it never changes what a drag or a rename acts on.
+
+The `FilterWorkspaces` command opens and focuses the field, preserving an existing query even
+when the field is already shown. Only the button toggles it closed.
 
 ## Mouse
 
@@ -186,10 +194,10 @@ filter is only a view: it never changes what a drag or a rename acts on.
 
 ## A new workspace
 
-The **＋** button, and the `NewWorkspace` action (⇧⌘N, Ctrl+Shift+Alt+N), create a
-workspace and show it. The button stands where each platform keeps a sidebar's "add": in the sidebar's footer
-on macOS, Windows and the Terminal style, and as a "new folder" icon in the header bar on Linux, so it is never
-the title band's new-tab **+**. It is named after the **folder** the current pane is in, or, inside a git worktree,
+The **New workspace** button (a folder icon, or **W+** in the Terminal style), and the `NewWorkspace` action
+(⇧⌘N, Ctrl+Shift+Alt+N), create a workspace and show it. The button sits in the shared title-band group,
+beside **New tab**, whose **+** creates a tab in the current workspace.
+The workspace is named after the **folder** the current pane is in, or, inside a git worktree,
 after the **repository's root folder**, and its first shell starts in that directory. A pane with no known
 directory leaves the name empty and the workspace shows as `Workspace N`. The name is written once at
 creation; renaming changes it from then on. `workspace.create` of the [control API](control-api.md) does
@@ -204,8 +212,11 @@ its end. It follows the pointer onto itself, so you can read it, and closes when
 ## The footer
 
 The footer counts what asks for you across **every** workspace, folded or not: `2 need you · 3 working`. It
-counts panes (the leaves under each workspace), not rolled-up rows, leaves out a count that is zero, and shows
-the jump key beside it.
+counts panes (the leaves under each workspace), not rolled-up rows, and leaves out a count that is zero.
+Below the counts, **Next needing attention** is a clickable action with the configured jump key beside it
+when there is room. With no eligible pane it is disabled and says **No panes need attention**.
+Its tooltip explains which panes qualify and shows the configured shortcut even when disabled; an
+unbound shortcut is omitted. Narrow sidebars keep the action label and hide the shortcut first.
 
 ## When the sidebar is hidden
 

@@ -3421,9 +3421,8 @@ TEST_CASE("UiStyleProvider snaps and bounds a dragged sidebar width, and says wh
         auto const middle = provider.snappedSidebarWidth(((minWidth + maxWidth) / 2) + 0.3);
         CHECK(std::abs(std::remainder(middle, metrics.scale.unitPixels)) < 0.01);
 
-        // Only the header pane's header bar draws it, and only while it is on screen.
-        auto const header = style == ChromeStyle::ContourLinux;
-        CHECK(provider.sidebarTitleInHeaderBar(true) == header);
+        // Every look keeps its heading in the sidebar, below the shared titlebar controls.
+        CHECK_FALSE(provider.sidebarTitleInHeaderBar(true));
         CHECK_FALSE(provider.sidebarTitleInHeaderBar(false));
         auto const* type = groupOf(provider, "type");
         REQUIRE(type != nullptr);

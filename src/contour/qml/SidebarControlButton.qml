@@ -8,7 +8,7 @@ import QtQuick
 ToolbarButton {
     id: root
 
-    /// Which control: "toggle", "newWorkspace" or "filter".
+    /// Which control: "toggle", "newWorkspace", "filter" or "newTab".
     required property string control
     /// The window's sidebar model, on a New Workspace control: a pane or a tab dropped on it gets a workspace of
     /// its own (SidebarNewWorkspaceDrop). Null on every other control, and where no sidebar is.

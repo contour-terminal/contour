@@ -504,6 +504,11 @@ void SidebarModel::refreshNow()
 {
     auto const unbuilt = std::exchange(_rowsState, RowsState::Current) == RowsState::Unbuilt;
     auto const current = directory();
+    if (auto const available = nextAttention(current, _attention, std::nullopt)
+                                   ? AttentionAvailability::Available
+                                   : AttentionAvailability::Unavailable;
+        std::exchange(_attentionAvailability, available) != available)
+        emit attentionAvailableChanged();
     auto built = build(current);
     announceNewNeeds(current);
     if (unbuilt)

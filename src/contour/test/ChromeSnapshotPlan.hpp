@@ -139,6 +139,8 @@ enum class SnapshotScript : uint8_t
     SidebarWorkspaceColorPicker, //!< sidebar-workspace-tint with the colour picker open over billing's row.
     SidebarTreeCompact,          //!< sidebar-tree under `row_spacing: compact` (sidebar-tree is comfortable).
     SidebarTabColorPicker,       //!< sidebar-tab-tint with the tab colour picker open over build's row.
+    SidebarFilter,               //!< Workspace filter shown, empty and focused.
+    SidebarAttentionIdle,        //!< No eligible attention target; the footer explains the disabled action.
 };
 
 /// What the workspace sidebar of a script shows.
@@ -229,6 +231,8 @@ enum class ScriptAction : uint8_t
     HoverSidebarRow, //!< build's sidebar row given a long status, the pointer resting on it: its hover card.
     OpenWorkspaceColorPicker,  //!< The sidebar's colour picker over billing's row, as Custom… opens it.
     OpenSidebarTabColorPicker, //!< The sidebar's tab colour picker over build's row, as its Custom… opens it.
+    OpenSidebarFilter,         //!< Toggles the workspace filter on.
+    ClearSidebarAttention,     //!< Clears pane status/bells so the footer has no jump target.
 };
 
 /// What a script's tabs carry beyond their titles.
@@ -2431,6 +2435,16 @@ inline constexpr auto SnapshotScripts = std::array {
                         .action = ScriptAction::OpenSidebarTabColorPicker,
                         .sidebar = SnapshotSidebar::Tree,
                         .sidebarColor = SnapshotSidebarColor::Tabs },
+    SnapshotScriptRow { .script = SnapshotScript::SidebarFilter,
+                        .name = "sidebar-filter",
+                        .tabCount = 3,
+                        .action = ScriptAction::OpenSidebarFilter,
+                        .sidebar = SnapshotSidebar::Tree },
+    SnapshotScriptRow { .script = SnapshotScript::SidebarAttentionIdle,
+                        .name = "sidebar-attention-idle",
+                        .tabCount = 3,
+                        .action = ScriptAction::ClearSidebarAttention,
+                        .sidebar = SnapshotSidebar::Tree },
 };
 
 static_assert(std::ranges::all_of(std::views::iota(std::size_t { 0 }, SnapshotScripts.size()),

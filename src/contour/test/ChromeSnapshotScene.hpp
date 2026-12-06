@@ -441,6 +441,18 @@ class ChromeSnapshotScene
             case ScriptAction::HoverSidebarRow: hoverSidebarRow(); break;
             case ScriptAction::OpenWorkspaceColorPicker: openWorkspaceColorPicker(); break;
             case ScriptAction::OpenSidebarTabColorPicker: openSidebarTabColorPicker(); break;
+            case ScriptAction::OpenSidebarFilter: _controller.openSidebarFilter(); break;
+            case ScriptAction::ClearSidebarAttention:
+                for (auto& workspace: _controller.sidebarSource().listed.workspaces)
+                    for (auto& tab: workspace.tabs)
+                        for (auto& pane: tab.panes)
+                        {
+                            pane.status.clear();
+                            pane.bell = vthost::proto::PaneBell::Silent;
+                            pane.finished.reset();
+                        }
+                _controller.sidebarModel().refreshNow();
+                break;
         }
         // The cards announce where the header lives once the panes have their size, which showSticky() reads.
         _incubation.settle();

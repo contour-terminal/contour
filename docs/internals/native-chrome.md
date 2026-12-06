@@ -22,6 +22,11 @@ components, not an afterthought.
    switches (`LayoutTokens`: caption buttons, tab shape, header-bar arrangement, profile dropdown,
    Settings layout, and a few more). There are no per-platform QML forks. A visual change lands in the
    Terminal row in the same change, not later.
+   Workspace controls share behaviour, order and placement on every row: sidebar toggle, New tab,
+   New workspace and Filter form one group in the title band, after the OS window controls. When the
+   band is hidden, the same group moves into the sidebar header. Hiding the sidebar leaves its toggle
+   in place. Icons, spacing and surfaces follow the native row; native styling does not split the group
+   between the title band, sidebar and footer. Other tab buttons yield while this group is shown.
 3. **Pure decisions are headless.** Which badge wins, whether a pane shows a header, which menu rows
    exist, where the find bar goes, how a status segment collapses: each is a dependency-free header
    under `src/contour/window/`, `src/contour/command/`, `src/contour/session/` or `src/vtbackend/`,
@@ -426,12 +431,16 @@ forks: what differs is data.
   cells on Terminal. New QML carries no size or colour literals.
 - **`SidebarLook` per row.** `LayoutTokens::sidebar` names the look: `SourceList` (macOS, an inset rounded
   selection), `NavigationPane` (Fluent, a subtle fill and an accent pill), `HeaderPane` (ContourLinux, a solid
-  accent fill) and `CellTree` (Terminal). `SidebarLookTraits` adds where it stands against the title band
-  (`SidebarSpan`), where its title is, the divider glyph, whether rows show hover and pressed fills
-  (`SidebarRowFeedback`: Fluent and ContourLinux), where the new-workspace button stands (`SidebarAddPlace`:
-  the footer on macOS, Fluent and Terminal, the header bar on ContourLinux) and whether the title row says
-  "Workspaces" (`SidebarHeading`: not on a macOS source list). A look is a row of that table.
-- **Its own buttons.** `window/SidebarControls.hpp` says how the toggle, the new-workspace and the filter
+  accent fill) and `CellTree` (Terminal). Every row stands under the title band and names its heading
+  "Workspaces". `SidebarLookTraits` retains native divider, disclosure and row-feedback differences
+  (`SidebarRowFeedback`: Fluent and ContourLinux).
+- **Grouped controls.** `WorkspaceControls.qml` keeps toggle, New tab, New workspace and Filter together
+  after the window controls in the title band. The same component moves into a separate controls row
+  above the sidebar heading when the band is hidden, reserving any native window-control inset. The
+  footer contains status counts above a named attention action, with no creation buttons. Its eligibility
+  comes from the same nextAttention rule as the controller jump, independent of filters. With no target
+  it explains that no panes need attention; its tooltip still carries the configured shortcut.
+  `window/SidebarControls.hpp` says how the toggle, the new-tab, new-workspace and filter
   buttons are drawn per look: themed symbolic icons with bundled fallbacks in the ContourLinux header bar, bundled
   icons on macOS and Fluent, glyphs in cells on Terminal. A Catch2 case keeps them apart from the header bar's
   own items, so no icon means two things in one bar. `SidebarControlButton.qml` draws one.

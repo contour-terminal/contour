@@ -1407,8 +1407,8 @@ class WindowController:
     /// FocusSidebar action does).
     Q_INVOKABLE void focusSidebar();
 
-    /// Opens the sidebar's filter field with the keyboard in it, showing the sidebar first when it is hidden
-    /// (sidebarFilterRequested()): what every filter button and the FilterWorkspaces action do.
+    /// Opens and focuses the sidebar's filter field, showing the sidebar first when it is hidden
+    /// (sidebarFilterRequested()): what the FilterWorkspaces action does.
     Q_INVOKABLE void openSidebarFilter();
 
     /// @return The other workspaces' roll-up, an Urgency's underlying value.
@@ -1434,7 +1434,7 @@ class WindowController:
     /// pane, in sidebar order, in the most urgent of the classes nextAttention() visits. Its workspace is
     /// selected first; a daemon's selection lands later, and the tab and pane are shown then
     /// (completePendingJump()). Nothing when no pane asks for the user.
-    void jumpToNextAttention();
+    Q_INVOKABLE void jumpToNextAttention();
     /// Shows @p target wherever it is: its workspace is selected first (a daemon's selection lands later, and
     /// the tab and pane are shown then), and it is counted as seen once shown. Replaces a pending jump.
     /// @param target The pane to show.
@@ -1680,9 +1680,8 @@ class WindowController:
     }
 
     /// The chord the configuration binds to a command, as this host spells shortcuts (an ended pane's
-    /// footer names Close's). Each call reads the configuration as it is now, but nothing notifies a
-    /// binding over it: a label already showing keeps its chord until it is evaluated again (the footer
-    /// asks when it appears).
+    /// footer names Close's). Each call reads the current configuration; shortcutsChanged() invalidates
+    /// persistent labels after a reload.
     /// @param commandName The command's id (command::commandId), such as "ClosePane".
     /// @return The chord, e.g. "Ctrl+Shift+X" or "⌃⇧X"; empty when nothing binds the command.
     [[nodiscard]] Q_INVOKABLE QString shortcutText(QString const& commandName) const;
@@ -1790,8 +1789,10 @@ class WindowController:
     /// inline editor on that row, wherever the window is.
     /// @param row The row, as SidebarModel lists it.
     void sidebarRowRenameRequested(int row);
-    /// The sidebar opens its filter field and puts the keyboard in it (openSidebarFilter()).
+    /// The sidebar opens and focuses its filter field (openSidebarFilter()).
     void sidebarFilterRequested();
+    /// Configured keyboard shortcuts changed; persistent labels must read shortcutText() again.
+    void shortcutsChanged();
     /// @see otherWorkspacesUrgency
     void otherWorkspacesUrgencyChanged();
     /// Closing a tab may end a running program, so the window asks first; QML shows the dialog and calls

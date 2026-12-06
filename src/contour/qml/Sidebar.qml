@@ -1,17 +1,14 @@
 // vim:syntax=qml
 // The workspace sidebar: every workspace the window can show, their tabs and the panes of the split ones, as
-// one tree (WindowController.sidebar, a SidebarModel), with a title row (its toggle, its heading, its filter
-// button and, where the row keeps it there, its new-workspace button), a type-to-filter field, the footer's
+// one tree (WindowController.sidebar, a SidebarModel), with a heading row, a type-to-filter field, the footer's
 // counts and a divider the user drags to resize it.
 //
 // The model decides what every row says and the C++ side every rule: the order statuses rank in, what the
 // keys of the focused tree mean (WindowController.chromeKey, which hands the tree's own commands back through
 // sidebarCommandRequested), which row the Collapse and Expand keys land on, the bounds a width is kept in
 // (WindowController.setSidebarWidth). This file only lays the parts out and carries the commands out. One
-// component tree for the four chrome rows: the source list (macOS, beside the band, its top under the
-// traffic lights), the navigation pane (Fluent), the header pane (ContourLinux, whose title row is the header
-// bar's part above it, TitleBar.qml) and the cell tree (the Terminal row, divided from the content by a
-// one-cell column of `│` that never moves).
+// component tree for the four chrome rows. The title band's WorkspaceControls group moves here only when
+// the band is hidden; the group then keeps a separate row above the heading and any filter field.
 import QtQuick
 import QtQuick.Controls
 
@@ -23,11 +20,9 @@ Rectangle {
     required property var controller
     /// The window, for the terminal's focus.
     required property var window
-    /// The height of the band the title row stands beside, when the sidebar is the window's full height
-    /// (chromeStyle.sidebar.besideBand); its title row is that tall, so the OS's controls fit over it.
+    /// The fallback controls row is at least this tall, so native window controls fit beside it.
     property real bandHeight: 0
-    /// What the OS keeps at the window's leading edge for its own window controls, which sit over the title
-    /// row of a sidebar beside the band (WindowController.nativeControlsInset).
+    /// Native window-control inset to reserve while the group is in its fallback row.
     property real controlsInset: 0
     /// Whether the header bar above draws the title row (UiStyleProvider.sidebarTitleInHeaderBar): then the
     /// sidebar draws none of its own.
@@ -63,6 +58,11 @@ Rectangle {
     readonly property bool daemonChipShown: root.chipPlace === "sidebar" && !!root.controller && titleRow.visible
     /// The tree (a ListView), for the tests.
     readonly property alias tree: tree
+    readonly property Item newTabButton: controlsSlot.item ? controlsSlot.item.newTabButton : null
+    readonly property var toolbarItems: controlsSlot.item ? controlsSlot.item.toolbarItems : []
+    readonly property Item attentionButton: footer.canJump ? footer.actionButton : null
+    /// Whether either filter button announces the field as shown.
+    readonly property bool filterShown: filterField.visible
 
     color: chromeStyle.paletteRevision < 0 ? "transparent" : chromeStyle.colors.sidebarFill
     clip: true
@@ -103,10 +103,21 @@ Rectangle {
         tree.positionViewAtIndex(tree.currentIndex, ListView.Contain)
     }
 
-    /// Opens the filter field and puts the keyboard in it: the filter button, and the header bar's.
+    /// Opens and focuses the filter without discarding its current query.
     function openFilter() {
         filterField.visible = true
         filterField.forceActiveFocus()
+    }
+
+    /// The pointer button's toggle; the command keeps open/focus semantics.
+    function toggleFilter() {
+        if (!filterField.visible) {
+            root.openFilter()
+            return
+        }
+        filterField.text = ""
+        filterField.visible = false
+        root.returnFocus()
     }
 
     /// Opens row @p index's context menu below it, as a right click on it does: the Menu key and Shift+F10.
@@ -236,9 +247,7 @@ Rectangle {
     }
 
     // The title row, unless the header bar draws it above the sidebar: the sidebar's toggle where the band
-    // leaves it here, the heading ("Workspaces", where the row names its list), the filter button and, where
-    // the row keeps it here rather than in the footer, the "+" that makes a workspace. Beside the band it is
-    // the band's height, the OS's controls over its leading end. Its empty places are the title bar's: a drag
+    // leaves it here, above the heading ("Workspaces") and any filter field. Its empty places are the title bar's: a drag
     // moves the window, a double-click maximises it, as the band does (TitleBarGestures.qml).
     Item {
         id: titleRow
@@ -247,15 +256,13 @@ Rectangle {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        height: !titleRow.visible ? 0
-              : chromeStyle.sidebar.besideBand ? Math.max(root.bandHeight, chromeStyle.sidebar.rowHeight)
-              : chromeStyle.sidebar.rowHeight
+        height: titleRow.visible ? controlsRegion.height + headingRegion.height : 0
 
         // The gap at the row's ends and between its buttons: a cell on the Terminal row, where the small
         // spacing steps are no cells at all, so nothing touches the divider's column.
         readonly property real gap: chromeStyle.sidebar.dividerGlyph !== ""
                                     ? Math.max(chromeStyle.space.s3, chromeStyle.cellWidth) : chromeStyle.space.s3
-        readonly property real buttonExtent: Math.min(chromeStyle.size.toolbarButton, titleRow.height)
+        readonly property real buttonExtent: Math.min(chromeStyle.size.toolbarButton, controlsRegion.height)
 
         TitleBarGestures {
             objectName: "sidebarTitleGestures"
@@ -263,92 +270,75 @@ Rectangle {
             windowController: root.controller ? root.controller : null
         }
 
-        // At the band's toggle's spot: after the OS's controls, which the band also starts after.
-        SidebarControlButton {
-            id: toggleButton
-            objectName: "sidebarToggle"
-            control: "toggle"
-            visible: root.sidebarToggle.host === "sidebar"
+        Item {
+            id: controlsRegion
             anchors.left: parent.left
-            anchors.leftMargin: chromeStyle.snapToCells(root.controlsInset)
-            anchors.verticalCenter: parent.verticalCenter
-            extent: titleRow.buttonExtent
-            implicitWidth: chromeStyle.snapToCells(extent)
-            accessibleName: root.sidebarToggle.label ?? ""
-            checkable: true
-            checked: root.sidebarToggle.shown ?? false
-            onClicked: if (root.controller && root.controller.toggleSidebar) root.controller.toggleSidebar()
-        }
-
-        Text {
-            objectName: "sidebarTitle"
-            visible: chromeStyle.sidebar.named && !root.daemonChipShown
-            anchors.left: toggleButton.visible ? toggleButton.right : parent.left
-            anchors.leftMargin: toggleButton.visible ? chromeStyle.space.s3
-                              : chromeStyle.snapToCells(root.controlsInset) + chromeStyle.space.s4
-            anchors.right: titleButtons.left
-            anchors.verticalCenter: parent.verticalCenter
-            textFormat: Text.PlainText
-            text: qsTr("Workspaces")
-            font: chromeStyle.type.footnoteStrong
-            color: chromeStyle.paletteRevision < 0 ? "transparent" : chromeStyle.colors.sidebarSecondaryInk
-            elide: Text.ElideRight
-            Accessible.role: Accessible.Heading
-            Accessible.name: text
-        }
-
-        // The daemon control, heading the row in the heading's place (or, on a row with no heading, right after
-        // the toggle): the band holds no chip while the sidebar shows, so the daemon is named here alone.
-        Loader {
-            id: daemonChipSlot
-            active: root.daemonChipShown
-            anchors.left: toggleButton.visible ? toggleButton.right : parent.left
-            anchors.leftMargin: toggleButton.visible ? chromeStyle.space.s3
-                              : chromeStyle.snapToCells(root.controlsInset) + chromeStyle.space.s4
-            anchors.verticalCenter: parent.verticalCenter
-            sourceComponent: WorkspaceChip {
-                objectName: "sidebarDaemonChip"
-                daemonOnly: true
-                sidebar: root.model
-                controller: root.controller
-                // The room the row has (the filter and "+" buttons stand to its right).
-                available: Math.max(0, titleButtons.x - daemonChipSlot.x - titleRow.gap)
-                toolbarHasFocus: (root.controller.focusedToolbarIndex ?? -1) >= 0
-            }
-        }
-
-        Row {
-            id: titleButtons
             anchors.right: parent.right
-            anchors.rightMargin: root.dividerWidth + titleRow.gap
-            anchors.verticalCenter: parent.verticalCenter
-            spacing: titleRow.gap
+            anchors.top: parent.top
+            height: controlsSlot.active ? Math.max(root.bandHeight, chromeStyle.sidebar.rowHeight) : 0
 
-            SidebarControlButton {
-                objectName: "sidebarFilterButton"
-                control: "filter"
-                extent: titleRow.buttonExtent
-                implicitWidth: chromeStyle.snapToCells(extent)
-                accessibleName: qsTr("Filter workspaces")
-                // The FilterWorkspaces action's way, so a click and its key binding do one thing.
-                onClicked: {
-                    if (root.controller && root.controller.openSidebarFilter)
-                        root.controller.openSidebarFilter()
-                    else
-                        root.openFilter()
+            Loader {
+                id: controlsSlot
+                objectName: "sidebarWorkspaceControlsSlot"
+                active: root.sidebarToggle.host === "sidebar"
+                anchors.left: parent.left
+                anchors.leftMargin: chromeStyle.snapToCells(root.controlsInset) + titleRow.gap
+                anchors.verticalCenter: parent.verticalCenter
+                width: active && item ? item.implicitWidth : 0
+                sourceComponent: WorkspaceControls {
+                    controller: root.controller
+                    sidebarToggle: root.sidebarToggle
+                    filterShown: root.filterShown
+                    onFilterToggleRequested: root.toggleFilter()
+                    extent: titleRow.buttonExtent
+                    glyphColor: chromeStyle.colors.sidebarSecondaryInk
+                    toolbarHasFocus: (root.controller.focusedToolbarIndex ?? -1) >= 0
+                    ownsDragSurface: false
                 }
             }
+        }
 
-            SidebarControlButton {
-                id: newWorkspaceButton
-                objectName: "sidebarNewWorkspaceButton"
-                control: "newWorkspace"
-                visible: !chromeStyle.sidebar.addInFooter
-                extent: titleRow.buttonExtent
-                implicitWidth: chromeStyle.snapToCells(extent)
-                accessibleName: qsTr("New workspace")
-                dropSidebar: root.model
-                onClicked: if (root.controller && root.controller.newWorkspace) root.controller.newWorkspace()
+        Item {
+            id: headingRegion
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: controlsRegion.bottom
+            height: chromeStyle.sidebar.rowHeight
+
+            Text {
+                objectName: "sidebarTitle"
+                visible: chromeStyle.sidebar.named && !root.daemonChipShown
+                anchors.left: parent.left
+                anchors.leftMargin: chromeStyle.space.s4
+                anchors.right: parent.right
+                anchors.rightMargin: titleRow.gap
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: qsTr("Workspaces")
+                font: chromeStyle.type.footnoteStrong
+                color: chromeStyle.paletteRevision < 0 ? "transparent" : chromeStyle.colors.sidebarSecondaryInk
+                elide: Text.ElideRight
+                Accessible.role: Accessible.Heading
+                Accessible.name: text
+            }
+
+            // The daemon control replaces the heading: the band holds no chip while the sidebar shows,
+            // so the daemon is named here alone.
+            Loader {
+                id: daemonChipSlot
+                active: root.daemonChipShown
+                anchors.left: parent.left
+                anchors.leftMargin: chromeStyle.space.s4
+                anchors.verticalCenter: parent.verticalCenter
+                sourceComponent: WorkspaceChip {
+                    objectName: "sidebarDaemonChip"
+                    daemonOnly: true
+                    sidebar: root.model
+                    controller: root.controller
+                    // The heading row keeps its whole width, including under the fallback group.
+                    available: Math.max(0, headingRegion.width - daemonChipSlot.x - titleRow.gap)
+                    toolbarHasFocus: (root.controller.focusedToolbarIndex ?? -1) >= 0
+                }
             }
         }
     }

@@ -5624,16 +5624,15 @@ TEST_CASE("the window reports what its chrome shows, and the toolbar's items wea
     showWindow(*root);
     activated(*root);
 
-    // The tab well, and three toolbar items in visual order: the location chip, the drift chip, the new-tab
-    // button.
+    // The tab well and the visible toolbar controls, including the collapsed sidebar toggle.
     CHECK(controller.reportedTabsShown);
-    CHECK(controller.reportedToolbarItems == 3);
+    CHECK(controller.reportedToolbarItems == 4);
 
     auto const ringOf = [&root](char const* itemName) -> QQuickItem& {
         auto& item = named(*root, QString::fromLatin1(itemName));
         return part(item, QStringLiteral("focusRing"));
     };
-    auto const items = std::array { "workspaceChip", "daemonDriftBadge", "newTabButton" };
+    auto const items = std::array { "sidebarToggle", "workspaceChip", "daemonDriftBadge", "newTabButton" };
     for (auto const index: std::views::iota(std::size_t { 0 }, items.size()))
     {
         INFO("toolbar item: " << items[index]);
