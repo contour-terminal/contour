@@ -237,6 +237,7 @@ set(_header_files
     session/ScrollbarVisibility.hpp
     session/SizeIndicator.hpp
     session/SwitchPermission.hpp
+    session/SidebarJump.hpp
     session/WindowSwitching.hpp
     window/ChromeFocus.hpp
     window/ChromeKeys.hpp
@@ -245,6 +246,9 @@ set(_header_files
     window/DragEndProbe.hpp
     window/DropZonePolicy.hpp
     window/DroppedText.hpp
+    window/DaemonLinkLook.hpp
+    window/DaemonSection.hpp
+    window/DaemonSections.hpp
     window/SidebarDropPolicy.hpp
     window/SidebarSelection.hpp
     window/CloseDialogTable.hpp
@@ -253,6 +257,10 @@ set(_header_files
     window/SidebarToggle.hpp
     window/PopupAnchor.hpp
     window/Utf16Offsets.hpp
+    window/SidebarDaemonRow.hpp
+    window/LocationHistory.hpp
+    window/SidebarJumps.hpp
+    window/SidebarSections.hpp
     window/SidebarTree.hpp
     window/SidebarTabColor.hpp
     window/SidebarWorkspaceColor.hpp
@@ -285,6 +293,7 @@ set(_header_files
 # are only referenced reflectively at runtime.
 set(_core_source_files
     session/HyperlinkTooltip.cpp
+    window/DaemonSections.cpp
     window/SidebarTree.cpp
     window/SwitcherStatus.cpp
     window/SwitcherRows.cpp
@@ -393,7 +402,14 @@ if(CONTOUR_FRONTEND_GUI)
         remote/SwitchGrants.hpp
         remote/SwitchGuard.hpp
         remote/SwitchHost.hpp
+        remote/DaemonPresence.hpp
+        remote/ObserveSupport.hpp
+        remote/ObserverPool.hpp
+        remote/ElsewhereRaise.hpp
+        remote/PresencePlan.hpp
+        remote/PresenceTransport.hpp
         remote/SwitchPlan.hpp
+        remote/WindowWire.hpp
         remote/SwitchingService.hpp
         remote/TmuxController.hpp
         remote/WindowSwitcher.hpp
@@ -421,6 +437,8 @@ if(CONTOUR_FRONTEND_GUI)
         session/Permission.cpp
         session/PermissionPrompt.cpp
         window/NoticeModel.cpp
+        window/LocationHistory.cpp
+        window/SidebarJumps.cpp
         window/SidebarModel.cpp
         window/LocationChipModel.cpp
         window/QuickTerminalController.cpp
@@ -459,6 +477,10 @@ if(CONTOUR_FRONTEND_GUI)
         remote/RemoteController.cpp
         remote/RemoteLayout.cpp
         remote/SwitchGuard.cpp
+        remote/DaemonPresence.cpp
+        remote/ElsewhereRaise.cpp
+        remote/PresencePlan.cpp
+        remote/PresenceTransport.cpp
         remote/SwitchPlan.cpp
         remote/TmuxController.cpp
         remote/WindowSwitcher.cpp
@@ -522,7 +544,12 @@ if(CONTOUR_FRONTEND_GUI)
         qml/Breadcrumb.qml
         qml/Sidebar.qml
         qml/SidebarControlButton.qml
+        qml/SidebarNeedsMeButton.qml
+        qml/SidebarSwitcherButton.qml
         qml/SidebarRow.qml
+        qml/SidebarDaemonHeading.qml
+        qml/SidebarDaemonButton.qml
+        qml/SidebarPendingMark.qml
         qml/SidebarHoverCard.qml
         qml/SidebarNewWorkspaceDrop.qml
         qml/SidebarFooter.qml
@@ -763,6 +790,7 @@ target_include_directories(contour_block_tooltip PUBLIC "${CMAKE_CURRENT_SOURCE_
 add_library(contour_inprocess_directory STATIC
     session/InProcessDirectory.cpp
     session/InProcessDirectory.hpp
+    window/PaneSeen.hpp
     window/WorkspaceDirectory.hpp
     window/WorkspaceDirectorySource.hpp
 )
@@ -836,6 +864,10 @@ endif()
 # contour_gui_test, built only with ThreadSanitizer against glibc. The definition must be exported for
 # the dynamic linker to bind Qt's call to it.
 if(CONTOUR_FRONTEND_GUI AND CONTOUR_SANITIZE STREQUAL "thread")
+    # ThreadSanitizer's default options for the same two executables (platform/ThreadSanitizerOptions.cpp
+    # says which and why), so a direct run of either is as quiet about Qt's own hand-offs as ctest's.
+    add_library(contour_tsan_options OBJECT platform/ThreadSanitizerOptions.cpp)
+    target_link_libraries(contour PRIVATE contour_tsan_options)
     include(CheckSymbolExists)
     check_symbol_exists(__GLIBC__ "features.h" CONTOUR_HAVE_GLIBC)
     if(CONTOUR_HAVE_GLIBC)
@@ -1035,6 +1067,10 @@ if(CONTOUR_FRONTEND_GUI)
             remote/RemoteController_test.cpp
             remote/DaemonSwitchDirectory_test.cpp
             remote/SwitchGuard_test.cpp
+            remote/DaemonPresence_test.cpp
+            remote/ElsewhereRaise_test.cpp
+            remote/PresencePlan_test.cpp
+            remote/PresenceTransport_test.cpp
             remote/SwitchPlan_test.cpp
             remote/DirectorySource_test.cpp
             platform/AppearanceSources_test.cpp
@@ -1065,6 +1101,7 @@ if(CONTOUR_FRONTEND_GUI)
             test/SwitcherController_test.cpp
             test/SwitcherQml_test.cpp
             test/SidebarQml_test.cpp
+            test/FakeDaemonSections.hpp
             test/SidebarFakes.hpp
             platform/SpeechSynthesizer_test.cpp
             display/ContentScale_test.cpp
@@ -1074,6 +1111,7 @@ if(CONTOUR_FRONTEND_GUI)
             session/ExitCode_test.cpp
             session/MediaAccess_test.cpp
             session/WindowSwitching_test.cpp
+            session/SidebarJump_test.cpp
             session/ShellIntegrationCard_test.cpp
             session/WindowSwitchingActions_test.cpp
             display/CaretReportGate_test.cpp
@@ -1095,6 +1133,7 @@ if(CONTOUR_FRONTEND_GUI)
             session/Permission_test.cpp
             session/PermissionPrompt_test.cpp
             window/NoticeModel_test.cpp
+            window/SidebarJumps_test.cpp
             window/SidebarModel_test.cpp
             window/LocationChipModel_test.cpp
             test/MainWindowControllerMock.hpp
@@ -1103,6 +1142,7 @@ if(CONTOUR_FRONTEND_GUI)
             test/ContextMenuRows.hpp
             test/QmlMocks.hpp
             test/RecordingAnnouncer.hpp
+            test/RecordingNotifier.hpp
             test/PermissionFixtures.hpp
             platform/FreeDesktopNotifier_test.cpp
             platform/NotificationRouter_test.cpp
@@ -1316,7 +1356,11 @@ if(CONTOUR_FRONTEND_GUI)
             target_link_libraries(contour_gui_test PRIVATE vtextension_wamr)
         endif()
 
-        # The QThread join forwarding, as for the executable itself (see contour_tsan_thread_join).
+        # ThreadSanitizer's default options and the QThread join forwarding, as for the executable itself
+        # (see contour_tsan_options and contour_tsan_thread_join).
+        if(TARGET contour_tsan_options)
+            target_link_libraries(contour_gui_test PRIVATE contour_tsan_options)
+        endif()
         if(TARGET contour_tsan_thread_join)
             target_link_libraries(contour_gui_test PRIVATE contour_tsan_thread_join)
         endif()
@@ -1391,9 +1435,16 @@ if(CONTOUR_FRONTEND_GUI)
         # A budget of their own, over the presets' 10-minute default: on the Windows runner these four run
         # in parallel and each takes 8 to 10 minutes, so the slowest crossed 600 s on a busy runner and ctest
         # killed it mid-case -- a different "hung" case every time, though nothing hung. 20 minutes still
-        # fails a real hang well inside the Test step's 30.
+        # fails a real hang well inside the Test step's 30. A sanitized build gets twice that: no CI job
+        # runs one, and under AddressSanitizer the default run alone takes some 24 minutes on a developer
+        # machine, its snapshot matrix nearly five of them.
+        if(NOT CONTOUR_SANITIZE)
+            set(_contourGuiTestTimeout 1200)
+        else()
+            set(_contourGuiTestTimeout 2400)
+        endif()
         set_tests_properties(contour_gui_test contour_gui_test_fluent contour_gui_test_contourlinux
-                             contour_gui_test_contourtui PROPERTIES TIMEOUT 1200)
+                             contour_gui_test_contourtui PROPERTIES TIMEOUT ${_contourGuiTestTimeout})
 
         if(WIN32)
             # Native HWND geometry cannot be exercised through the offscreen platform. Keep the
@@ -1420,34 +1471,6 @@ if(CONTOUR_FRONTEND_GUI)
                     LABELS "native;windows")
         endif()
 
-        # Under ThreadSanitizer, ignore_noninstrumented_modules=1, for this suite only.
-        #
-        # Why: the distro Qt (and the glib and libdbus under it) is not instrumented, so its allocator and
-        # teardown traffic shows as races the sanitizer cannot order. Qt hands memory between its threads
-        # through synchronization it cannot see -- the futex-based QMutex and QSemaphore, QObject's
-        # connection locks -- so a QDBusConnection hooking a receiver's destroyed() from its own thread,
-        # the QML type loader's thread, the thread pool and QPainter's parallel span fills all read as
-        # races. The option drops the memory accesses of interceptors those libraries call (malloc, free,
-        # memcpy, ...) and keeps their mutex and condition-variable synchronization; Contour's own
-        # accesses stay checked, in QThread::run(), QThreadPool tasks and queued slots alike.
-        #
-        # The blind spot: code that runs inside an interceptor called from uninstrumented code runs
-        # unchecked -- the bodies of std::call_once and std::async through libstdc++, pthread_once and
-        # qsort callbacks. A race planted in a std::call_once body or a std::async task goes unreported
-        # here; one planted in QThread::run(), a QThreadPool task or a queued slot does not.
-        #
-        # So src/contour must not lean on this suite alone for races in such code: threaded logic that
-        # runs in such bodies -- FontLocatorProvider's and SystemdScopePlacement's std::call_once, the
-        # libssh2 initialisation in SshSession -- must have its races tested in an unsilenced module suite
-        # (text_shaper_test, vtpty_test), not through contour_gui_test.
-        set(CONTOUR_QML_TEST_TSAN_OPTIONS "TSAN_OPTIONS=string_append: ignore_noninstrumented_modules=1")
-        # The style runs above are the same suite over the same uninstrumented Qt: under the Fluent style
-        # alone, QPainter's parallel span fills (the popup shadow's mask) read as thousands of races.
-        if(CONTOUR_SANITIZE STREQUAL "thread")
-            set_property(TEST contour_gui_test contour_gui_test_fluent contour_gui_test_contourlinux
-                              contour_gui_test_contourtui
-                         APPEND PROPERTY ENVIRONMENT_MODIFICATION "${CONTOUR_QML_TEST_TSAN_OPTIONS}")
-        endif()
 
         # The notification suite again, but against a session bus whose org.freedesktop.Notifications
         # is activatable and never answers -- a desktop with its notification daemon disabled, which
@@ -1469,10 +1492,6 @@ if(CONTOUR_FRONTEND_GUI)
                         "QT_QPA_PLATFORM=offscreen;${CONTOUR_QML_TEST_ENVIRONMENT}"
                     TIMEOUT 120
                     LABELS e2e)
-            if(CONTOUR_SANITIZE STREQUAL "thread")
-                set_property(TEST contour_notification_nonblocking APPEND PROPERTY ENVIRONMENT_MODIFICATION
-                             "${CONTOUR_QML_TEST_TSAN_OPTIONS}")
-            endif()
         else()
             message(STATUS "dbus-daemon not found: skipping contour_notification_nonblocking test")
         endif()
@@ -1576,20 +1595,6 @@ if(CONTOUR_FRONTEND_GUI)
                               contour_e2e_hosting contour_e2e_stdio_relay contour_e2e_tls_key_login
                          APPEND PROPERTY LABELS daemon)
 
-            # Under ThreadSanitizer, the same ignore_noninstrumented_modules=1 as contour_gui_test, and
-            # for the same reason: the application loads the same uninstrumented Qt, glib and libdbus,
-            # plus Qt Multimedia's PulseAudio, whose allocator and teardown traffic between their own
-            # threads shows as races the sanitizer cannot order. Contour's own accesses stay checked.
-            # The same blind spot applies -- std::call_once and std::async bodies through libstdc++,
-            # pthread_once and qsort callbacks run unchecked -- with the same consequence: threaded logic
-            # in such bodies has its races tested in an unsilenced module suite, not through these runs.
-            if(CONTOUR_SANITIZE STREQUAL "thread")
-                set_property(TEST contour_e2e_lifecycle contour_e2e_vt_stream contour_e2e_custom_config
-                                  contour_e2e_cli contour_e2e_daemon
-                                  contour_e2e_client_unreachable contour_e2e_hosting contour_e2e_stdio_relay
-                                  contour_e2e_connect
-                             APPEND PROPERTY ENVIRONMENT_MODIFICATION "${CONTOUR_QML_TEST_TSAN_OPTIONS}")
-            endif()
         endif()
 
         # {{{ The sidebar's workflows on a real X server (label e2e-display)
@@ -1650,10 +1655,6 @@ if(CONTOUR_FRONTEND_GUI)
                     TIMEOUT 120
                     RUN_SERIAL TRUE
                     LABELS "e2e;daemon")
-            if(CONTOUR_SANITIZE STREQUAL "thread")
-                set_property(TEST contour_e2e_daemon_live_upgrade
-                             APPEND PROPERTY ENVIRONMENT_MODIFICATION "${CONTOUR_QML_TEST_TSAN_OPTIONS}")
-            endif()
 
             # A real crash: the daemon its PTY keeper keeps is SIGKILLed twice, its configuration broken in
             # between, and the hosted program, its pane and its ids come through each restart.
@@ -1666,10 +1667,6 @@ if(CONTOUR_FRONTEND_GUI)
                     TIMEOUT 180
                     RUN_SERIAL TRUE
                     LABELS "e2e;daemon;keeper")
-            if(CONTOUR_SANITIZE STREQUAL "thread")
-                set_property(TEST contour_e2e_daemon_crash_recovery
-                             APPEND PROPERTY ENVIRONMENT_MODIFICATION "${CONTOUR_QML_TEST_TSAN_OPTIONS}")
-            endif()
         elseif(WIN32)
             # The same upgrade on Windows, where the daemon hands itself over to a successor process rather
             # than exec'ing in place: the daemon's pid changes and the program's does not. Windows PowerShell,
@@ -1837,6 +1834,10 @@ if(CONTOUR_TESTING)
         window/SecureInputPolicy_test.cpp
         window/SecureLockPlacement_test.cpp
         window/HostChipState_test.cpp
+        window/DaemonLinkLook_test.cpp
+        window/DaemonSection_test.cpp
+        window/DaemonSections.cpp
+        window/DaemonSections_test.cpp
         window/LocationChip_test.cpp
         window/TabAttention_test.cpp
         window/SidebarMenuState_test.cpp
@@ -1845,8 +1846,12 @@ if(CONTOUR_TESTING)
         window/TabIcon_test.cpp
         window/StatusUrgency_test.cpp
         window/AttentionJump_test.cpp
+        window/LocationHistory.cpp
+        window/LocationHistory_test.cpp
         window/SidebarTree.cpp
         window/SidebarTree_test.cpp
+        window/SidebarDaemonRow_test.cpp
+        window/SidebarSections_test.cpp
         window/SidebarTabColor_test.cpp
         window/SidebarWorkspaceColor_test.cpp
         window/SwitcherStatus.cpp
@@ -2438,8 +2443,13 @@ elseif(CONTOUR_MACOS_APP_BUNDLE)
         # entitlement its compiled code needs, on an interpreting one with none (NESTED_ENTITLEMENTS in
         # scripts/macos-bundle.py).
         set(_sign_helper_args)
+        # The executables inside the bundle besides contour itself. macdeployqt deploys and rewrites the
+        # libraries of the main executable alone; every helper must be named to it, or the helper keeps
+        # resolving its @rpath libraries through the build machine's vcpkg tree.
+        set(_bundle_helpers)
         if(TARGET contour-extension-host)
             set(_sign_helper_args --helper-engine "${CONTOUR_WASM_RUNTIME}")
+            list(APPEND _bundle_helpers "Contents/Helpers/contour-extension-host")
         endif()
 
         # Deploy, drop the plugins that cannot load, prove the result is self-contained,
@@ -2449,6 +2459,11 @@ elseif(CONTOUR_MACOS_APP_BUNDLE)
         # fail on the user's machine.
         install(CODE "
         set(_app \"\${CMAKE_INSTALL_PREFIX}/contour.app\")
+        set(_helpers \"${_bundle_helpers}\")
+        set(_helper_args)
+        foreach(_helper IN LISTS _helpers)
+            list(APPEND _helper_args \"-executable=\${_app}/\${_helper}\")
+        endforeach()
 
         execute_process(
             WORKING_DIRECTORY \"${_macdeployqt_path}/..\" # macdeployqt resolves its QML imports relative to this
@@ -2457,6 +2472,7 @@ elseif(CONTOUR_MACOS_APP_BUNDLE)
                     -verbose=1
                     -no-strip
                     \"-qmldir=${CMAKE_CURRENT_SOURCE_DIR}/qml\"
+                    \${_helper_args}
             COMMAND_ERROR_IS_FATAL ANY
         )
 
@@ -2467,20 +2483,22 @@ elseif(CONTOUR_MACOS_APP_BUNDLE)
         # it did not -- hence the check rather than an unconditional delete, which fails
         # hard on a missing LC_RPATH.
         if(NOT \"${CONTOUR_MACOS_DEPLOY_RPATH}\" STREQUAL \"\")
-            execute_process(
-                COMMAND otool -l \"\${_app}/Contents/MacOS/contour\"
-                OUTPUT_VARIABLE _load_commands
-                COMMAND_ERROR_IS_FATAL ANY
-            )
-            string(FIND \"\${_load_commands}\" \"${CONTOUR_MACOS_DEPLOY_RPATH}\" _deploy_rpath_at)
-            if(NOT _deploy_rpath_at EQUAL -1)
-                message(STATUS \"Removing deployment-only rpath from contour\")
+            foreach(_executable IN ITEMS \"Contents/MacOS/contour\" LISTS _helpers)
                 execute_process(
-                    COMMAND install_name_tool -delete_rpath \"${CONTOUR_MACOS_DEPLOY_RPATH}\"
-                            \"\${_app}/Contents/MacOS/contour\"
+                    COMMAND otool -l \"\${_app}/\${_executable}\"
+                    OUTPUT_VARIABLE _load_commands
                     COMMAND_ERROR_IS_FATAL ANY
                 )
-            endif()
+                string(FIND \"\${_load_commands}\" \"${CONTOUR_MACOS_DEPLOY_RPATH}\" _deploy_rpath_at)
+                if(NOT _deploy_rpath_at EQUAL -1)
+                    message(STATUS \"Removing deployment-only rpath from \${_executable}\")
+                    execute_process(
+                        COMMAND install_name_tool -delete_rpath \"${CONTOUR_MACOS_DEPLOY_RPATH}\"
+                                \"\${_app}/\${_executable}\"
+                        COMMAND_ERROR_IS_FATAL ANY
+                    )
+                endif()
+            endforeach()
         endif()
 
         execute_process(
