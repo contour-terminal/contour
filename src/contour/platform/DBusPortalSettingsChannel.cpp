@@ -33,7 +33,7 @@ namespace
     constexpr auto SettingsSource = DBusSignalSource {
         .service = PortalService,
         .path = PortalPath,
-        .interface = QLatin1StringView("org.freedesktop.portal.Settings"),
+        .interfaceName = QLatin1StringView("org.freedesktop.portal.Settings"),
     };
 
     /// The signature of a portal colour: three doubles.
@@ -118,7 +118,7 @@ DBusPortalSettingsChannel::DBusPortalSettingsChannel(std::vector<std::string> na
 void DBusPortalSettingsChannel::readAll(PortalSettingsReply onReply)
 {
     auto call = QDBusMessage::createMethodCall(
-        SettingsSource.service, SettingsSource.path, SettingsSource.interface, QStringLiteral("ReadAll"));
+        SettingsSource.service, SettingsSource.path, SettingsSource.interfaceName, QStringLiteral("ReadAll"));
     auto namespaces = QStringList {};
     for (auto const& name: _namespaces)
         namespaces.append(QString::fromStdString(name));

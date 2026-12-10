@@ -14,19 +14,19 @@
 namespace contour::platform
 {
 
-PortalCaller qtPortalCaller(QLatin1StringView interface)
+PortalCaller qtPortalCaller(QLatin1StringView interfaceName)
 {
     // The bus is resolved per call rather than captured here, unlike DBusNotificationTransport which
     // holds one. A launcher is built by the composition root for EVERY `contour` verb, including the
     // headless ones -- and QDBusConnection::sessionBus() opens a real connection, which a
     // `contour daemon` that never opens a URL has no business holding. It cost the daemon its
     // orderly shutdown: with the connection open, SIGTERM stopped unlinking the sockets.
-    return [interface](QObject* context,
-                       QLatin1StringView method,
-                       QVariantList const& arguments,
-                       std::function<void(CallOutcome)> onReply) {
+    return [interfaceName](QObject* context,
+                           QLatin1StringView method,
+                           QVariantList const& arguments,
+                           std::function<void(CallOutcome)> onReply) {
         auto bus = QDBusConnection::sessionBus();
-        auto message = QDBusMessage::createMethodCall(PortalService, PortalPath, interface, method);
+        auto message = QDBusMessage::createMethodCall(PortalService, PortalPath, interfaceName, method);
         message.setArguments(arguments);
 
         auto pending = bus.asyncCall(message, DBusCallTimeoutMilliseconds);
@@ -39,7 +39,7 @@ PortalCaller qtPortalCaller(QLatin1StringView interface)
         QObject::connect(watcher,
                          &QDBusPendingCallWatcher::finished,
                          context,
-                         [onReply = std::move(onReply), interface, method](auto* self) {
+                         [onReply = std::move(onReply), interfaceName, method](auto* self) {
                              // Only whether a reply arrived is read; no portal method whose reply is
                              // watched here returns a value anything acts on.
                              auto const reply = QDBusPendingReply<>(*self);
@@ -47,7 +47,7 @@ PortalCaller qtPortalCaller(QLatin1StringView interface)
 
                              if (reply.isError())
                                  portalLog()("Portal call {}.{} failed: {}",
-                                             asStringView(interface),
+                                             asStringView(interfaceName),
                                              asStringView(method),
                                              reply.error().message().toStdString());
 

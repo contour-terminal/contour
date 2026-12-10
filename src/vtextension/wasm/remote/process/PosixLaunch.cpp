@@ -11,6 +11,7 @@
 #include <csignal>
 #include <cstddef>
 #include <cstdint>
+#include <ctime>
 #include <expected>
 #include <format>
 #include <iterator>
@@ -28,6 +29,7 @@
 #include <spawn.h>
 #include <unistd.h>
 
+#include <vtextension/CpuTimeConversion.hpp>
 #include <vtextension/wasm/BuildInstrumentation.hpp>
 
 #ifdef __APPLE__
@@ -235,6 +237,15 @@ std::expected<std::optional<ExitStatus>, LaunchError> reapChild(pid_t pid) noexc
 #endif
 
 #ifndef __APPLE__
+std::optional<std::chrono::nanoseconds> processCpuTime(pid_t pid) noexcept
+{
+    auto clock = clockid_t {};
+    auto time = timespec {};
+    if (::clock_getcpuclockid(pid, &clock) != 0 || ::clock_gettime(clock, &time) != 0)
+        return std::nullopt;
+    return vtextension::detail::durationOf(time);
+}
+
 namespace
 {
     /// Polls process descriptors and a wake pipe.

@@ -16,14 +16,16 @@
 // interpreter, would either kill it for or leave executable.
 //
 // It rejects (exit code 10) a WAMR that loads a module using a feature extensions may not use, and
-// (exit code 11) one that refuses a feature they may use, naming the feature on standard output:
-// src/vtextension/wasm/EngineFeatures.hpp is the table, and the modules are the ones the backend
+// (exit code 11) one that refuses a feature they may use -- or, for the features guest toolchains emit by
+// default (FeatureRuns), traps in its module or returns the wrong value -- naming the feature on standard
+// output: src/vtextension/wasm/EngineFeatures.hpp is the table, and the modules are the ones the backend
 // contract checks (src/vtextension/wasm/testing/FeatureModules.hpp).
 #include <array>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <optional>
 #include <span>
 #include <thread>
 #include <vector>
@@ -39,9 +41,11 @@
 namespace
 {
 
-// Whether WAMR loads a copy of the module (WAMR may rewrite the bytes it loads).
-bool loads(std::span<std::uint8_t const> module)
+// Whether WAMR loads a copy of the module (WAMR may rewrite the bytes it loads) and, where @p returns says
+// what its `run` export returns, also instantiates it and gets that from calling it.
+bool accepts(std::span<std::uint8_t const> module, std::optional<std::uint32_t> returns)
 {
+    constexpr auto StackBytes = std::uint32_t { 16 * 1024 };
     auto bytes = std::vector<std::uint8_t>(module.begin(), module.end());
     auto error = std::array<char, 128> {};
     auto* const loaded = wasm_runtime_load(bytes.data(),
@@ -50,8 +54,24 @@ bool loads(std::span<std::uint8_t const> module)
                                            static_cast<std::uint32_t>(error.size()));
     if (!loaded)
         return false;
+    auto result = !returns.has_value();
+    if (returns)
+    {
+        if (auto* const instance = wasm_runtime_instantiate(
+                loaded, StackBytes, 0, error.data(), static_cast<std::uint32_t>(error.size())))
+        {
+            auto* const execEnv = wasm_runtime_create_exec_env(instance, StackBytes);
+            auto* const run = wasm_runtime_lookup_function(instance, "run");
+            auto argv = std::array<std::uint32_t, 1> {};
+            if (execEnv && run && wasm_runtime_call_wasm(execEnv, run, 0, argv.data()))
+                result = argv[0] == *returns;
+            if (execEnv)
+                wasm_runtime_destroy_exec_env(execEnv);
+            wasm_runtime_deinstantiate(instance);
+        }
+    }
     wasm_runtime_unload(loaded);
-    return true;
+    return result;
 }
 
 } // namespace
@@ -93,7 +113,8 @@ int main()
     for (auto const& [feature, module]: vtextension::wasm::testing::FeatureModules)
     {
         auto const& row = vtextension::wasm::featureRow(feature);
-        if (loads(module) != (row.state == vtextension::wasm::FeatureState::On))
+        if (accepts(module, vtextension::wasm::testing::runResultOf(feature))
+            != (row.state == vtextension::wasm::FeatureState::On))
         {
             std::printf("%.*s", static_cast<int>(row.name.size()), row.name.data());
             return row.state == vtextension::wasm::FeatureState::On ? 11 : 10;

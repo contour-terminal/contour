@@ -3,6 +3,8 @@
 #include <contour/cli/ControlVerbs.hpp>
 #include <contour/config/AtomicFileWrite.hpp>
 
+#include <vtpty/DurableWrite.hpp>
+
 #include <core/Utf8Path.hpp>
 #include <core/Utils.hpp>
 
@@ -14,6 +16,7 @@
 #include <vtcontrol/Json.hpp>
 
 using namespace std::string_literals;
+using namespace std::string_view_literals;
 
 namespace contour::cli
 {
@@ -140,7 +143,7 @@ namespace
                                                            std::filesystem::path const& path,
                                                            std::string_view text)
     {
-        return config::writeFileDurably(fileSystem, replacedFileOf(fileSystem, path), text)
+        return vtpty::writeFileDurably(fileSystem, replacedFileOf(fileSystem, path), text)
             .transform_error([&](std::string const& error) {
                 return std::format("cannot write {}: {}", core::pathToUtf8(path), error);
             });
@@ -245,6 +248,22 @@ namespace
 
 } // namespace
 
+std::optional<std::filesystem::path> agentHome(core::Environment const& env)
+{
+    // The other platform's variable second: a Windows shell without USERPROFILE still has a HOME.
+    for (auto const name: { AgentHomeVariable, AgentHomeVariable == "HOME" ? "USERPROFILE"sv : "HOME"sv })
+        if (auto const text = env.get(name))
+            if (auto path = core::pathFromUtf8(*text); path && !path->empty())
+                return *std::move(path);
+    return std::nullopt;
+}
+
+AgentTarget const* findLogTarget(std::string_view agent) noexcept
+{
+    auto const row = std::ranges::find(AgentTargets, agent, &AgentTarget::name);
+    return row != AgentTargets.end() && row->logs ? &*row : nullptr;
+}
+
 std::string renderAgentSkill(std::string_view version)
 {
     auto text = std::string {};
@@ -347,12 +366,17 @@ std::vector<std::string> parseAgentList(std::string_view commaList)
 
 std::expected<std::filesystem::path, std::string> hookExecutable(
     core::Environment const& env,
-    std::function<std::expected<std::filesystem::path, std::string>()> const& runningBinary)
+    std::function<std::expected<std::filesystem::path, std::string>()> const& runningBinary,
+    InstallationOf const& installationOf)
 {
-    if (auto const appImage = env.get("APPIMAGE"); appImage && !appImage->empty())
-        if (auto path = core::pathFromUtf8(*appImage))
-            return *std::move(path);
-    return runningBinary();
+    auto const launched = [&]() -> std::expected<std::filesystem::path, std::string> {
+        if (auto const appImage = env.get("APPIMAGE"); appImage && !appImage->empty())
+            if (auto path = core::pathFromUtf8(*appImage))
+                return *std::move(path);
+        return runningBinary();
+    }();
+    return launched.transform(
+        [&](std::filesystem::path const& binary) { return installationOf(binary).value_or(binary); });
 }
 
 std::expected<std::vector<AgentOutcome>, std::string> setupAgentSkills(core::platform::FileSystem& fileSystem,
@@ -418,9 +442,9 @@ std::expected<std::vector<AgentOutcome>, std::string> setupAgentSkills(core::pla
 std::string formatSkillOutcomes(std::span<AgentOutcome const> outcomes,
                                 SetupMode mode,
                                 HookAction action,
-                                OutcomeFormat format)
+                                ReportOutput format)
 {
-    if (format == OutcomeFormat::Json)
+    if (format == ReportOutput::Json)
     {
         auto rows = std::vector<std::string> {};
         for (auto const& outcome: outcomes)

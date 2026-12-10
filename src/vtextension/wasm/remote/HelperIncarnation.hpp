@@ -184,6 +184,9 @@ class HelperIncarnation
     [[nodiscard]] std::expected<proto::Pdu, transport::StreamError> request(
         proto::Pdu const& pdu, HostStep step, transport::HandleGrant const& grant, GrowAnswer const& answer);
 
+    /// @return The host itself: what a call's wait on it is charged by (RemoteKindState::awaitHost()).
+    [[nodiscard]] IHostHandle& host() noexcept { return *_handle; }
+
     /// @return How its host reaches its instances' memory, as its Hello said.
     [[nodiscard]] proto::MemoryMode memoryMode() const noexcept { return _memoryMode; }
 

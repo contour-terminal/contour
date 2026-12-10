@@ -230,6 +230,20 @@ namespace
                 .and_then([&](uint32_t total) { return storeU32(memory, asU32(args[3]), total); }));
     }
 
+    /// fd_read: (fd, iovs, iovsLength, read) -> errno. Every standard stream is at its end: reads nothing,
+    /// and reports so. The host's own standard input is never read.
+    ShimResult fdRead(ShimEnvironment const& /*environment*/,
+                      std::span<std::byte> memory,
+                      std::span<uint64_t const> args)
+    {
+        return returned(standardStream(args[0])
+                            .and_then([&](uint32_t) {
+                                return range(memory, asU32(args[1]), asU32(args[2]) * CiovecBytes);
+                            })
+                            .and_then([&](std::span<std::byte> iovs) { return totalLength(memory, iovs); })
+                            .and_then([&](uint32_t) { return storeU32(memory, asU32(args[3]), 0); }));
+    }
+
     /// fd_close: (fd) -> errno. A standard stream stays open: it never held anything to release.
     ShimResult fdClose(ShimEnvironment const& /*environment*/,
                        std::span<std::byte> /*memory*/,
@@ -314,6 +328,7 @@ namespace
         shim("clock_time_get", &clockTimeGet),
         shim("clock_res_get", &clockResGet),
         shim("fd_write", &fdWrite),
+        shim("fd_read", &fdRead),
         shim("fd_close", &fdClose),
         shim("fd_fdstat_get", &fdFdstatGet),
         shim("fd_prestat_get", &noPreopenedDirectory),

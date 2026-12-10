@@ -87,6 +87,13 @@ namespace
             return _helper.handleTarget();
         }
 
+        /// @return The supervisor's latest sample of the whole process: a process does not tell its lanes
+        ///         apart to its parent.
+        [[nodiscard]] std::optional<remote::HostCpuReading> readCpu(std::size_t /*lane*/) noexcept override
+        {
+            return _helper.sampleCpu();
+        }
+
       private:
         transport::ControlPage _page;
         transport::WakeSender _wake;

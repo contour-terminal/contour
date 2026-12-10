@@ -4,9 +4,12 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <chrono>
+#include <format>
 #include <string>
+#include <string_view>
 #include <vector>
 
+#include <vthost/DaemonConsentKey.hpp>
 #include <vthost/SessionSnapshotCodec.hpp>
 #include <vthost/SessionSnapshotStore.hpp>
 #include <vthost/testing/FaultyFileSystem.hpp>
@@ -351,6 +354,49 @@ TEST_CASE("daemonSnapshotPath keys a daemon at a socket of its own by that socke
     SECTION("a label no file can be named for")
     {
         CHECK_FALSE(daemonSnapshotPath("/s/contour", "a/b", "/tmp/x", own));
+    }
+}
+
+TEST_CASE("socketPathHash is the one hash a daemon's state files are named by", "[vthost][snapshot][store]")
+{
+    auto const hash = socketPathHash("/tmp/x");
+    CHECK(socketPathHash("/tmp/./x") == hash);
+    CHECK(socketPathHash("/tmp/y") != hash);
+    auto const own = fs::path { "/run/user/1000/contour/default" };
+    CHECK(daemonSnapshotPath("/s/contour", "default", "/tmp/x", own)
+          == fs::path { "/s/contour/sessions" } / std::format("default@{}.snapshot", hash));
+    CHECK(daemonConsentKeyName("/tmp/x", 1) == std::format("{}-0000000000000001.key", hash));
+#ifndef _WIN32
+    // FNV-1a 64 of "/tmp/x", as 16 hex digits (Windows spells the path with its own separators).
+    CHECK(hash == "6cc122ddf274426c");
+#endif
+}
+
+TEST_CASE("the store directory names the daemon's name", "[vthost][snapshot][store]")
+{
+    auto const own = fs::path { "/run/user/1000/contour/default" };
+    SECTION("the name's own socket keeps the name")
+    {
+        CHECK(daemonExtensionStoreDirectory("/s/contour", "default", own, own, "example")
+              == fs::path { "/s/contour/extensions/default/example/store" });
+    }
+    SECTION("another socket qualifies the name with the snapshot's hash")
+    {
+        auto const store = daemonExtensionStoreDirectory("/s/contour", "default", "/tmp/x", own, "example");
+        auto const snapshot = daemonSnapshotPath("/s/contour", "default", "/tmp/x", own);
+        REQUIRE(store);
+        REQUIRE(snapshot);
+        auto const qualified = snapshot->stem().string();
+        CHECK(qualified.size() == std::string_view { "default@" }.size() + 16);
+        CHECK(*store == fs::path { "/s/contour/extensions" } / qualified / "example" / "store");
+        CHECK(daemonExtensionStoreDirectory("/s/contour", "default", "/tmp/y", own, "example") != store);
+    }
+    SECTION("a name or an extension no directory can be named for")
+    {
+        CHECK_FALSE(daemonExtensionStoreDirectory("/s/contour", "..", own, own, "example"));
+        CHECK_FALSE(daemonExtensionStoreDirectory("/s/contour", "a/b", "/tmp/x", own, "example"));
+        CHECK_FALSE(daemonExtensionStoreDirectory("/s/contour", "default", own, own, "../x"));
+        CHECK_FALSE(daemonExtensionStoreDirectory("/s/contour", "default", own, own, ""));
     }
 }
 

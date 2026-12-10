@@ -1,0 +1,6 @@
+# The search path is no pane's to set either.
+name = panes
+version = 2
+root worktrees = config:worktree_root
+pane shell @worktrees = sh
+pane-env shell PATH = /tmp

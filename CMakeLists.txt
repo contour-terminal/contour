@@ -410,6 +410,13 @@ if(CONTOUR_TESTING)
         contour_add_lint_gate(check_wasm_runtime_containment check-wasm-runtime-containment.py)
         contour_add_lint_gate(check_wasm_runtime_containment_selftest check-wasm-runtime-containment.py --self-test)
 
+        # Fixtures recorded from real tools (a Claude Code session log, a forge CLI's JSON) hold no address,
+        # account, home directory, real UUID or token: the scrubber's allowlist drops them, and this gate checks
+        # that it held. Its self-test, and the scrubber's, hold both to planted samples.
+        contour_add_lint_gate(check_fixture_privacy check-fixture-privacy.py)
+        contour_add_lint_gate(check_fixture_privacy_selftest check-fixture-privacy.py --self-test)
+        contour_add_lint_gate(scrub_session_log_selftest scrub-session-log.py --self-test)
+
         # No platform test below the keyboard normalizer: the router, the default-binding table and the
         # session's key path are platform-neutral, so a platform macro or BuildKeyboardPlatformKind there
         # fails this gate. The self-test keeps the scanner itself honest.
@@ -421,6 +428,12 @@ if(CONTOUR_TESTING)
         # script names it and the crash-path addr2line). Test code is exempt; the self-test keeps the scanner honest.
         contour_add_lint_gate(check_no_threaded_fork check-no-threaded-fork.py)
         contour_add_lint_gate(check_no_threaded_fork_selftest check-no-threaded-fork.py --self-test)
+
+        # No identifier named after one of the Windows SDK's lowercase object-like macros (near, far, pascal,
+        # cdecl, small, hyper): <windows.h> rewrites it in any translation unit that sees the SDK, so the build
+        # breaks only on Windows. Test code included; the self-test keeps the scanner itself honest.
+        contour_add_lint_gate(check_windows_macro_identifiers check-windows-macro-identifiers.py)
+        contour_add_lint_gate(check_windows_macro_identifiers_selftest check-windows-macro-identifiers.py --self-test)
 
         # The PTY keeper includes nothing of the terminal engine: no vtbackend, vtparser or vtworkspace header,
         # and of vthost only its own and proto/Wire.hpp. The self-test keeps the scanner itself honest.

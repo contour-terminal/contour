@@ -23,7 +23,7 @@ namespace
 std::string toString(Uuid const& uuid)
 {
     auto text = std::string {};
-    text.reserve(36);
+    text.reserve(CanonicalUuidLength);
     for (auto const [index, byte]: core::views::enumerate(uuid.bytes))
     {
         if (std::ranges::contains(DashAfterByte, static_cast<std::size_t>(index)))
@@ -36,7 +36,7 @@ std::string toString(Uuid const& uuid)
 
 std::optional<Uuid> parseUuid(std::string_view text)
 {
-    if (text.size() != 36)
+    if (text.size() != CanonicalUuidLength)
         return std::nullopt;
 
     auto uuid = Uuid {};
@@ -44,8 +44,7 @@ std::optional<Uuid> parseUuid(std::string_view text)
     auto count = std::size_t { 0 };
     for (auto const [position, ch]: core::views::enumerate(text))
     {
-        auto const isDashPosition = position == 8 || position == 13 || position == 18 || position == 23;
-        if (isDashPosition)
+        if (std::ranges::contains(CanonicalUuidDashes, static_cast<std::size_t>(position)))
         {
             if (ch != '-')
                 return std::nullopt;

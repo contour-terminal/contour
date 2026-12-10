@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <contour/cli/AgentRecord.hpp>
 #include <contour/cli/AgentReport.hpp>
 #include <contour/cli/AgentSkill.hpp>
+#include <contour/cli/AgentStats.hpp>
+#include <contour/cli/AgentTranscript.hpp>
 #include <contour/cli/BackgroundExecutor.hpp>
 #include <contour/cli/CaptureScreen.hpp>
 #include <contour/cli/CatImageArgs.hpp>
@@ -27,9 +30,13 @@
 
 #include <vtparser/Parser.hpp>
 
+#include <vtpty/BeneathRead.hpp>
 #include <vtpty/CommandCapture.hpp>
+#include <vtpty/DirectoryHandle.hpp>
 #include <vtpty/ExecutablePath.hpp>
 #include <vtpty/Process.hpp>
+#include <vtpty/ProcessEnvironment.hpp>
+#include <vtpty/ProcessRunner.hpp>
 #include <vtpty/ProgramLookup.hpp>
 
 #include <crispy/StackTrace.hpp>
@@ -46,6 +53,7 @@
 #include <core/net/SshAgentEndpoint.hpp>
 #include <core/platform/Clock.hpp>
 #include <core/platform/NativeFileSystem.hpp>
+#include <core/platform/UserPaths.hpp>
 
 #include <algorithm>
 #include <array>
@@ -62,7 +70,9 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -75,15 +85,22 @@
 #include <vector>
 
 #ifdef CONTOUR_EXTENSIONS
+    #include <contour/cli/DaemonExtensionWiring.hpp>
     #include <contour/config/ExtensionDeclarations.hpp>
 
+    #include <vtpty/FileLocker.hpp>
+
     #include <vtextension/BundledExtensions.hpp>
+    #include <vtextension/DaemonExtensionRuntime.hpp>
     #include <vtextension/ExtensionGrantStore.hpp>
     #include <vtextension/ExtensionWorkerPool.hpp>
+    #include <vtextension/SelfPrograms.hpp>
     #include <vtextension/wasm/BackendConfig.hpp>
     #include <vtextension/wasm/DefaultBackend.hpp>
     #include <vtextension/wasm/WasmRuntime.hpp>
+    #include <vthost/DaemonConsentKey.hpp>
     #include <vthost/DaemonExtensions.hpp>
+    #include <vthost/DaemonWorldExtensions.hpp>
 #endif
 #include <vthost/AccessFile.hpp>
 #include <vthost/AuthorizedKeys.hpp>
@@ -97,6 +114,7 @@
 #include <vthost/FilePrivacy.hpp>
 #include <vthost/KnownDaemons.hpp>
 #include <vthost/Linger.hpp>
+#include <vthost/OwnedPaneStore.hpp>
 #include <vthost/PlatformStreams.hpp>
 #include <vthost/ServiceControl.hpp>
 #include <vthost/SessionSnapshotStore.hpp>
@@ -478,6 +496,32 @@ namespace
         std::jthread _watcher;
     };
 
+    /// @param jsonHelp The help text of `--json`. A string literal: an option keeps a view of its help text,
+    ///                 so a formatted temporary would dangle by the time the help is printed.
+    /// @param own The options of the verb itself, which come between the log's and the format's.
+    /// @return The options of a verb that reads an agent's session log: which log, then @p own, then how to
+    ///         print what is found in it.
+    [[nodiscard]] core::cli::OptionList sessionLogOptions(std::string_view jsonHelp,
+                                                          core::cli::OptionList own)
+    {
+        auto options = core::cli::OptionList {
+            CLI::Option { "agent",
+                          CLI::Value { std::string { DefaultLogAgent } },
+                          "The agent whose log it is: claude-code, the only one read today.",
+                          "NAME" },
+            CLI::Option { "session", CLI::Value { ""s }, "The session's UUID.", "UUID" },
+            CLI::Option {
+                "cwd", CLI::Value { ""s }, "The directory the session ran in: its worktree.", "DIRECTORY" },
+        };
+        std::ranges::move(own, std::back_inserter(options));
+        options.push_back(CLI::Option { "format",
+                                        CLI::Value { 1u },
+                                        "The JSON format to print; this contour prints format 1 only.",
+                                        "N" });
+        options.push_back(CLI::Option { "json", CLI::Value { false }, jsonHelp });
+        return options;
+    }
+
     /// @return The `agent` command, whose `setup` writes the skill that teaches coding agents Contour's
     /// verbs.
     [[nodiscard]] core::cli::Command agentCommand()
@@ -524,7 +568,47 @@ namespace
                                     CLI::Value { false },
                                     "Removes the status hooks instead; the skill is left as it is." },
                                 CLI::Option { "json", CLI::Value { false }, "Prints the outcomes as JSON." },
-                            } } },
+                            } },
+                    CLI::Command {
+                        .name = "transcript",
+                        .helpText =
+                            "Prints one page of an agent session's transcript: its prompts, replies, "
+                            "tool calls and their results, sanitised. The session's log must have been "
+                            "written in --cwd or beneath it (--cwd / matches every log). Claude Code is "
+                            "the agent whose logs this reads today.",
+                        .options = sessionLogOptions("Prints the page as JSON instead of text.",
+                                                     { CLI::Option { "page",
+                                                                     CLI::Value { 1u },
+                                                                     "The 1-based page to print.",
+                                                                     "N" } }) },
+                    CLI::Command { .name = "stats",
+                                   .helpText = "Prints what an agent session cost and did: its tokens, "
+                                               "API calls, tool calls, turns, subagents and the pull "
+                                               "requests it opened, and the cost the agent recorded when "
+                                               "it exited. The session's log must have been written in "
+                                               "--cwd or beneath it (--cwd / matches every log). Claude "
+                                               "Code is the agent whose logs this reads today.",
+                                   .options =
+                                       sessionLogOptions("Prints the statistics as JSON instead of text.",
+                                                         {}) },
+                    CLI::Command { .name = "record",
+                                   .helpText = "Appends one finished agent run, as the calling "
+                                               "extension describes it, to "
+                                               "agent-runs.jsonl in the daemon's state directory, for "
+                                               "analysis afterwards.",
+                                   .options =
+                                       CLI::OptionList {
+                                           CLI::Option { "line",
+                                                         CLI::Value { ""s },
+                                                         "The run, as one JSON object.",
+                                                         "JSON" },
+                                           CLI::Option { "format",
+                                                         CLI::Value { 1u },
+                                                         "The format the line is written in; this contour "
+                                                         "writes format 1 "
+                                                         "only.",
+                                                         "N" },
+                                       } } },
         };
     }
 
@@ -637,6 +721,9 @@ ContourApp::ContourApp(core::Environment const& env, vtbackend::ImageDecoder ima
     link("contour.daemon", bind(&ContourApp::daemonAction, this));
     link("contour.agent.report", bind(&ContourApp::agentReportAction, this));
     link("contour.agent.setup", bind(&ContourApp::agentSetupAction, this));
+    link("contour.agent.transcript", bind(&ContourApp::agentTranscriptAction, this));
+    link("contour.agent.stats", bind(&ContourApp::agentStatsAction, this));
+    link("contour.agent.record", bind(&ContourApp::agentRecordAction, this));
     link("contour.mcp", bind(&ContourApp::mcpAction, this));
     for (auto const& verb: contour::cli::controlVerbs())
         link(std::format("contour.{}", verb.path), [this, &verb] { return controlVerbAction(verb); });
@@ -1065,7 +1152,7 @@ namespace
     }
 
 #ifdef CONTOUR_EXTENSIONS
-    /// @return The backend a daemon's status-line extensions run on.
+    /// @return The backend a daemon's extensions run on, its status-line and daemon-scoped ones alike.
     [[nodiscard]] std::unique_ptr<vtextension::wasm::IWasmBackend> makeDaemonExtensionBackend()
     {
         // How the extensions' host processes are started: the one place the daemon configures it. The code
@@ -1073,6 +1160,19 @@ namespace
         auto backendConfig = vtextension::wasm::BackendConfig {};
         backendConfig.compileCache = vtextension::wasm::makeCompileCache(core::defaultEnvironment());
         return vtextension::wasm::makeDefaultBackend(std::move(backendConfig));
+    }
+
+    /// @return A process runner of threads; the daemon's, made when its first command starts.
+    [[nodiscard]] std::expected<std::unique_ptr<vtpty::IProcessRunner>, vtpty::ProcessStartError>
+    makeThreadedRunner()
+    {
+        auto made = vtpty::ThreadedProcessRunner::create(core::platform::defaultSteadyClock(), {});
+        if (!made)
+        {
+            errorLog()("daemon.extensions: no process runner can be started; the command is refused.");
+            return std::unexpected(vtpty::ProcessStartError::SpawnFailed);
+        }
+        return std::unique_ptr<vtpty::IProcessRunner> { std::move(*made) };
     }
 
     /// What a daemon's status-line extensions borrow. Made before the daemon runs, so that it outlives the
@@ -1095,6 +1195,9 @@ namespace
         vtpty::SystemCommandCapture capture;
         core::platform::SystemWallClock wallClock;
         vtbackend::LocalTimeConverter localTime { &vtbackend::systemLocalTime };
+        /// What the daemon-scoped extensions' declared processes run on.
+        OnFirstStartProcessRunner processRunner { makeThreadedRunner };
+        vtpty::NativeFileLocker locker;
     };
 
     /// @param resolved The daemon's profile, resolved.
@@ -1138,6 +1241,80 @@ namespace
                             .fileSystem = core::platform::NativeFileSystem::instance() },
                     .commandShutdown = services.commandShutdown }) };
         };
+    }
+    /// @return This process's environment, `NAME=value` each: what the daemon-scoped extensions' commands
+    ///         inherit, less what ChildEnvironment withholds.
+    [[nodiscard]] std::vector<std::string> inheritedEnvironment()
+    {
+        return vtpty::processEnvironmentEntries();
+    }
+
+    /// @param extensions The daemon's `daemon.extensions`.
+    /// @param configFile The configuration the daemon was started with, beside which its grants are kept.
+    /// @param daemon The socket the daemon serves, which names its grants file and its stores.
+    /// @param executableDirectory Where the running executable is, beside which bundled extensions may be.
+    /// @param env The environment the state directory and the home directory are read from.
+    /// @param services What the extensions borrow.
+    /// @return What makes the daemon-scoped extensions; empty when none is declared.
+    [[nodiscard]] vthost::DaemonWorldFactory daemonWorldOf(
+        std::span<config::DaemonExtensionConfig const> extensions,
+        std::filesystem::path const& configFile,
+        vtextension::DaemonIdentity const& daemon,
+        std::filesystem::path const& executableDirectory,
+        core::Environment const& env,
+        DaemonExtensionResources& services)
+    {
+        if (extensions.empty())
+            return {};
+
+        auto config = daemonWorldConfigOf(
+            extensions,
+            DaemonWorldSurroundings { .configFile = configFile,
+                                      .daemon = daemon,
+                                      .executableDirectory = executableDirectory,
+                                      .inheritedEnvironment = inheritedEnvironment(),
+                                      .selfPrograms =
+                                          vtpty::currentExecutablePath()
+                                              .transform([](std::filesystem::path const& executable) {
+                                                  return vtextension::selfProgramsOf(executable);
+                                              })
+                                              .value_or(std::vector<vtextension::SelfProgram> {}) },
+            env);
+        return [&services, config = std::move(config)](vthost::DaemonWorldEvents events,
+                                                       vthost::OwnerPost const& post,
+                                                       vthost::DaemonWorldWiring wiring) {
+            return std::shared_ptr<vthost::IDaemonWorldHosting> {
+                std::make_shared<vthost::DaemonWorldExtensions>(
+                    config,
+                    vthost::DaemonWorldServices { .backend = *services.backend,
+                                                  .runner = services.processRunner,
+                                                  .directories = vtpty::nativeDirectoryOpener(),
+                                                  .files = vtpty::nativeBeneathReader(),
+                                                  .fileSystem = core::platform::NativeFileSystem::instance(),
+                                                  .locker = services.locker,
+                                                  .wallClock = services.wallClock,
+                                                  .localTime = services.localTime },
+                    std::move(events),
+                    post,
+                    wiring)
+            };
+        };
+    }
+
+    /// @param extensions The daemon-scoped extensions the profile declares.
+    /// @param daemon The socket the daemon serves, which names each extension's files.
+    /// @param env The environment the state directory is read from.
+    /// @return The registry of the agent panes they open, a file beside each one's store; null when none is
+    ///         declared.
+    [[nodiscard]] std::shared_ptr<vthost::IOwnedPaneStore> ownedPaneStoreOf(
+        std::span<config::DaemonExtensionConfig const> extensions,
+        vtextension::DaemonIdentity const& daemon,
+        core::Environment const& env)
+    {
+        if (extensions.empty())
+            return nullptr;
+        return std::make_shared<vthost::FileOwnedPaneStore>(core::platform::NativeFileSystem::instance(),
+                                                            ownedPaneFilesOf(extensions, daemon, env));
     }
 #endif
 
@@ -1571,6 +1748,8 @@ int ContourApp::serveDaemon(DaemonVerbOptions const& options,
     // Read before the configuration moves into the catalog. Not reloaded: a running daemon keeps the file
     // and the schedule it started with.
     auto const daemonName = vthost::daemonNameFromOption(options.name).name;
+    // Read once: an edit of daemon.extensions takes effect at the next daemon start.
+    auto const daemonExtensions = hostConfig->daemon.value().extensions;
     if (auto snapshotPath = snapshotPathOf(processEnvironment(), daemonName, config.socketPath))
         config.persistence =
             workspacePersistenceOf(hostConfig->daemon.value().restore, *std::move(snapshotPath));
@@ -1584,9 +1763,13 @@ int ContourApp::serveDaemon(DaemonVerbOptions const& options,
         core::platform::NativeFileSystem::instance(),
         resolved.configFile,
         [configPath = options.config,
-         daemonProfile]() -> std::expected<std::shared_ptr<vthost::ProfileCatalog const>, std::string> {
+         daemonProfile,
+         daemonExtensions]() -> std::expected<std::shared_ptr<vthost::ProfileCatalog const>, std::string> {
             return config::tryLoadConfigNamed(configPath)
                 .and_then([&](config::Config loaded) {
+                    if (loaded.daemon.value().extensions != daemonExtensions)
+                        errorLog()(
+                            "daemon.extensions changed; the change takes effect at the next daemon start.");
                     // The daemon's own profile must survive the edit, as it had to for the daemon to start.
                     return config::resolvedSessionConfigFor(loaded, daemonProfile)
                         .transform([&](auto const&) {
@@ -1607,21 +1790,44 @@ int ContourApp::serveDaemon(DaemonVerbOptions const& options,
     config.placement = vtpty::makeDefaultProcessPlacement();
     config.startupLayout = resolved.startupLayout;
 #ifdef CONTOUR_EXTENSIONS
+    // Where this run keeps its consent key, once it holds the socket -- a directory no pane's environment
+    // names. Only a daemon that declares an extension has a grant to ask for: one without makes no key,
+    // offers no window the question, and has nothing to log when its state directory is unwritable.
+    if (!daemonExtensions.empty())
+        config.consentKeys = vthost::DaemonConsentKeys {
+            .directory =
+                vthost::daemonConsentKeyDirectory(vthost::daemonStateDirectory(processEnvironment())),
+            .socket = core::platform::NativeFileSystem::instance().weaklyCanonical(config.socketPath),
+            .files = vthost::nativeConsentKeyFiles(),
+            .random = core::systemRandom(),
+        };
+
     // The extensions' modules and configuration are resolved here, on the daemon's side, as its sessions'
     // shells are; they run in the daemon, where each session's terminal is.
     auto extensionServices = DaemonExtensionResources { childDescriptorLimitOf(keeper) };
     auto const& fileSystem = core::platform::NativeFileSystem::instance();
-    config.extensions = daemonExtensionsOf(
-        resolved,
+    auto const daemonIdentity =
         vtextension::DaemonIdentity { .name = daemonName,
                                       .defaultName = vthost::DefaultDaemonName,
                                       .socketPath = fileSystem.weaklyCanonical(config.socketPath),
                                       .nameSocketPath =
-                                          fileSystem.weaklyCanonical(vthost::namedSocketPath(daemonName)) },
+                                          fileSystem.weaklyCanonical(vthost::namedSocketPath(daemonName)) };
+    auto const executableDirectory =
         std::filesystem::absolute(
             core::pathFromUtf8(commandLine().front()).value_or(std::filesystem::path {}))
-            .parent_path(),
-        extensionServices);
+            .parent_path();
+    config.extensions = daemonExtensionsOf(resolved, daemonIdentity, executableDirectory, extensionServices);
+    config.daemonWorld = daemonWorldOf(daemonExtensions,
+                                       resolved.configFile,
+                                       daemonIdentity,
+                                       executableDirectory,
+                                       processEnvironment(),
+                                       extensionServices);
+    config.ownedPanes = ownedPaneStoreOf(daemonExtensions, daemonIdentity, processEnvironment());
+#else
+    if (!daemonExtensions.empty())
+        errorLog()("daemon.extensions: {} declared, but this build has no extension runtime; none is run.",
+                   daemonExtensions.size());
 #endif
 
     if (auto label = options.tmuxCompatSocket; !label.empty())
@@ -1781,7 +1987,7 @@ int ContourApp::keeperAction(DaemonVerbOptions const& options)
                                                                        : std::filesystem::path {});
     return runKeeperVerb(KeeperVerbInputs { .daemonImage = std::move(running.executable),
                                             .launch = launch,
-                                            .environment = vthost::keeper::processEnvironmentEntries(),
+                                            .environment = vtpty::processEnvironmentEntries(),
                                             .policy = hostConfig->daemon.value().keeper.restartPolicy,
                                             .restartImages = std::move(restartImages) },
                          cerr);
@@ -1954,12 +2160,39 @@ namespace
     };
 } // namespace
 
+namespace
+{
+    /// @param verbPrefix The parameter prefix of a verb, `contour.agent.stats`.
+    /// @param option An option's name.
+    /// @return The key the parsed parameters hold that option's value under.
+    [[nodiscard]] std::string optionKey(std::string_view verbPrefix, std::string_view option)
+    {
+        return std::format("{}.{}", verbPrefix, option);
+    }
+
+    /// @param flags The parsed parameters.
+    /// @param verbPrefix The parameter prefix of a verb that reads a session log, built from
+    ///        sessionLogOptions().
+    /// @return What it was asked, but for what is its own.
+    [[nodiscard]] SessionLogRequest sessionLogRequest(core::cli::FlagStore const& flags,
+                                                      std::string_view verbPrefix)
+    {
+        return SessionLogRequest { .agent = flags.get<string>(optionKey(verbPrefix, "agent")),
+                                   .session = flags.get<string>(optionKey(verbPrefix, "session")),
+                                   .cwd = flags.get<string>(optionKey(verbPrefix, "cwd")),
+                                   .format = flags.get<unsigned>(optionKey(verbPrefix, "format")),
+                                   .output = flags.get<bool>(optionKey(verbPrefix, "json"))
+                                                 ? ReportOutput::Json
+                                                 : ReportOutput::Text };
+    }
+} // namespace
+
 std::optional<std::string_view> ContourApp::firstGivenOption(std::string_view verbPrefix,
                                                              std::span<OptionPresence const> options)
 {
     for (auto const& option: options)
     {
-        auto const key = std::format("{}.{}", verbPrefix, option.name);
+        auto const key = optionKey(verbPrefix, option.name);
         if (option.givenAs == GivenAs::Flag ? parameters().get<bool>(key)
                                             : !parameters().get<string>(key).empty())
             return option.name;
@@ -2036,34 +2269,74 @@ int ContourApp::agentReportAction()
     return runAgentReport(*integration, *payload, env, makeDaemonChannelFactory(env), clock);
 }
 
+int ContourApp::agentTranscriptAction()
+{
+    constexpr auto Prefix = "contour.agent.transcript"sv;
+    auto const request = TranscriptRequest { sessionLogRequest(parameters(), Prefix),
+                                             parameters().get<unsigned>(optionKey(Prefix, "page")) };
+    auto const opener = makeNativeSessionLogOpener();
+    return runAgentTranscript(request,
+                              processEnvironment(),
+                              core::platform::NativeFileSystem::instance(),
+                              *opener,
+                              &vtbackend::systemLocalTime,
+                              cout,
+                              cerr);
+}
+
+int ContourApp::agentStatsAction()
+{
+    auto const request = sessionLogRequest(parameters(), "contour.agent.stats"sv);
+    auto const opener = makeNativeSessionLogOpener();
+    return runAgentStats(
+        request, processEnvironment(), core::platform::NativeFileSystem::instance(), *opener, cout, cerr);
+}
+
+int ContourApp::agentRecordAction()
+{
+    constexpr auto Prefix = "contour.agent.record"sv;
+    auto const request = RecordRequest { .line = parameters().get<string>(optionKey(Prefix, "line")),
+                                         .format = parameters().get<unsigned>(optionKey(Prefix, "format")) };
+    auto const appender = makeNativeRecordAppender();
+    return runAgentRecord(
+        request, vthost::daemonStateDirectory(processEnvironment()) / AgentRunsFileName, *appender, cerr);
+}
+
 int ContourApp::agentSetupAction()
 {
     constexpr auto Prefix = "contour.agent.setup"sv;
-    auto const key = [&](std::string_view option) {
-        return std::format("{}.{}", Prefix, option);
-    };
     auto const& env = processEnvironment();
-    auto const homeText = env.get("HOME").or_else([&] { return env.get("USERPROFILE"); });
-    auto const home = homeText ? core::pathFromUtf8(*homeText).value_or(std::filesystem::path {})
-                               : std::filesystem::path {};
+    auto const home = agentHome(env).value_or(std::filesystem::path {});
     if (home.empty())
     {
-        cerr << "Error: cannot tell your home directory ($HOME is not set)\n";
+        cerr << std::format("Error: cannot tell your home directory (${} is not set)\n", AgentHomeVariable);
         return exitCode(ExitStatus::Failed);
     }
-    auto const mode = parameters().get<bool>(key("dry-run")) ? SetupMode::DryRun : SetupMode::Write;
-    auto const foreign = parameters().get<bool>(key("force")) ? ForeignSkill::Replace : ForeignSkill::Keep;
-    auto const agents = parseAgentList(parameters().get<string>(key("agent")));
+    auto const mode =
+        parameters().get<bool>(optionKey(Prefix, "dry-run")) ? SetupMode::DryRun : SetupMode::Write;
+    auto const foreign =
+        parameters().get<bool>(optionKey(Prefix, "force")) ? ForeignSkill::Replace : ForeignSkill::Keep;
+    auto const agents = parseAgentList(parameters().get<string>(optionKey(Prefix, "agent")));
     auto const hookAction =
-        parameters().get<bool>(key("uninstall")) ? HookAction::Uninstall : HookAction::Install;
+        parameters().get<bool>(optionKey(Prefix, "uninstall")) ? HookAction::Uninstall : HookAction::Install;
     // Only an install writes the binary into the hooks; an uninstall recognizes them without it.
     auto exeText = std::string {};
     if (hookAction == HookAction::Install)
     {
-        auto const exe = hookExecutable(env, [] {
-            return vtpty::currentExecutablePath().transform_error(
-                [](auto const& error) { return error.message(); });
-        });
+        // A daemon runs from a staged copy of its install (Windows, a macOS bundle, an AppImage), and so does
+        // the setup it runs to check the hooks: both name the installation, which outlives every copy.
+        auto const& files = core::platform::NativeFileSystem::instance();
+        auto const images = vthost::NativeDaemonImages::ofThisProcess(env, files, CONTOUR_VERSION_STRING);
+        auto const installationOf = [&](std::filesystem::path const& binary) {
+            return images ? (*images)->store().installationOf(files.weaklyCanonical(binary)) : std::nullopt;
+        };
+        auto const exe = hookExecutable(
+            env,
+            [] {
+                return vtpty::currentExecutablePath().transform_error(
+                    [](auto const& error) { return error.message(); });
+            },
+            installationOf);
         if (!exe)
         {
             cerr << "Error: cannot tell where the contour binary is: " << exe.error() << '\n';
@@ -2087,8 +2360,8 @@ int ContourApp::agentSetupAction()
     cout << formatSkillOutcomes(*outcomes,
                                 mode,
                                 hookAction,
-                                parameters().get<bool>(key("json")) ? OutcomeFormat::Json
-                                                                    : OutcomeFormat::Text);
+                                parameters().get<bool>(optionKey(Prefix, "json")) ? ReportOutput::Json
+                                                                                  : ReportOutput::Text);
     return exitCode(ExitStatus::Ok);
 }
 

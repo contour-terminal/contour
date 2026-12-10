@@ -1,0 +1,4 @@
+# A control line names a known permission.
+name = controller
+version = 2
+control everything

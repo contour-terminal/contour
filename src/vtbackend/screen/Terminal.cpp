@@ -338,6 +338,7 @@ Terminal::Terminal(Events& eventListener,
                    SemanticBlockTokenSource sessionTokens,
                    std::optional<LinkDetectionServices> linkServices,
                    std::optional<StatusLineExtensionServices> extensionServices,
+                   IDaemonExtensionSummaries const* daemonSummaries,
                    std::optional<GitHeadServices> gitServices,
                    std::optional<kitty_graphics::KittyMediumServices> kittyMedia,
                    ImageDecoder imageDecoder):
@@ -417,6 +418,7 @@ Terminal::Terminal(Events& eventListener,
     _semanticBlockTracker { std::move(sessionTokens) },
     _extensions { extensionServices ? &extensionServices->extensions : nullptr },
     _publishSink { extensionServices ? &extensionServices->published : nullptr },
+    _daemonSummaries { daemonSummaries },
     _extensionEvents { _extensions },
     _maxReplayedUserVars { extensionServices ? extensionServices->maxUserVars : 0 },
     _takeOverName { _extensions ? _extensions->takeOverName() : std::nullopt },
@@ -933,11 +935,20 @@ bool Terminal::indicatorStatusLineDependsOnHostState() const noexcept
     // A user variable is told to this terminal alone: a client mirroring it runs no parser to see it.
     if (containsItem<StatusLineDefinitions::UserVar>(_indicatorStatusLineDefinition))
         return true;
+    // A daemon's summaries are drawn here, extensions in the session or none: a client has none to read.
+    if (indicatorStatusLineShowsDaemonSummaries())
+        return true;
     if (!_extensions)
         return false;
     if (_takeOverName)
         return true;
     return containsItem<StatusLineDefinitions::Extension>(_indicatorStatusLineDefinition);
+}
+
+bool Terminal::indicatorStatusLineShowsDaemonSummaries() const noexcept
+{
+    return _daemonSummaries != nullptr
+           && containsItem<StatusLineDefinitions::DaemonExtension>(_indicatorStatusLineDefinition);
 }
 
 void Terminal::setMirroredIndicatorStatusLine(std::optional<Line> row)
@@ -1070,6 +1081,18 @@ std::string Terminal::statusLineExtensionText(StatusLineDefinitions::Extension c
             _extensionFrame->snapshots.emplace_back(item.name, _extensions->snapshot(item.name)).second;
 
     return snapshot ? snapshot->sgrText : std::string {};
+}
+
+std::string_view Terminal::frameDaemonSummary(std::string const& name) const
+{
+    // The one the repaint first read for this name, so that measuring a slot and drawing it cannot see two
+    // (a summary changes on another thread).
+    auto& summaries = _extensionFrame->summaries;
+    auto const read = std::ranges::find(
+        summaries, std::string_view { name }, [](auto const& entry) { return entry.first; });
+    if (read != summaries.end())
+        return read->second;
+    return summaries.emplace_back(std::string_view { name }, _daemonSummaries->summaryOf(name)).second;
 }
 
 void Terminal::resizeStatusLineExtensions()
@@ -1820,8 +1843,8 @@ void Terminal::updateIndicatorStatusLine()
 
     refreshGitHead();
 
-    // Every {Extension} item of this repaint reads one frame per name, so that two slots, and the measuring
-    // of a slot, cannot see two generations.
+    // Every {Extension} and {DaemonExtension} item of this repaint reads one frame per name, so that two
+    // slots, and the measuring of a slot, cannot see two generations.
     auto extensionFrame = StatusLineExtensionFrame {};
     _extensionFrame = &extensionFrame;
     auto const closeExtensionFrame = core::Finally { [&]() { _extensionFrame = nullptr; } };
@@ -2208,8 +2231,13 @@ Handled Terminal::sendMousePressEvent(Modifiers modifiers,
     auto const eventHandledByApp = [&] {
         if (allowPassMouseEventToApp(modifiers))
             return core::locked(_inputMutex, [&] {
-                return _inputGenerator.generateMousePress(
+                auto const generated = _inputGenerator.generateMousePress(
                     modifiers, button, position, pixelPosition, uiHandledHint);
+                // A button the user pressed is an action of theirs, as a key is -- a wheel step is not, nor
+                // is motion. What was typed with it still reads as typed.
+                if (generated && !isMouseWheel(button) && _pendingInputKind == vtpty::InputKind::Other)
+                    _pendingInputKind = vtpty::InputKind::ButtonPress;
+                return generated;
             });
         if (allowWheelTranslationToApp(button, modifiers))
             return core::locked(_inputMutex,
