@@ -21,7 +21,7 @@ namespace contour::window
 enum class BandPart : uint8_t
 {
     LocationChip, ///< The chip: its steps, down to the workspace elided.
-    TabLabels,    ///< The tabs' labels: the pills go icon-only.
+    TabLabels,    ///< The tabs' room: the pills shrink to the minimum, icon-only below one labelled pill.
     TabWell,      ///< The well itself: it scrolls.
 };
 
