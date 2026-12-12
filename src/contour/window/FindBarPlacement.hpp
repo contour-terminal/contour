@@ -55,6 +55,10 @@ struct FindBarInputs
     double insetX = 0;                                       ///< Its inset from the pane's right edge.
     double insetY = 0;                      ///< Its inset from the pane's top or bottom edge.
     std::optional<RowBand> currentMatch {}; ///< The current match's rows, if any.
+    /// The status line's rows, if the pane shows one: the bar never covers them. Above the pane's middle it
+    /// is a status line at the top, which the top place stands below; else one at the bottom, which the
+    /// bottom place stands above.
+    std::optional<RowBand> statusLine {};
 };
 
 /// Where the find bar goes.
@@ -74,6 +78,8 @@ struct FindBarPlacement
 ///   3. at the bottom right, where the current match lies under the top position and the bottom one is below
 ///      it without overlapping it;
 ///   4. else at the top right.
+/// The top and bottom places are inset from the part of the pane the status line leaves, so the bar never
+/// hides the status line.
 /// @param in What decides it.
 /// @return The placement.
 [[nodiscard]] constexpr FindBarPlacement placeFindBar(FindBarInputs const& in) noexcept
@@ -83,8 +89,11 @@ struct FindBarPlacement
 
     auto const width = std::clamp(in.paneWidth - (2 * in.insetX), 0.0, in.barWidth);
     auto const x = in.paneWidth - in.insetX - width;
-    auto const top = in.insetY;
-    auto const bottom = in.paneHeight - in.insetY - in.barHeight;
+    auto const statusAtTop = in.statusLine && in.statusLine->bottom <= in.paneHeight / 2;
+    auto const areaTop = statusAtTop ? in.statusLine->bottom : 0.0;
+    auto const areaBottom = in.statusLine && !statusAtTop ? in.statusLine->top : in.paneHeight;
+    auto const top = areaTop + in.insetY;
+    auto const bottom = areaBottom - in.insetY - in.barHeight;
 
     auto const covers = [&](RowBand band, double y) {
         return band.top < y + in.barHeight && band.bottom > y;

@@ -117,3 +117,26 @@ TEST_CASE("findBar.names", "[findbar]")
     }
     CHECK(names.size() == FindBarAnchorCount);
 }
+
+TEST_CASE("findBar.neverCoversTheStatusLine", "[findbar]")
+{
+    // A status line in the bottom row (380-400): the bottom place stands its inset above it.
+    auto inputs = Base;
+    inputs.statusLine = RowBand { .top = 380, .bottom = 400 };
+    inputs.currentMatch = RowBand { .top = 10, .bottom = 30 };
+    auto const below = placeFindBar(inputs);
+    CHECK(below
+          == FindBarPlacement { .anchor = FindBarAnchor::BottomRight, .x = 412, .y = 340, .width = 380 });
+    CHECK(below.y + inputs.barHeight <= inputs.statusLine->top);
+    // The top place is unmoved by it.
+    inputs.currentMatch.reset();
+    CHECK(placeFindBar(inputs) == placeFindBar(Base));
+
+    // A status line in the top row (0-20): the top place stands below it, the bottom one is unmoved.
+    inputs.statusLine = RowBand { .top = 0, .bottom = 20 };
+    auto const above = placeFindBar(inputs);
+    CHECK(above == FindBarPlacement { .anchor = FindBarAnchor::TopRight, .x = 412, .y = 28, .width = 380 });
+    CHECK(above.y >= inputs.statusLine->bottom);
+    inputs.currentMatch = RowBand { .top = 30, .bottom = 50 };
+    CHECK(placeFindBar(inputs).y == 360);
+}
