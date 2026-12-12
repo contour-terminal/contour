@@ -16,6 +16,7 @@
 #include <contour/window/ProgramStatusBadge.hpp>
 #include <contour/window/TabBadge.hpp>
 #include <contour/window/TabLabel.hpp>
+#include <contour/window/TitleText.hpp>
 #include <contour/window/WindowController.hpp> // for the production Roles enum the static_asserts pin to
 
 #include <QtCore/QAbstractListModel>
@@ -304,18 +305,14 @@ class TabListModel: public QAbstractListModel, public ModelEvents
     {
         if (tab == nullptr)
             return {};
+        // As WindowController::resolvedTabLabel: window::chromeTabTitle over the focused pane's label.
         auto const windowTitle = _model.sessionTitleResolver()(tab->activePane()->session());
-        if (!tab->name().empty())
-            return QString::fromStdString(tab->name());
-        auto templ = std::string_view {};
-        if (tab->hasMultiplePanes())
-            templ = Tab::MultiplePanesLabel;
-        else
-            templ = _tabLabelTemplate;
-        return QString::fromStdString(contour::window::expandTabLabel(
-            templ,
+        auto const pane = contour::window::expandTabLabel(
+            _tabLabelTemplate,
             contour::window::TabLabelContext {
-                .position = row + 1, .windowTitle = windowTitle, .tabName = windowTitle }));
+                .position = row + 1, .windowTitle = windowTitle, .tabName = windowTitle });
+        return QString::fromStdString(
+            std::string { contour::window::chromeTabTitle({ .name = tab->name(), .pane = pane }) });
     }
 
     [[nodiscard]] contour::window::TabBadge tabBadge(Tab const& tab, int row) const
@@ -704,7 +701,7 @@ TEST_CASE("TabListModel: a name is literal text, its placeholders unexpanded",
     CHECK(roleAt(m, 0, TabListModel::Roles::TitleRole).toString() == "[{TabPosition}] {WindowTitle}");
 }
 
-TEST_CASE("TabListModel: a split tab shows the multi-pane sentinel, not the template",
+TEST_CASE("TabListModel: a split tab is labelled after its focused pane, through the template",
           "[contour][gui][model][tablabel]")
 {
     TabListModel m;
@@ -715,8 +712,10 @@ TEST_CASE("TabListModel: a split tab shows the multi-pane sentinel, not the temp
     m.setSessionTitle(a->activePane()->session(), "vim");
     auto* leaf = m.model().splitActivePane(a->id(), SplitState::Vertical);
     REQUIRE(leaf != nullptr);
+    m.setSessionTitle(leaf->session(), "htop");
 
-    CHECK(roleAt(m, 0, TabListModel::Roles::TitleRole).toString() == "Multiple panes");
+    // Never a "Multiple panes" placeholder: the focused pane names the tab, as a single pane does.
+    CHECK(roleAt(m, 0, TabListModel::Roles::TitleRole).toString() == "1: htop");
 }
 
 TEST_CASE("TabListModel: closing a tab renumbers positional labels and re-emits TitleRole",

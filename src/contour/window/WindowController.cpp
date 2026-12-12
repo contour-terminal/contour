@@ -49,6 +49,7 @@
 #include <contour/window/TabLabel.hpp>
 #include <contour/window/TitleBandLayout.hpp>
 #include <contour/window/TitleBandSurface.hpp>
+#include <contour/window/TitleText.hpp>
 #include <contour/window/ToastPlacement.hpp>
 #include <contour/window/WindowActivation.hpp>
 #include <contour/window/WindowController.hpp>
@@ -197,6 +198,11 @@ class WindowController::SidebarHost final: public ISidebarHost
     {
         auto const* const session = _window.sessionForDirectoryTab(tab);
         return session != nullptr ? std::optional { _window.tabIconFor(*session) } : std::nullopt;
+    }
+
+    [[nodiscard]] std::optional<std::string> tabTitle(DirectoryTab const& tab) const override
+    {
+        return _window.sidebarTabTitle(tab);
     }
 
     [[nodiscard]] std::vector<std::string> hoverLines(SidebarRowKey const& row) const override
@@ -729,8 +735,8 @@ QString WindowController::applicationVersion() const
 
 QString WindowController::windowTitle(QString const& sessionTitle) const
 {
-    return QString::fromStdString(
-        remoteWindowTitle(_manager.chromeLabelOf(_displayed), sessionTitle.toStdString()));
+    return QString::fromStdString(osWindowTitle(
+        remoteWindowTitle(_manager.chromeLabelOf(_displayed), sessionTitle.toStdString()), ThisBuild));
 }
 
 void WindowController::openTitleBarContextMenu()
@@ -1195,6 +1201,16 @@ session::TerminalSession* WindowController::sessionForDirectoryTab(DirectoryTab 
     return nullptr;
 }
 
+std::optional<std::string> WindowController::sidebarTabTitle(DirectoryTab const& tab) const
+{
+    // Found by its panes, as sessionForDirectoryTab() finds it, and named by the strip's own role.
+    for (auto const& pane: tab.panes)
+        if (auto const held = heldPane(pane.key); held.tab != nullptr)
+            if (auto const row = rowOfTab(held.tab->id()); row >= 0)
+                return titleAtRow(row);
+    return std::nullopt;
+}
+
 int WindowController::rowCount(QModelIndex const& parent) const
 {
     Q_UNUSED(parent);
@@ -1313,29 +1329,24 @@ QString WindowController::resolvedTabLabel(vtworkspace::Tab* tab,
     // title.
     auto const tabName = session != nullptr ? session->name().value_or(windowTitle) : windowTitle;
 
-    // Same precedence as vtworkspace::Tab::title(), templated rather than resolved (the strip expands
-    // {index}/{title} placeholders in the profile's tab label, so it needs the raw template). The "is this
-    // tab named after one of its panes?" decision is Tab's — read it, do not restate it, or the strip and the
-    // status line end up disagreeing about what a zoomed tab is called. A name is not a template: it shows as
-    // it is, as a workspace's does.
-    if (!tab->name().empty())
-        return QString::fromStdString(tab->name());
-    auto templ = std::string_view {};
-    if (tab->usesMultiplePanesLabel())
-        templ = vtworkspace::Tab::MultiplePanesLabel;
-    else if (session != nullptr)
-        templ = session->profile().tabLabel.value();
-    else
-        return QString::fromStdString(windowTitle);
-
-    auto expanded = expandTabLabel(
-        templ, TabLabelContext { .position = row + 1, .windowTitle = windowTitle, .tabName = tabName });
-    // A blank tab names nothing: a label that came out empty falls back to the process's name, else the
-    // shell's (a daemon-hosted pane's program never reaches this client; a saved host's name stands in for
-    // it). Asked only then, since the name costs a query of the process table.
-    if (expanded.empty() && session != nullptr)
-        expanded = blankTabName(*session);
-    return QString::fromStdString(expanded);
+    // What the tab is called is window::chromeTabTitle()'s to say -- the strip, the band's breadcrumb (which
+    // reads this role) and the sidebar's row (SidebarHost::tabTitle, which asks this function) alike. A name
+    // is not a template: it shows as it is, as a workspace's does. A split tab is named after its focused
+    // pane, through the profile's template, as a single-pane tab is. The template is expanded only where no
+    // name wins, and the program asked only where the pane names nothing (a query of the process table; a
+    // daemon-hosted pane's program never reaches this client, and a saved host's name stands in for it).
+    auto const& name = tab->name();
+    auto pane = std::string {};
+    if (name.empty())
+        pane = session != nullptr
+                   ? expandTabLabel(session->profile().tabLabel.value(),
+                                    TabLabelContext {
+                                        .position = row + 1, .windowTitle = windowTitle, .tabName = tabName })
+                   : windowTitle;
+    auto const program =
+        name.empty() && pane.empty() && session != nullptr ? blankTabName(*session) : std::string {};
+    return QString::fromStdString(
+        std::string { chromeTabTitle({ .name = name, .pane = pane, .program = program }) });
 }
 
 // {{{ Tab-strip invokables — structural/session-lifetime ops delegate to the manager, tagged with

@@ -476,8 +476,15 @@ WorkspaceDirectory SidebarModel::directory() const
     return source != nullptr ? source->directory() : WorkspaceDirectory {};
 }
 
-SidebarModel::Rebuilt SidebarModel::build(WorkspaceDirectory const& directory) const
+SidebarModel::Rebuilt SidebarModel::build(WorkspaceDirectory const& given) const
 {
+    // A tab the window holds is called what its strip and breadcrumb call it: the window's to say, from its
+    // profile's template and what runs in it, which the directory knows neither of.
+    auto directory = given;
+    for (auto& workspace: directory.workspaces)
+        for (auto& tab: workspace.tabs)
+            if (auto title = _host.tabTitle(tab))
+                tab.name = std::move(*title);
     auto const displayed = _host.displayedTab(directory);
     auto listing = sidebarListing(directory, _attention, _state, _clock.now(), displayed);
     // A tab's icon is the window's to say: the directory knows neither its profile nor what runs in it.

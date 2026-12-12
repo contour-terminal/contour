@@ -3094,12 +3094,10 @@ QString TerminalSession::title() const
     // under _stateMutex). Read the locked copy via resolvedWindowTitle() rather than the lock-free
     // windowTitle() reference, which would tear (or use-after-free on a string reallocation) against that
     // writer. Native tabs/splits make these GUI-thread title reads far more frequent.
-    auto const windowTitle = resolvedWindowTitle();
-#ifndef NDEBUG
-    return QString::fromStdString(windowTitle + " - Contour (DEBUG)");
-#else
-    return QString::fromStdString(windowTitle + " - Contour");
-#endif
+    //
+    // The session's own title, as every label inside the window shows it (pane header, tab, sidebar): only
+    // the OS window title adds the application's name (WindowController::windowTitle, window::osWindowTitle).
+    return QString::fromStdString(resolvedWindowTitle());
 }
 
 template <typename Change>

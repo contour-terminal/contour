@@ -29,6 +29,7 @@
 #include <contour/window/TabWellLayout.hpp>
 #include <contour/window/TitleBandLayout.hpp>
 #include <contour/window/TitleBandSurface.hpp>
+#include <contour/window/TitleText.hpp>
 #include <contour/window/UiStyleProvider.hpp>
 
 #include <vtbackend/vt/ProgressState.hpp>
@@ -1216,6 +1217,12 @@ QVariantMap UiStyleProvider::secureIndicatorSpots(int header, int tabWell, int b
 QString UiStyleProvider::paneHeaderName(QString const& processName, QString const& title) const
 {
     return QString::fromStdString(window::paneHeaderName(processName.toStdString(), title.toStdString()));
+}
+
+QString UiStyleProvider::paneHeaderFolder(QString const& name, QString const& folder) const
+{
+    auto const shown = folder.toStdString();
+    return QString::fromStdString(std::string { window::folderBeside(name.toStdString(), shown) });
 }
 
 QVariantMap UiStyleProvider::findBarPlacement(int header,

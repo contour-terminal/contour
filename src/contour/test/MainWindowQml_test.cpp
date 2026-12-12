@@ -43,6 +43,7 @@
 #include <contour/window/SidebarControls.hpp>
 #include <contour/window/StickyHeaderPlacement.hpp>
 #include <contour/window/TabBadge.hpp>
+#include <contour/window/TitleText.hpp>
 #include <contour/window/UiStyleProvider.hpp>
 
 #include <vtbackend/core/Color.hpp>
@@ -1292,6 +1293,15 @@ TEST_CASE("the Terminal row sets the active tab apart where its fill is the bar'
     CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
 }
 
+namespace
+{
+/// The OS title of a window whose session has no title yet: the application's name alone.
+QString applicationOnlyTitle()
+{
+    return QString::fromStdString(contour::window::osWindowTitle({}, contour::window::ThisBuild));
+}
+} // namespace
+
 TEST_CASE("Main.qml remote chrome: a window attached to a host names it in its chip (offscreen)",
           "[contour][gui][qml][mainwindow][window][hosts]")
 {
@@ -1302,12 +1312,13 @@ TEST_CASE("Main.qml remote chrome: a window attached to a host names it in its c
         MockMainController controller;
         contour::test::QmlMessageCapture warnings;
         auto root = loadMainWindow(engine, controller, warnings);
-        CHECK(root->property("title").toString().isEmpty());
+        CHECK(root->property("title").toString() == applicationOnlyTitle());
 
         controller.rebindHost(QStringLiteral("home"));
-        CHECK(root->property("title").toString() == QStringLiteral("home"));
+        CHECK(root->property("title").toString()
+              == QString::fromStdString(contour::window::osWindowTitle("home", contour::window::ThisBuild)));
         controller.rebindHost({});
-        CHECK(root->property("title").toString().isEmpty());
+        CHECK(root->property("title").toString() == applicationOnlyTitle());
         CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
     }
 
@@ -1321,8 +1332,10 @@ TEST_CASE("Main.qml remote chrome: a window attached to a host names it in its c
         // The chip fits its room, and a window that has none yet fits nothing but the workspace.
         showWindow(*root);
 
-        // No session has a title yet, so the title is the host alone (remoteWindowTitle).
-        CHECK(root->property("title").toString() == QStringLiteral("home"));
+        // No session has a title yet, so the title is the host alone (remoteWindowTitle), then the
+        // application.
+        CHECK(root->property("title").toString()
+              == QString::fromStdString(contour::window::osWindowTitle("home", contour::window::ThisBuild)));
         // The chip replaces the strip's old host badge, and absorbs the host chip.
         CHECK(root->findChild<QQuickItem*>(QStringLiteral("hostBadge")) == nullptr);
         CHECK(root->findChild<QQuickItem*>(QStringLiteral("hostChip")) == nullptr);
@@ -1397,7 +1410,7 @@ TEST_CASE("Main.qml remote chrome: a window attached to a host names it in its c
         contour::test::QmlMessageCapture warnings;
         auto root = loadMainWindow(engine, controller, warnings);
 
-        CHECK(root->property("title").toString().isEmpty());
+        CHECK(root->property("title").toString() == applicationOnlyTitle());
         CHECK(root->findChild<QQuickItem*>(QStringLiteral("hostBadge")) == nullptr);
         // No daemon to name, and the tabs are the band's centre: no chip at all.
         CHECK(root->findChild<QQuickItem*>(QStringLiteral("workspaceChip")) == nullptr);

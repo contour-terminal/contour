@@ -62,7 +62,18 @@ struct DirectoryTab
     std::vector<DirectoryPane> panes; ///< Depth-first.
     /// The tab's effective colour (vtworkspace::Tab::color()); none when it is uncoloured.
     std::optional<vtbackend::RGBColor> color {};
+    /// The index in @ref panes of the pane with the focus, which names the tab where nothing else does; 0
+    /// when the layout does not say (an older daemon's, or a pane id it does not hold).
+    std::size_t focused = 0;
     bool operator==(DirectoryTab const&) const = default;
+
+    /// @return The pane with the focus; null for a tab without panes.
+    [[nodiscard]] DirectoryPane const* focusedPane() const noexcept
+    {
+        if (panes.empty())
+            return nullptr;
+        return &panes[focused < panes.size() ? focused : 0];
+    }
 };
 
 /// The git state of a workspace: the repository its active pane's working directory is in.
@@ -299,12 +310,16 @@ void forEachLeaf(vthost::proto::WirePane const& node, Visit const& visit)
 
 namespace detail
 {
-    /// Appends the leaves of @p node to @p panes, depth-first.
+    /// Appends the leaves of @p node to @p tab's panes, depth-first, and notes which has the focus.
     inline void collectPanes(vthost::proto::WirePane const& node,
+                             uint64_t activePane,
                              PaneStatusLookup const& status,
-                             std::vector<DirectoryPane>& panes)
+                             DirectoryTab& tab)
     {
+        auto& panes = tab.panes;
         forEachLeaf(node, [&](vthost::proto::WirePane const& leaf) {
+            if (activePane != 0 && leaf.paneId == activePane)
+                tab.focused = panes.size();
             auto pane = DirectoryPane {};
             pane.key = PaneKey { leaf.session };
             if (auto known = status.statusOf(pane.key))
@@ -359,10 +374,11 @@ namespace detail
             tab.title = wireTab.title;
             if (wireTab.hasColor != 0)
                 tab.color = vtbackend::RGBColor { wireTab.color };
-            detail::collectPanes(wireTab.root, status, tab.panes);
-            tab.name = vtworkspace::tabNameOf(
-                { .name = wireTab.name, .title = tab.title },
-                tab.panes.empty() ? std::string_view {} : std::string_view { tab.panes.front().title });
+            detail::collectPanes(wireTab.root, wireTab.activePane, status, tab);
+            auto const* const focused = tab.focusedPane();
+            tab.name = vtworkspace::tabNameOf({ .name = wireTab.name, .title = tab.title },
+                                              focused != nullptr ? std::string_view { focused->title }
+                                                                 : std::string_view {});
             workspace.tabs.push_back(std::move(tab));
         }
         directory.workspaces.push_back(std::move(workspace));
