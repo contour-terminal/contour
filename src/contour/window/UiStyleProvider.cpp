@@ -1225,14 +1225,19 @@ QString UiStyleProvider::paneHeaderName(QString const& processName, QString cons
     return QString::fromStdString(window::paneHeaderName(processName.toStdString(), title.toStdString()));
 }
 
-QVariantMap UiStyleProvider::findBarPlacement(
-    int header, qreal paneWidth, qreal paneHeight, qreal matchTop, qreal matchBottom) const
+QVariantMap UiStyleProvider::findBarPlacement(int header,
+                                              qreal paneWidth,
+                                              qreal paneHeight,
+                                              qreal matchTop,
+                                              qreal matchBottom,
+                                              qreal statusTop,
+                                              qreal statusBottom) const
 {
     if (!inRange(header, PaneHeaderPresenceCount))
         return {};
-    auto const currentMatch = matchBottom > matchTop
-                                  ? std::optional { RowBand { .top = matchTop, .bottom = matchBottom } }
-                                  : std::nullopt;
+    auto const bandOf = [](qreal top, qreal bottom) {
+        return bottom > top ? std::optional { RowBand { .top = top, .bottom = bottom } } : std::nullopt;
+    };
     auto const placement = placeFindBar(FindBarInputs { .host = _groups.layout.findBar,
                                                         .header = static_cast<PaneHeaderPresence>(header),
                                                         .paneWidth = paneWidth,
@@ -1241,7 +1246,8 @@ QVariantMap UiStyleProvider::findBarPlacement(
                                                         .barHeight = _size.findBar(),
                                                         .insetX = _space.findBarInset(),
                                                         .insetY = _space.findBarInsetRows(),
-                                                        .currentMatch = currentMatch });
+                                                        .currentMatch = bandOf(matchTop, matchBottom),
+                                                        .statusLine = bandOf(statusTop, statusBottom) });
     return { { QStringLiteral("anchor"), nameOf(findBarAnchorName(placement.anchor)) },
              { QStringLiteral("x"), placement.x },
              { QStringLiteral("y"), placement.y },

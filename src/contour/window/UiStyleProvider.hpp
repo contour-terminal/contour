@@ -596,10 +596,17 @@ class UiStyleProvider: public QObject
     /// @param paneHeight  The pane's height in logical pixels.
     /// @param matchTop    The top of the current match's rows, in the pane's coordinates.
     /// @param matchBottom Their bottom; not below @p matchTop means there is no current match.
+    /// @param statusTop    The top of the status line's rows, in the pane's coordinates.
+    /// @param statusBottom Their bottom; not below @p statusTop means the pane shows no status line.
     /// @return `{ anchor, x, y, width }`, the anchor as window::findBarAnchorName names it; empty for an
     ///         out-of-range @p header.
-    [[nodiscard]] Q_INVOKABLE QVariantMap
-    findBarPlacement(int header, qreal paneWidth, qreal paneHeight, qreal matchTop, qreal matchBottom) const;
+    [[nodiscard]] Q_INVOKABLE QVariantMap findBarPlacement(int header,
+                                                           qreal paneWidth,
+                                                           qreal paneHeight,
+                                                           qreal matchTop,
+                                                           qreal matchBottom,
+                                                           qreal statusTop = 0,
+                                                           qreal statusBottom = 0) const;
 
     /// The colour of @p role on a pane whose own background is @p background.
     ///
