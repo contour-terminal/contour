@@ -33,6 +33,7 @@
 #include <contour/test/MockMainController.hpp>
 #include <contour/test/PopupWaits.hpp>
 #include <contour/test/QmlChromeStyle.hpp>
+#include <contour/test/QmlIncubation.hpp>
 #include <contour/test/QmlMessageCapture.hpp>
 #include <contour/test/QmlMocks.hpp>
 #include <contour/test/TestEnvironment.hpp>
@@ -1513,6 +1514,73 @@ struct IndicatorLine
     return item.mapToScene(QPointF(item.width() / 2, item.height() / 2)).toPoint();
 }
 } // namespace
+
+TEST_CASE("Main.qml startup: no tab strip is built before the window's controller resolves (offscreen)",
+          "[contour][gui][qml][mainwindow][tabs]")
+{
+    using contour::config::TabPlacement;
+    // The band is decided from `win`, which Main.qml mints in Component.onCompleted. A band decided before
+    // that held "tabs" whatever the window would hold, so under asynchronous incubation (a QQuickWindow
+    // drives it in the app) its Loader began a TabStrip that the real band -- "title" for a lone tab,
+    // "breadcrumb" beside the sidebar -- threw away mid-incubation: "Cannot create delegate" and "Object or
+    // context destroyed during incubation", once per window. Until `win` resolves, the bars hold nothing.
+    struct Scene
+    {
+        char const* name;
+        int tabCount;
+        TabBarVisibility visibility;
+        TabPlacement placement;
+        char const* centre; // what the band holds once `win` resolves (MacOS row)
+    };
+    auto const scene =
+        GENERATE(Scene { "one tab", 1, TabBarVisibility::Multiple, TabPlacement::Top, "title" },
+                 Scene { "three tabs", 3, TabBarVisibility::Always, TabPlacement::Top, "tabs" },
+                 Scene { "sidebar", 3, TabBarVisibility::Always, TabPlacement::Sidebar, "chip+tabs" });
+    CAPTURE(scene.name);
+    QQmlEngine engine;
+    contour::test::IncubationDriver incubation;
+    engine.setIncubationController(&incubation);
+    MockMainController controller { MainWindowScene { .tabCount = scene.tabCount,
+                                                      .tabBarVisibility = scene.visibility } };
+    controller.setTabPlacement(scene.placement);
+    contour::test::QmlMessageCapture warnings;
+    auto root = loadMainWindow(engine, controller, warnings, rowSetup(ChromeStyle::MacOS));
+    incubation.settle();
+    QCoreApplication::processEvents();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+
+    auto const* titleBar = root->findChild<QObject*>(QStringLiteral("titleBar"));
+    auto const* tabsBar = root->findChild<QObject*>(QStringLiteral("tabsBar"));
+    REQUIRE(titleBar != nullptr);
+    REQUIRE(tabsBar != nullptr);
+    auto const stripShown = [&] {
+        incubation.settle();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        return root->findChild<QObject*>(QStringLiteral("tabStrip")) != nullptr;
+    };
+
+    // With `win` resolved, the band holds what the window does.
+    auto* const win = root->property("win").value<QObject*>();
+    REQUIRE(win != nullptr);
+    CHECK(titleBar->property("centre").toString() == QString::fromUtf8(scene.centre));
+    CHECK(stripShown() == QString::fromUtf8(scene.centre).endsWith(u"tabs"));
+
+    // Without it -- as at startup, before Component.onCompleted mints it -- both bars hold nothing.
+    root->setProperty("win", QVariant::fromValue<QObject*>(nullptr));
+    CHECK(titleBar->property("centre").toString() == QStringLiteral("empty"));
+    CHECK(tabsBar->property("centre").toString() == QStringLiteral("empty"));
+    CHECK_FALSE(stripShown());
+    root->setProperty("win", QVariant::fromValue(win));
+    CHECK(titleBar->property("centre").toString() == QString::fromUtf8(scene.centre));
+
+    for (auto const& message: warnings.messages())
+        UNSCOPED_INFO("QML warning: " << message.toStdString());
+    CHECK(warnings.count([](QString const& message) {
+        return message.contains(QStringLiteral("destroyed during incubation"))
+               || message.contains(QStringLiteral("Cannot create delegate"));
+    }) == 0);
+    CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
+}
 
 TEST_CASE("Main.qml location chip: a daemon window shows it in every band, the default daemon as `local` "
           "(offscreen)",

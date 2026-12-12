@@ -274,7 +274,10 @@ ThemedWindow
         // it never takes room from the content (effectiveHeight 0) and is visible only while it reveals,
         // or still fading out.
         presence: appWindow.band.band
-        centre: appWindow.band.centre
+        // Nothing in the middle until `win` resolves: the band decided without it is a guess (no sidebar, no
+        // placement, every tab count alike), and a strip built for that guess was thrown away mid-incubation as
+        // the real band arrived ("Object or context destroyed during incubation").
+        centre: appWindow.win ? appWindow.band.centre : "empty"
         // A concealed "reveal" band leaves the screen and the accessibility tree once it has slid away (or,
         // under Reduce Motion, faded out). A "pinned" one overlays the top rows like a revealed one, held there
         // while the remote connection is interrupted.
@@ -344,8 +347,9 @@ ThemedWindow
         anchors.right: parent.right
         y: parent.height - tabsBar.height
         presence: appWindow.band.tabBar
-        // Its tabs exist only while it is shown, so a hidden one holds no second strip or tab menu.
-        centre: presence === "shown" ? "tabs" : "empty"
+        // Its tabs exist only while it is shown, so a hidden one holds no second strip or tab menu; and, as the
+        // band's, only once `win` resolves.
+        centre: appWindow.win && presence === "shown" ? "tabs" : "empty"
         visible: presence === "shown"
         height: visible ? implicitHeight : 0
         readonly property real effectiveHeight: height
