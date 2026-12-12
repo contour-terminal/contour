@@ -193,6 +193,55 @@ inline constexpr auto TabCloseIcon =
     SymbolicIconRef { .name = "window-close-symbolic",
                       .bundled = "qrc:/contour/icons/window-close-symbolic.svg" };
 
+/// How the find bar's previous, next and close buttons are drawn.
+enum class FindBarButtonFace : uint8_t
+{
+    Glyph = 0, //!< The row's glyphs (UiStyleTokens::findPreviousGlyph, ...), set as text: the Terminal row's
+               //!< cells.
+    BundledIcon, //!< The bundled symbolic icons (FindBarButtonIcons): SF Symbols' and Fluent's chevrons and
+                 //!< cross.
+    ThemedIcon,  //!< The freedesktop icons by name, the bundled copy where the theme lacks one (the header
+                 //!< bar's).
+};
+
+/// A find bar button that draws a face of its own.
+enum class FindBarButton : uint8_t
+{
+    Previous = 0, //!< Steps to the previous match.
+    Next,         //!< Steps to the next match.
+    Close,        //!< Closes the bar, ending the search.
+};
+
+/// Number of @c FindBarButton enumerators, derived from the last one.
+inline constexpr size_t FindBarButtonCount = static_cast<size_t>(FindBarButton::Close) + 1;
+
+/// The icons of the find bar's buttons, indexed by @c FindBarButton: the chevrons GNOME's, macOS's and
+/// Windows' own find bars step with, and the header bar's close.
+inline constexpr std::array<SymbolicIconRef, FindBarButtonCount> FindBarButtonIcons {
+    SymbolicIconRef { .name = "go-up-symbolic", .bundled = "qrc:/contour/icons/pan-up-symbolic.svg" },
+    SymbolicIconRef { .name = "go-down-symbolic", .bundled = "qrc:/contour/icons/pan-down-symbolic.svg" },
+    TabCloseIcon,
+};
+
+/// The icon @p button draws under @p face.
+/// @param face   How the row draws the find bar's buttons.
+/// @param button The button.
+/// @return Its theme name and bundled copy: the name only under @c FindBarButtonFace::ThemedIcon, and both
+/// empty
+///         under @c FindBarButtonFace::Glyph, where the button draws its glyph.
+[[nodiscard]] constexpr SymbolicIconRef findBarButtonIcon(FindBarButtonFace face,
+                                                          FindBarButton button) noexcept
+{
+    auto const icon = FindBarButtonIcons[static_cast<size_t>(button)];
+    switch (face)
+    {
+        case FindBarButtonFace::Glyph: return {};
+        case FindBarButtonFace::BundledIcon: return { .bundled = icon.bundled };
+        case FindBarButtonFace::ThemedIcon: return icon;
+    }
+    return {};
+}
+
 /// Where a tab's fill and label colours come from.
 enum class TabColorSource : uint8_t
 {
@@ -1151,6 +1200,7 @@ struct LayoutTokens
     SettingsLayout settings = SettingsLayout::InsetGrouped;      ///< How the Settings window is laid out.
     HeaderBarArrangement headerBar = HeaderBarArrangement::Band; ///< How the window's top row is arranged.
     TabCloseMark tabClose = TabCloseMark::Glyph;                 ///< What a tab's close button shows.
+    FindBarButtonFace findBarButtons = FindBarButtonFace::Glyph; ///< How the find bar's buttons are drawn.
     SidebarLook sidebar = SidebarLook::SourceList;               ///< How the workspace sidebar looks.
 
     [[nodiscard]] bool operator==(LayoutTokens const&) const = default;

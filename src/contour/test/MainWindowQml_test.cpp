@@ -2023,6 +2023,12 @@ namespace
                                   static_cast<qsizetype>(row.openInNewWindow.bundledIcon.size()));
             !url.isEmpty() && !icons.contains(url.mid(3)))
             icons.append(url.mid(3));
+    // The find bar's buttons, by URL too.
+    for (auto const& icon: contour::config::FindBarButtonIcons)
+        if (auto const url =
+                QString::fromUtf8(icon.bundled.data(), static_cast<qsizetype>(icon.bundled.size()));
+            !icons.contains(url.mid(3)))
+            icons.append(url.mid(3));
     // The secure-input lock names its icon in SecureInputLock.qml, not in a table.
     add("lock-symbolic");
     return icons;
