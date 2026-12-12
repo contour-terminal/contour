@@ -3009,6 +3009,16 @@ TEST_CASE("SessionChrome draws the scrollbar's marks, and a click on one jumps t
         // A shown bar fades in over motion.standard; only then does every press reach it.
         REQUIRE(QTest::qWaitFor(
             [&] { return host.bar->opacity() == 1.0 || !host.bar->property("wanted").toBool(); }));
+        // The ticks show with the track, while the pointer is on the bar (window::scrollTicksOf). The
+        // offscreen platform enables no hover effects of its own, so the bar takes hover as a desktop style
+        // has it do.
+        if (host.bar->property("wanted").toBool())
+        {
+            host.bar->setProperty("hoverEnabled", true);
+            QTest::mouseMove(window, QPoint(10, 10)); // from off the bar, so the move onto it is a move
+            QTest::mouseMove(window, host.bar->mapToScene(QPointF(host.bar->width() / 2, 2)).toPoint());
+            REQUIRE(QTest::qWaitFor([&] { return layer->opacity() == 1.0; }));
+        }
     };
 
     // At the bottom of 1000 rows of history under a 25-row page, the page is the track's last 2.4 %: far
@@ -3054,6 +3064,19 @@ TEST_CASE("SessionChrome draws the scrollbar's marks, and a click on one jumps t
         REQUIRE(handle != nullptr);
         CHECK(layer->z() >= 0.0);
         CHECK(handle->z() > layer->z());
+    }
+
+    SECTION("at rest the ticks are hidden with the track, and pointing at the bar brings them")
+    {
+        bind(*session);
+        REQUIRE(layer->isVisible());
+        // The pointer leaves for the pane: the bar is its thumb alone, and no tick floats at the edge.
+        QTest::mouseMove(window, QPoint(10, 10));
+        CHECK(QTest::qWaitFor([&] { return !layer->isVisible(); }));
+        CHECK(host.bar->isVisible());
+        // Back on the bar, the track and its ticks return.
+        QTest::mouseMove(window, host.bar->mapToScene(QPointF(host.bar->width() / 2, 2)).toPoint());
+        CHECK(QTest::qWaitFor([&] { return layer->isVisible() && layer->opacity() == 1.0; }));
     }
 
     SECTION("a mark on the track's last pixel is drawn inside the track")
@@ -3324,6 +3347,11 @@ TEST_CASE("SessionChrome over a live session: a click on a tick puts its block's
     auto const target =
         h.live.session->scrollbarMarks().at(1).toMap().value(QStringLiteral("targetLine")).toLongLong();
 
+    // The ticks show with the track, once the pointer is on the bar (offscreen, the bar is asked to take
+    // hover).
+    h.bar->setProperty("hoverEnabled", true);
+    QTest::mouseMove(h.live.window.get(), centreOf(*ticks[1]));
+    REQUIRE(QTest::qWaitFor([&] { return layer->opacity() == 1.0; }));
     QTest::mouseClick(h.live.window.get(), Qt::LeftButton, Qt::NoModifier, centreOf(*ticks[1]));
     QCoreApplication::processEvents();
 

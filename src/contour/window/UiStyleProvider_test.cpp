@@ -2379,7 +2379,8 @@ TEST_CASE("UiStyleProvider: the pane dim is the kit's token", "[contour][uistyle
     CHECK(dark != light);
 }
 
-TEST_CASE("UiStyleProvider: unfocusedDim floors Minimal and caps Increased Contrast", "[contour][uistyle]")
+TEST_CASE("UiStyleProvider: unfocusedDim floors every density and caps Increased Contrast",
+          "[contour][uistyle]")
 {
     using contour::config::ChromeDensity;
     using contour::config::ChromeStyle;
@@ -2389,12 +2390,16 @@ TEST_CASE("UiStyleProvider: unfocusedDim floors Minimal and caps Increased Contr
     auto const comfortable = UiStyleProvider(densityInputs(ChromeStyle::MacOS, ChromeDensity::Comfortable));
     auto const minimal = UiStyleProvider(densityInputs(ChromeStyle::MacOS, ChromeDensity::Minimal));
     withWindowColor(QColor(DarkChrome), [&] {
-        CHECK(comfortable.unfocusedDim(0) == 0.0);
+        // Focus in a split is the others' dim, not an outline (native-chrome.md), whatever the profile says.
+        CHECK(comfortable.unfocusedDim(0) == Catch::Approx(0.15));
         CHECK(comfortable.unfocusedDim(0.3) == Catch::Approx(0.3));
         CHECK(minimal.unfocusedDim(0) == Catch::Approx(0.15));
         CHECK(minimal.unfocusedDim(0.3) == Catch::Approx(0.3));
     });
-    withWindowColor(QColor(LightChrome), [&] { CHECK(minimal.unfocusedDim(0) == Catch::Approx(0.10)); });
+    withWindowColor(QColor(LightChrome), [&] {
+        CHECK(minimal.unfocusedDim(0) == Catch::Approx(0.10));
+        CHECK(comfortable.unfocusedDim(0) == Catch::Approx(0.10));
+    });
 
     for (auto const density: std::views::iota(size_t { 0 }, contour::config::ChromeDensityCount))
     {

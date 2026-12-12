@@ -1650,7 +1650,8 @@ TEST_CASE("pane card: focus is emphasis and dim, never an outline (offscreen)",
 {
     auto host = PaneTreeHost { paneCardSetup(), QSize { 800, 400 } };
     auto panes = TwoPanes { QColor(0x1c, 0x1e, 0x24) };
-    panes.rightSession.setDimUnfocused(0.3F);
+    // No dim_unfocused in the profile: the others dim all the same, as that is how a split shows its focus.
+    panes.rightSession.setDimUnfocused(0.0F);
     host.show(panes.split, /*visiblePanes*/ 2);
 
     CHECK(itemsNamed(host.root(), QStringLiteral("focusFrame")).empty());

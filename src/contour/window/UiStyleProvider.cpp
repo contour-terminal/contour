@@ -17,6 +17,7 @@
 #include <contour/window/PopupAnchor.hpp>
 #include <contour/window/QmlEnumIndex.hpp>
 #include <contour/window/QtString.hpp>
+#include <contour/window/ScrollTicks.hpp>
 #include <contour/window/SecureInputPolicy.hpp>
 #include <contour/window/SecureLockPlacement.hpp>
 #include <contour/window/SidebarControls.hpp>
@@ -1226,6 +1227,12 @@ QString UiStyleProvider::paneHeaderName(QString const& processName, QString cons
     return QString::fromStdString(window::paneHeaderName(processName.toStdString(), title.toStdString()));
 }
 
+bool UiStyleProvider::scrollTicksShown(bool engaged) const
+{
+    return scrollTicksOf(engaged ? ScrollbarEngagement::Engaged : ScrollbarEngagement::Resting)
+           == ScrollTicks::Shown;
+}
+
 QString UiStyleProvider::paneHeaderFolder(QString const& name, QString const& folder) const
 {
     auto const shown = folder.toStdString();
@@ -1312,16 +1319,10 @@ qreal UiStyleProvider::tooltipEdgeWidth(qreal devicePixelRatio) const
 
 qreal UiStyleProvider::unfocusedDim(qreal profileDim) const
 {
-    auto dim = profileDim;
-    switch (_inputs.density)
-    {
-        case config::ChromeDensity::Minimal: {
-            auto const& floor = _groups.dim;
-            dim = std::max(dim, (paletteIsDark() ? floor.darkPercent : floor.lightPercent) / 100.0);
-            break;
-        }
-        case config::ChromeDensity::Comfortable: break;
-    }
+    // Dimming the others is how a split shows its focus on every density (native-chrome.md: "focus is shown
+    // by dimming the others, not by an outline"), so the kit's dim is a floor under the profile's.
+    auto const& floor = _groups.dim;
+    auto dim = std::max(profileDim, (paletteIsDark() ? floor.darkPercent : floor.lightPercent) / 100.0);
     if (auto const cap = _groups.contrast.paneDimPercent)
         dim = std::min(dim, *cap / 100.0);
     return dim;
