@@ -27,6 +27,8 @@
 #include <contour/window/SidebarWorkspaceColor.hpp>
 #include <contour/window/SplitChrome.hpp>
 #include <contour/window/TabBadge.hpp>
+#include <contour/window/TabMarkPaint.hpp>
+#include <contour/window/TabStripWindow.hpp>
 #include <contour/window/TabWellLayout.hpp>
 #include <contour/window/TitleBandLayout.hpp>
 #include <contour/window/TitleBandSurface.hpp>
@@ -573,6 +575,22 @@ QVariantMap UiStyleProvider::tabWellLayout(qreal available, int tabCount) const
     return tabWellLayoutMap(layoutTabWell(available, tabCount, tabWellMetrics()));
 }
 
+QVariantMap UiStyleProvider::tabStripWindow(QVariantList const& spans, qreal viewLeft, qreal viewRight) const
+{
+    auto tabs = std::vector<TabSpan> {};
+    tabs.reserve(static_cast<size_t>(spans.size()));
+    for (auto const& span: spans)
+    {
+        auto const rect = span.toRectF();
+        tabs.push_back(TabSpan { .left = rect.left(), .right = rect.right() });
+    }
+    auto const window = wholeTabWindow(tabs, viewLeft, viewRight);
+    return { { QStringLiteral("left"), window.left },
+             { QStringLiteral("right"), window.right },
+             { QStringLiteral("before"), window.before == TabsBeyond::Some },
+             { QStringLiteral("after"), window.after == TabsBeyond::Some } };
+}
+
 QVariantMap UiStyleProvider::allocateBand(QVariantMap const& widths, int tabCount, qreal room) const
 {
     return allocateBandFor(widths, tabCount, room, ChipSegments::DaemonAndWorkspace);
@@ -977,10 +995,26 @@ QColor UiStyleProvider::statusInk(config::StatusColorRole role,
     return QColor::fromRgb(tone == ChromeTone::Dark ? hues.dark : hues.light);
 }
 
-QColor UiStyleProvider::markOn(QColor const& mark, QColor const& background) const
+QVariantMap UiStyleProvider::tabMarkPaint(QColor const& tabColor, bool active, QColor const& ground) const
 {
-    return platform::toQColor(config::legibleShadeOn(
-        platform::toRGBColor(mark), platform::toRGBColor(background), config::MinimumMarkContrast));
+    auto const tone =
+        window::tabMarkToneOf(tabColor.alpha() > 0 ? window::TabColouring::Own : window::TabColouring::None,
+                              active ? window::TabStanding::Active : window::TabStanding::Background);
+    auto const mark = [&]() -> QColor {
+        switch (tone)
+        {
+            case window::TabMarkTone::Own: return tabColor;
+            case window::TabMarkTone::Accent: return accentColor();
+            case window::TabMarkTone::Quiet: break;
+        }
+        return _bandColors.tabTextDimmed();
+    }();
+    auto const paint = window::tabMarkPaint(
+        tone,
+        vtbackend::RGBAColor(platform::toRGBColor(mark), static_cast<uint8_t>(mark.alpha())),
+        platform::toRGBColor(ground));
+    return { { QStringLiteral("fill"), platform::toQColor(paint.fill) },
+             { QStringLiteral("initial"), platform::toQColor(paint.initial) } };
 }
 
 QColor UiStyleProvider::statusMarkOn(int role, QColor const& background) const

@@ -1333,10 +1333,16 @@ TEST_CASE("UiStyleProvider: badgeLook, hostChipLook, titleBand and tabWellLayout
     CHECK(mac.titleBand(0, 0, 1, 0, {}, 0, 2, 0).isEmpty());
     CHECK(mac.titleBand(0, 0, 1, 0, {}, 0, 0, 2).isEmpty());
 
+    // Crowded, the pills keep their labels at the minimum and the well scrolls, showing two whole pills
+    // (2·2 + 2·120 + 2); icon-only only below one labelled pill.
     auto const crowded = mac.tabWellLayout(300, 12);
     CHECK(crowded.value("scrolls").toBool());
-    CHECK(crowded.value("label").toString() == QStringLiteral("iconOnly"));
-    CHECK(crowded.value("tabWidth").toReal() == 34.0);
+    CHECK(crowded.value("label").toString() == QStringLiteral("full"));
+    CHECK(crowded.value("tabWidth").toReal() == 120.0);
+    CHECK(crowded.value("wellWidth").toReal() == 246.0);
+    auto const cramped = mac.tabWellLayout(100, 12);
+    CHECK(cramped.value("label").toString() == QStringLiteral("iconOnly"));
+    CHECK(cramped.value("tabWidth").toReal() == 34.0);
     auto const roomy = mac.tabWellLayout(1000, 3);
     CHECK(!roomy.value("scrolls").toBool());
     CHECK(roomy.value("tabWidth").toReal() == 240.0);

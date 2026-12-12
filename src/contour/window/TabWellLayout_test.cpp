@@ -38,22 +38,60 @@ static_assert(Metrics.minTab == 120 && Metrics.maxTab == 240 && Metrics.iconOnly
 TEST_CASE("tabWell.widths", "[tabwell]")
 {
     CHECK(layoutTabWell(1000, 3, Metrics)
-          == TabWellLayout { 240, 728, TabLabelMode::Full, TabWellOverflow::Fits });
+          == TabWellLayout { 240, 728, TabLabelMode::Full, TabWellOverflow::Fits, 3 });
     CHECK(layoutTabWell(600, 4, Metrics)
-          == TabWellLayout { 147.5, 600, TabLabelMode::Full, TabWellOverflow::Fits });
+          == TabWellLayout { 147.5, 600, TabLabelMode::Full, TabWellOverflow::Fits, 4 });
 
-    auto const iconOnly = layoutTabWell(600, 6, Metrics);
-    CHECK_THAT(iconOnly.tabWidth, WithinAbs((600.0 - 4 - 10) / 6, 1e-9));
-    CHECK_THAT(iconOnly.wellWidth, WithinAbs(600, 1e-9));
+    // Six tabs in 600: the share (97.7) is below the minimum, so the pills keep their labels at the minimum
+    // and the well scrolls, as wide as the four whole pills it shows: 2·2 + 4·120 + 3·2.
+    CHECK(layoutTabWell(600, 6, Metrics)
+          == TabWellLayout { 120, 490, TabLabelMode::Full, TabWellOverflow::Scrolls, 4 });
+
+    // Not even one labelled pill (124) fits: icon-only, at the share while it reaches the icon-only width.
+    auto const iconOnly = layoutTabWell(110, 3, Metrics);
+    CHECK_THAT(iconOnly.tabWidth, WithinAbs((110.0 - 4 - 4) / 3, 1e-9));
+    CHECK_THAT(iconOnly.wellWidth, WithinAbs(110, 1e-9));
     CHECK(iconOnly.label == TabLabelMode::IconOnly);
     CHECK(iconOnly.overflow == TabWellOverflow::Fits);
 
-    CHECK(layoutTabWell(300, 12, Metrics)
-          == TabWellLayout { 34, 300, TabLabelMode::IconOnly, TabWellOverflow::Scrolls });
+    // ... else at the icon-only width, in a well of the whole pills that fit: 2·2 + 2·34 + 2 = 74.
+    CHECK(layoutTabWell(100, 12, Metrics)
+          == TabWellLayout { 34, 74, TabLabelMode::IconOnly, TabWellOverflow::Scrolls, 2 });
     CHECK(layoutTabWell(-50, 2, Metrics)
-          == TabWellLayout { 34, 0, TabLabelMode::IconOnly, TabWellOverflow::Scrolls });
+          == TabWellLayout { 34, 0, TabLabelMode::IconOnly, TabWellOverflow::Scrolls, 1 });
     CHECK(layoutTabWell(500, 0, Metrics) == TabWellLayout {});
     static_assert(layoutTabWell(1000, 3, Metrics).tabWidth == 240);
+}
+
+TEST_CASE("tabWell.scrollingWellShowsWholePillsOnly", "[tabwell]")
+{
+    // Never a sliver of a pill at the well's edge: a scrolling well is exactly as wide as the pills it shows.
+    for (auto const n: std::views::iota(2, 41))
+        for (auto const available:
+             std::views::iota(0, 120) | std::views::transform([](int i) { return i * 15.0; }))
+        {
+            INFO("n " << n << ", available " << available);
+            auto const layout = layoutTabWell(available, n, Metrics);
+            if (layout.overflow != TabWellOverflow::Scrolls
+                || available < wellWidthOf(1, layout.tabWidth, Metrics))
+                continue;
+            CHECK(layout.visibleTabs < n);
+            CHECK(layout.wellWidth == wellWidthOf(layout.visibleTabs, layout.tabWidth, Metrics));
+            // One more pill would not fit.
+            CHECK(wellWidthOf(layout.visibleTabs + 1, layout.tabWidth, Metrics) > available);
+        }
+}
+
+TEST_CASE("tabWell.manyTabsKeepTheirLabels", "[tabwell]")
+{
+    // Twenty tabs in a 900-wide window: not twenty identical icon squares, but labelled pills at the minimum
+    // in a scrolling well -- each tab still says what it is.
+    constexpr auto DragReserve = static_cast<double>(MacRow.space.dragReserve);
+    auto const twenty = layoutTabWell(900 - DragReserve, 20, Metrics);
+    CHECK(twenty.label == TabLabelMode::Full);
+    CHECK(twenty.tabWidth == Metrics.minTab);
+    CHECK(twenty.overflow == TabWellOverflow::Scrolls);
+    CHECK(twenty.visibleTabs == 7);
 }
 
 TEST_CASE("tabWell.neverPastTheRange", "[tabwell]")
@@ -76,10 +114,8 @@ TEST_CASE("tabWell.overflow", "[tabwell]")
     // The drag reserve is the canvas's "at least 40 pt of empty bar always stays draggable" (mac-dark).
     constexpr auto DragReserve = static_cast<double>(MacRow.space.dragReserve);
     static_assert(DragReserve == 40.0);
-    auto const twenty = layoutTabWell(900 - DragReserve, 20, Metrics);
-    CHECK(twenty.label == TabLabelMode::IconOnly);
-    CHECK(twenty.overflow == TabWellOverflow::Fits);
-    CHECK(layoutTabWell(900 - DragReserve, 30, Metrics).overflow == TabWellOverflow::Scrolls);
+    CHECK(layoutTabWell(900 - DragReserve, 7, Metrics).overflow == TabWellOverflow::Fits);
+    CHECK(layoutTabWell(900 - DragReserve, 8, Metrics).overflow == TabWellOverflow::Scrolls);
 }
 
 TEST_CASE("tabWell.minimums", "[tabwell]")
@@ -92,12 +128,22 @@ TEST_CASE("tabWell.minimums", "[tabwell]")
     CHECK(iconOnlyTabWellMinimum(0, Metrics) == 0);
     CHECK(iconOnlyTabWellMinimum(1, Metrics) == 38);
     CHECK(iconOnlyTabWellMinimum(30, Metrics) == 38);
-    // The labelled minimum is the narrowest well that still shows every label.
+    // The labelled minimum is the narrowest well that still shows every pill, labelled, without scrolling;
+    // the labels stay below it, the well scrolling, down to one labelled pill.
     for (auto const n: std::views::iota(1, 21))
     {
         INFO("n " << n);
-        CHECK(layoutTabWell(labelledTabWellMinimum(n, Metrics), n, Metrics).label == TabLabelMode::Full);
-        CHECK(layoutTabWell(labelledTabWellMinimum(n, Metrics) - 1, n, Metrics).label
+        auto const fits = layoutTabWell(labelledTabWellMinimum(n, Metrics), n, Metrics);
+        CHECK(fits.label == TabLabelMode::Full);
+        CHECK(fits.overflow == TabWellOverflow::Fits);
+        if (n > 1)
+            CHECK(layoutTabWell(labelledTabWellMinimum(n, Metrics) - 1, n, Metrics)
+                  == TabWellLayout { Metrics.minTab,
+                                     labelledTabWellMinimum(n - 1, Metrics),
+                                     TabLabelMode::Full,
+                                     TabWellOverflow::Scrolls,
+                                     n - 1 });
+        CHECK(layoutTabWell(labelledTabWellMinimum(1, Metrics) - 1, n, Metrics).label
               == TabLabelMode::IconOnly);
     }
 }

@@ -480,8 +480,8 @@ Item {
     // The kit tab's icon (WindowController's IconRole, window::tabIconOf): the kit's tinted square, with the
     // running program's initial in it while a program runs, or the profile's image; none under
     // `tab_icon: none`, which gives the label the room. A coloured tab fills the square with its colour, the
-    // active tab with the accent, the rest with the dimmed label colour. In an icon-only pill the badge takes
-    // its place when there is one.
+    // active tab with the accent, the rest with a quiet wash of the dimmed label ink (tabMarkPaint). In an
+    // icon-only pill the badge takes its place when there is one.
     TabIconMark {
         id: icon
         info: root.iconInfo
@@ -493,13 +493,12 @@ Item {
         width: root.kitTab && !icon.isHidden ? chromeStyle.size.tabIcon : 0
         height: chromeStyle.size.tabIcon
         radius: chromeStyle.radii.tabIcon
-        // Shaded away from the tab where it would vanish into it: a coloured tab filled with its colour, an
-        // active tab filled with the accent.
-        color: icon.isImage ? "transparent"
-             : chromeStyle.markOn(root.colored ? root.tabColor
-                                  : root.tabActive ? chromeStyle.accentColor
-                                  : root.colors.tabTextDimmed,
-                                  Qt.tint(root.bandGround, root.effectiveBackground))
+        // Read against the tab it sits on (UiStyleProvider::tabMarkPaint): a colour or the accent shaded away
+        // from the tab where it would vanish into it, a quiet square receding behind the label.
+        readonly property var paint: chromeStyle.tabMarkPaint(root.tabColor, root.tabActive,
+                                                               Qt.tint(root.bandGround, root.effectiveBackground))
+        color: icon.isImage ? "transparent" : icon.paint.fill
+        initialInk: icon.paint.initial
     }
 
     // Progress indicator (OSC 9;4) for the tab's active pane: a thin bar along the tab's bottom edge,

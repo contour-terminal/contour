@@ -1847,6 +1847,8 @@ if(CONTOUR_TESTING)
         window/WorkspaceDirectory_test.cpp
         window/TabBadge_test.cpp
         window/TabIcon_test.cpp
+        window/TabMarkPaint_test.cpp
+        window/TabStripWindow_test.cpp
         window/StatusUrgency_test.cpp
         window/AttentionJump_test.cpp
         window/SidebarTree.cpp

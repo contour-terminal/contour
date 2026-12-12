@@ -183,10 +183,19 @@ The tabs, beyond the section:
   `window::tabIconOf` (`TabIcon.hpp`). `auto` takes the initial of the program in front of the shell
   (`runningProgramOf`). `WindowController` publishes it as `IconRole`, a `{ kind, text }` map
   (`tabIconVariant`), and `TabIconMark.qml` draws it in the strip and on the sidebar's tab rows. The
-  square is shaded away from a tab its colour or the accent fills (`UiStyleProvider::markOn`, which is
-  `config::legibleShadeOn` at mark contrast). `tab_icon` is the one profile key that is not inherited
+  square's paint is `window::tabMarkPaint` (`TabMarkPaint.hpp`, through `UiStyleProvider::tabMarkPaint`): a
+  coloured tab's colour or the active tab's accent, shaded away from the tab it would vanish into
+  (`config::legibleShadeOn` at mark contrast); every other tab's square is quiet, the dimmed label ink at a
+  third of its own alpha, so it recedes behind the label instead of standing as a solid black or white
+  block. `tab_icon` is the one profile key that is not inherited
   from the default profile: `loadProfileBody` resets it to `auto` before reading the profile's own value,
   because an icon copied into every profile identifies none of them.
+- **Overflow.** Below the minimum width the pills keep their labels at the minimum and the well scrolls
+  (`window::layoutTabWell`, `TabWellLayout.hpp`), as wide as the whole pills it shows; icon-only pills are
+  left for a well too narrow for even one labelled pill. Every strip that scrolls -- the well, the Flat and
+  Joined strips -- shows whole tabs only: `window::wholeTabWindow` (`TabStripWindow.hpp`) narrows the clip
+  past a tab its edge would cut, and names the sides tabs lie beyond, where the strip shades its edge
+  (`tabOverflowBefore`, `tabOverflowAfter`). The wheel over the strip and the keyboard reach the rest.
 - **Motion.** The strip's `ListView` fades a new tab in and slides the tabs beside one opened or closed
   (`add`, `displaced`, `moveDisplaced`). The active tab's indicator is one line for the strip
   (`tabSlidingIndicator`), which slides to the tab made active; a tab draws its own line only where the

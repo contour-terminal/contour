@@ -881,6 +881,17 @@ class UiStyleProvider: public QObject
     ///         the well scrolls (a QML-facing bool, the documented carve-out).
     [[nodiscard]] Q_INVOKABLE QVariantMap tabWellLayout(qreal available, int tabCount) const;
 
+    /// What part of a scrolled tab strip shows (window::wholeTabWindow): whole tabs only, never a sliver of
+    /// one at the strip's edge, and on each side whether tabs lie beyond -- the strip's overflow cue.
+    /// @param spans     Every tab's span in the list's content coordinates, in order, as `{ x, width }` maps
+    ///                  (QRectF works too); width 0 for a tab the list has not laid out.
+    /// @param viewLeft  Where the list's view starts (its contentX).
+    /// @param viewRight Where it ends.
+    /// @return `{ left, right, before, after }`: the stretch to show, and whether tabs are hidden past it.
+    [[nodiscard]] Q_INVOKABLE QVariantMap tabStripWindow(QVariantList const& spans,
+                                                         qreal viewLeft,
+                                                         qreal viewRight) const;
+
     /// The width a Text item lays @p text out in: what the chrome budgets a label by, so a budget equals the
     /// label drawn. Not FontMetrics.advanceWidth(), which Qt measures apart from the layout and which falls
     /// short of it for some faces (a bold one at exactly weight 700, by a pixel).
@@ -1152,13 +1163,16 @@ class UiStyleProvider: public QObject
     /// @return The ink; transparent for a role outside the table.
     [[nodiscard]] Q_INVOKABLE QColor statusMarkOn(int role, QColor const& background) const;
 
-    /// @p mark where it stands out from @p background as a mark must (config::MinimumMarkContrast), else
-    /// shaded away from it until it does (config::legibleShadeOn()): a tab's icon square in the accent on a
-    /// tab the accent fills, say, which would otherwise vanish into it.
-    /// @param mark       The colour the mark would be drawn in.
-    /// @param background The opaque fill it is drawn on.
-    /// @return The mark's colour.
-    [[nodiscard]] Q_INVOKABLE QColor markOn(QColor const& mark, QColor const& background) const;
+    /// How a kit tab's icon square is painted (window::tabMarkPaint): its colour where it has one, the
+    /// accent while it is active, else a quiet wash of the dimmed label ink -- each read against the tab.
+    /// @param tabColor The tab's colour; transparent for a tab without one (WindowController's ColorRole).
+    /// @param active   Whether the tab is the active one. A bool, the QML-facing carve-out: converted to
+    ///                 window::TabActivity at this boundary.
+    /// @param ground   The opaque colour of the tab under the square.
+    /// @return `{ fill, initial }`: the square's colour and the ink of the initial set in it.
+    [[nodiscard]] Q_INVOKABLE QVariantMap tabMarkPaint(QColor const& tabColor,
+                                                       bool active,
+                                                       QColor const& ground) const;
 
     /// statusMarkOn()'s counterpart for words: the text ink of @p role (config::StatusInkUse::Text) for text
     /// drawn on @p background, shaded away from the background where it falls short of

@@ -943,7 +943,7 @@ TEST_CASE("a long title elides inside the pill (offscreen)", "[contour][gui][qml
     CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
 }
 
-TEST_CASE("twenty tabs go icon-only and keep the active one in view (offscreen)",
+TEST_CASE("twenty tabs keep their labels and the active one in view (offscreen)",
           "[contour][gui][qml][mainwindow][tabwell]")
 {
     constexpr auto TabCount = 20;
@@ -959,7 +959,7 @@ TEST_CASE("twenty tabs go icon-only and keep the active one in view (offscreen)"
     for (auto* tab: tabs | std::views::filter([](QQuickItem const* item) { return item != nullptr; }))
     {
         ++realized;
-        CHECK_FALSE(part(*tab, QStringLiteral("tabLabel")).isVisible());
+        CHECK(part(*tab, QStringLiteral("tabLabel")).isVisible());
         CHECK(tab->width() == tabs.back()->width());
     }
     CHECK(realized > 0);
@@ -1154,8 +1154,9 @@ TEST_CASE("a drop in a scrolled well lands under the pointer (offscreen)",
         auto const* tab = tabs[static_cast<std::size_t>(index)];
         if (tab == nullptr)
             continue;
-        auto const visibleLeft = tab->mapToItem(list, QPointF(0, 0)).x();
-        if (visibleLeft < 0 || visibleLeft + tab->width() > list->width())
+        auto const* clip = list->parentItem(); // what the tabs are clipped to
+        auto const visibleLeft = tab->mapToItem(clip, QPointF(0, 0)).x();
+        if (visibleLeft < 0 || visibleLeft + tab->width() > clip->width())
             continue; // only tabs fully in the well's view
         ++checked;
         INFO("tab " << index);
@@ -1166,13 +1167,64 @@ TEST_CASE("a drop in a scrolled well lands under the pointer (offscreen)",
         // The span reported as the drag entered is where the tab stands in the well as scrolled.
         REQUIRE(controller.tabSpans.size() == static_cast<std::size_t>(TabCount));
         auto const& span = controller.tabSpans[static_cast<std::size_t>(index)];
-        CHECK(span.left == Catch::Approx(tab->mapToItem(list->parentItem(), QPointF(0, 0)).x()));
+        CHECK(span.left
+              == Catch::Approx(tab->mapToItem(list->parentItem()->parentItem(), QPointF(0, 0)).x()));
         CHECK(span.right - span.left == Catch::Approx(tab->width()));
         CHECK(dropAt(gapPoint));
         REQUIRE(controller.gapDrops.size() == 1);
         CHECK(controller.gapDrops.front() == std::pair { index, payload });
     }
     CHECK(checked > 0);
+
+    CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
+}
+
+TEST_CASE("many tabs keep their labels, the strip showing whole tabs and an overflow cue (offscreen)",
+          "[contour][gui][qml][mainwindow][tabwell]")
+{
+    constexpr auto TabCount = 20;
+    auto const row =
+        GENERATE(ChromeStyle::MacOS, ChromeStyle::Fluent, ChromeStyle::ContourLinux, ChromeStyle::Terminal);
+    CAPTURE(contour::config::chromeStyleName(row));
+    QQmlEngine engine;
+    MockMainController controller { MainWindowScene { .tabCount = TabCount, .activeTab = TabCount - 1 } };
+    contour::test::QmlMessageCapture warnings;
+    auto root = loadMainWindow(engine, controller, warnings, rowSetup(row));
+    showWindow(*root, 900);
+    QCoreApplication::processEvents();
+
+    auto const named = [&](char const* name) -> QQuickItem& {
+        auto* item = root->findChild<QQuickItem*>(QString::fromUtf8(name));
+        INFO("item: " << name);
+        REQUIRE(item != nullptr);
+        return *item;
+    };
+    auto const& clip = named("tabListClip");
+    auto const clipLeft = clip.mapToScene(QPointF(0, 0)).x();
+    auto const clipRight = clipLeft + clip.width();
+    auto shown = 0;
+    for (auto const* tab: tabDelegates(*root))
+    {
+        if (tab == nullptr || !tab->isVisible())
+            continue;
+        auto const left = tab->mapToScene(QPointF(0, 0)).x();
+        auto const right = left + tab->width();
+        if (right <= clipLeft || left >= clipRight)
+            continue; // wholly out of view
+        ++shown;
+        CAPTURE(tab->property("tabIndex").toInt(), left, right, clipLeft, clipRight);
+        // Never a sliver: a tab in view is in view whole.
+        CHECK(left >= clipLeft - 1);
+        CHECK(right <= clipRight + 1);
+        // ... and it says what it is.
+        CHECK(tab->property("labelMode").toString() == QStringLiteral("full"));
+        CHECK(part(*tab, QStringLiteral("tabLabel")).isVisible());
+    }
+    CHECK(shown > 1);
+    CHECK(shown < TabCount);
+    // Scrolled to the last tab, the tabs before it lie beyond the leading edge, which says so.
+    CHECK(named("tabOverflowBefore").isVisible());
+    CHECK_FALSE(named("tabOverflowAfter").isVisible());
 
     CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
 }
@@ -1184,10 +1236,16 @@ TEST_CASE("an icon-only pill renames in the open (offscreen)", "[contour][gui][q
     MockMainController controller { MainWindowScene { .tabCount = TabCount, .activeTab = TabCount - 1 } };
     contour::test::QmlMessageCapture warnings;
     auto root = loadMainWindow(engine, controller, warnings, rowSetup(ChromeStyle::MacOS));
-    showWindow(*root, 900);
-
-    auto const tabs = tabDelegates(*root);
-    auto* tab = tabs.back();
+    // Too narrow for even one labelled pill: the only width at which pills go icon-only. Narrowed until it
+    // is, since the band's other parts decide where that is.
+    QQuickItem* tab = nullptr;
+    for (auto const width: { 360, 320, 280, 240, 200, 160 })
+    {
+        showWindow(*root, width);
+        tab = tabDelegates(*root).back();
+        if (tab != nullptr && tab->property("iconOnly").toBool())
+            break;
+    }
     REQUIRE(tab != nullptr);
     REQUIRE(tab->property("iconOnly").toBool());
     // An icon-only pill has no room for a close button, active or not.
@@ -3039,7 +3097,18 @@ TEST_CASE("a tab's icon square stands out from a tab filled in its own colour (o
         auto const drawn = icon.property("color").value<QColor>();
         INFO("icon " << drawn.name(QColor::HexArgb).toStdString() << " on "
                      << ground.name(QColor::HexArgb).toStdString());
-        CHECK(contrastOf(drawn, ground) >= contour::config::MinimumMarkContrast);
+        if (tab->property("colored").toBool() || tab->property("tabActive").toBool())
+            CHECK(contrastOf(drawn, ground) >= contour::config::MinimumMarkContrast);
+        else
+        {
+            // An inactive tab without a colour has a quiet square (UiStyleProvider::tabMarkPaint): a wash
+            // that recedes behind the label, never a solid black or white block, its initial still legible.
+            CHECK(drawn != ground);
+            CHECK(drawn != QColor(Qt::black));
+            CHECK(drawn != QColor(Qt::white));
+            CHECK(contrastOf(icon.property("initialInk").value<QColor>(), drawn)
+                  >= contour::config::MinimumTextContrast);
+        }
     }
 
     CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
