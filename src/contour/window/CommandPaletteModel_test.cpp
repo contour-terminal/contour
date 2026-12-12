@@ -606,3 +606,26 @@ TEST_CASE("A shown palette keeps its query and level through a refresh", "[conto
     CHECK(model.depth() == model.topDepth());
     CHECK(model.filter().isEmpty());
 }
+
+TEST_CASE("defaultRow skips a destructive command while browsing, and follows the query",
+          "[contour][palette]")
+{
+    auto history = command::CommandHistory { 3 };
+    auto const actionCommands = command::ActionCommandSource {};
+    auto model = CommandPaletteModel { history, Sources { &actionCommands }, command::ShortcutStyle::Text };
+    auto changed = QSignalSpy { &model, &CommandPaletteModel::defaultRowChanged };
+
+    model.refresh({});
+    CHECK(changed.count() == 1);
+    REQUIRE(idAt(model, 0) == "ClosePane");
+    REQUIRE(model.defaultRow() > 0);
+    CHECK(idAt(model, model.defaultRow()) != "ClosePane");
+    CHECK(model.commandById(idAt(model, model.defaultRow()))->impact == command::CommandImpact::Safe);
+
+    model.setFilter(QStringLiteral("close pane"));
+    CHECK(changed.count() == 2);
+    CHECK(model.defaultRow() == 0);
+
+    model.setFilter(QStringLiteral("no command is called this"));
+    CHECK(model.defaultRow() == -1);
+}

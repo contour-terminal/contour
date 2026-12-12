@@ -3,6 +3,7 @@
 
 #include <contour/config/Actions.hpp>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -47,6 +48,44 @@ enum class PalettePlacement : std::uint8_t
     OnItsOwn,
 };
 
+/// What running a command costs the user if it was picked by mistake.
+enum class CommandImpact : std::uint8_t
+{
+    Safe = 0,    ///< Undone by running another command, or harmless: focusing, splitting, copying.
+    Destructive, ///< Loses something that cannot be brought back: closes a pane, a tab, the app; resets.
+};
+
+/// How a command is presented where the title derived from its catalogue name does not read as the
+/// application names it elsewhere, and the other words it is found by.
+///
+/// One row per command id. The menus take their default titles from commandTitle(), which reads this
+/// table, so a command's name in the palette and in the menu bar cannot drift apart.
+struct CommandPresentation
+{
+    std::string_view id {};       ///< The command id the row describes (see commandId()).
+    std::string_view title {};    ///< Its title in place of the derived one; empty keeps the derived one.
+    std::string_view keywords {}; ///< Space-separated words the palette also finds it by; empty for none.
+};
+
+/// The presentation rows. A command without a row keeps its derived title and has no keywords.
+inline constexpr auto CommandPresentations = std::array {
+    CommandPresentation {
+        .id = "OpenConfiguration", .title = "Settings…", .keywords = "preferences options configuration" },
+    CommandPresentation {
+        .id = "OpenConfiguration:editor", .title = {}, .keywords = "settings preferences edit file yaml" },
+};
+
+/// The presentation row of the command whose id is @p id.
+/// @param id The command id.
+/// @return The row, or null when the command has none.
+[[nodiscard]] constexpr CommandPresentation const* commandPresentation(std::string_view id) noexcept
+{
+    for (auto const& row: CommandPresentations)
+        if (row.id == id)
+            return &row;
+    return nullptr;
+}
+
 /// One entry the command palette can offer.
 ///
 /// A Command is an action made CONCRETE and nameable: the action itself plus the identity, title and
@@ -62,6 +101,8 @@ struct Command
     CommandCategory category = CommandCategory::Pane; ///< The palette group, from the action's catalogue row.
     std::string argument {}; ///< The title's argument suffix ("dark", "3: vim"); empty when there is none.
     PalettePlacement placement = PalettePlacement::UnderItsAction; ///< Where the palette lists it.
+    CommandImpact impact = CommandImpact::Safe; ///< Whether a mistaken run loses something.
+    std::string_view keywords {}; ///< Space-separated words it is also found by (CommandPresentations).
 };
 
 /// A contributor of commands to the palette.
@@ -118,10 +159,10 @@ struct CommandArguments
 
 /// The display title of the command that runs @p action, e.g. "Split Vertical", "Switch To Tab 3".
 ///
-/// Derived from the catalog name rather than authored, so there is no separate title table to keep
-/// in sync with the actions: the name is split at its camel-case humps ("SplitVertical" -> "Split
+/// Derived from the catalog name: the name is split at its camel-case humps ("SplitVertical" -> "Split
 /// Vertical"), acronym runs are kept whole ("ScreenshotVT" -> "Screenshot VT"), and the action's
-/// arguments are appended.
+/// arguments are appended. A command with a CommandPresentations title takes that instead
+/// ("OpenConfiguration" -> "Settings…", as the menu bar names it).
 ///
 /// @param action The action to title.
 /// @return Its display title.
