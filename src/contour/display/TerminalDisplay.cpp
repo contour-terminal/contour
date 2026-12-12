@@ -2424,11 +2424,22 @@ QVariantMap TerminalDisplay::statusLineBand() const
     auto const height = unbox<int>(terminal().statusLineHeight());
     if (height == 0)
         return none();
-    // Above the main page where the status line is positioned at the top, else below it.
-    auto const first = terminal().mainPageTopRow() > vtbackend::LineOffset(0)
-                           ? 0
-                           : unbox<int>(terminal().mainPageSize().lines);
-    return rowBand(first, first + height - 1);
+    // Above the main page where the status line is positioned at the top, else below it -- and there, as
+    // far down as the renderer draws it: flush with the item's bottom edge
+    // (vtrasterizer::bottomStatusLineDrop).
+    if (terminal().mainPageTopRow() > vtbackend::LineOffset(0))
+        return rowBand(0, height - 1);
+    auto const first = unbox<int>(terminal().mainPageSize().lines);
+    auto band = rowBand(first, first + height - 1);
+    auto const metrics = gridMetrics();
+    auto const dpr = devicePixelRatio();
+    auto const drop = vtrasterizer::bottomStatusLineDrop(static_cast<int>(std::lround(this->height() * dpr)),
+                                                         metrics.pageMargin.top,
+                                                         unbox<int>(metrics.cellSize.height),
+                                                         first + height);
+    for (auto const& edge: { QStringLiteral("top"), QStringLiteral("bottom") })
+        band[edge] = band.value(edge).toDouble() + (static_cast<double>(drop) / dpr);
+    return band;
 }
 
 } // namespace contour::display

@@ -507,7 +507,8 @@ class Renderer
     /// rectangles in the order they were issued.
     ///
     /// @param bar The bar the render buffer carries.
-    void renderStatusBar(vtbackend::RenderStatusBar const& bar);
+    /// @param drop How far below its rows' grid position it is drawn (bottomStatusLineDrop()), in pixels.
+    void renderStatusBar(vtbackend::RenderStatusBar const& bar, int drop);
 
     /// Draws a jump's line flash, if the frame carries one: a translucent band across the page's columns on
     /// its row.
