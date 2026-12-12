@@ -759,6 +759,14 @@ bool Renderer::renderImpl(vtbackend::Terminal& terminal, bool pressure)
     // Bottom: [main 0..pageSize) [status pageSize..)   → boundary = pageSize
     // Top:    [status 0..statusHeight) [main statusHeight..)  → boundary = statusHeight
     auto const statusLineBoundary = statusDisplayAtTop ? statusLineHeight : mainPageSize.lines;
+    // A status line below the page is drawn flush with the surface's bottom edge, the page's sub-cell
+    // remainder above it rather than under it; the page itself keeps its origin.
+    auto const statusDrop = statusDisplayAtTop || statusLineHeight == vtbackend::LineCount(0)
+                                ? 0
+                                : bottomStatusLineDrop(_renderTarget->renderSize().height.as<int>(),
+                                                       _gridMetrics.pageMargin.top,
+                                                       _gridMetrics.cellSize.height.as<int>(),
+                                                       unbox<int>(mainPageSize.lines + statusLineHeight));
     auto const now = terminal.currentTime();
 
     auto cursorOpt = optional<vtbackend::RenderCursor> { std::nullopt };
@@ -814,13 +822,18 @@ bool Renderer::renderImpl(vtbackend::Terminal& terminal, bool pressure)
     };
 
     // The status line's own pass: drawn as far left of the page's column 0 as its bar says, the indicator
-    // status line's text spanning the gutter's columns as well (#2139). The grid's origin is moved for the
-    // pass and moved back once its text is flushed, which every renderer drawing it reads it through.
+    // status line's text spanning the gutter's columns as well (#2139), and as far down as statusDrop says.
+    // The grid's origin is moved for the pass and moved back once its text is flushed, which every renderer
+    // drawing it reads it through.
     auto const renderStatusRows = [&](vtbackend::RenderBuffer const& buffer, StatusSplit const& split) {
         auto const leading = buffer.statusBar ? unbox<int>(buffer.statusBar->leadingColumns) : 0;
         auto const shift = leading * _gridMetrics.cellSize.width.as<int>();
         _gridMetrics.pageMargin.left -= shift;
-        auto const restore = core::Finally { [&] { _gridMetrics.pageMargin.left += shift; } };
+        _gridMetrics.pageMargin.top += statusDrop;
+        auto const restore = core::Finally { [&] {
+            _gridMetrics.pageMargin.left += shift;
+            _gridMetrics.pageMargin.top -= statusDrop;
+        } };
         renderPass(false, [&] {
             renderCells(split.statusCells, buffer.softGlyphs);
             renderLines(split.statusLines);
@@ -839,15 +852,17 @@ bool Renderer::renderImpl(vtbackend::Terminal& terminal, bool pressure)
         auto const& buffer = renderBuffer.get();
         cursorOpt = buffer.cursor;
 
-        // One pass, unless the status line is drawn left of the page's columns: then a pass of its own.
+        // One pass, unless the status line is drawn left of the page's columns or below its grid row: then a
+        // pass of its own.
         auto const statusShifted =
-            buffer.statusBar && buffer.statusBar->leadingColumns > vtbackend::ColumnCount(0);
+            (buffer.statusBar && buffer.statusBar->leadingColumns > vtbackend::ColumnCount(0))
+            || statusDrop > 0;
         auto const split = statusShifted ? splitStatus(buffer)
                                          : StatusSplit { .mainCells = std::span(buffer.cells),
                                                          .mainLines = std::span(buffer.lines) };
         renderPass(primaryPressure, [&] {
             if (auto const& bar = buffer.statusBar)
-                renderStatusBar(*bar);
+                renderStatusBar(*bar, statusDrop);
             renderCells(split.mainCells, buffer.softGlyphs);
             renderLineFlash(buffer.lineFlash, mainPageSize.columns, 0);
             renderBlockHighlight(buffer.blockHighlight, mainPageSize.columns, 0);
@@ -909,7 +924,7 @@ bool Renderer::renderImpl(vtbackend::Terminal& terminal, bool pressure)
         // Pass 2: Status line (no scroll offset, no scissor), its bar ahead of its rows.
         setSmoothScrollOffset(0);
         if (auto const& bar = renderBuffer.get().statusBar)
-            renderPass(false, [&] { renderStatusBar(*bar); });
+            renderPass(false, [&] { renderStatusBar(*bar, statusDrop); });
         renderStatusRows(renderBuffer.get(), split);
     }
 
@@ -922,9 +937,9 @@ bool Renderer::renderImpl(vtbackend::Terminal& terminal, bool pressure)
     {
         auto const cursor = *cursorOpt;
         // The main display's cursor scrolls with the page; a status line's does not, nor is it clipped to
-        // the page's area.
+        // the page's area, and it drops with its rows.
         auto const cursorPixelOffset =
-            cursor.display == vtbackend::RenderedDisplay::Main ? smoothPixelOffset : 0;
+            cursor.display == vtbackend::RenderedDisplay::Main ? smoothPixelOffset : statusDrop;
 
         // When smooth-scrolling is active, flush pending status line commands first (unclipped),
         // so the cursor can be flushed separately within a scissor rect.
@@ -958,7 +973,7 @@ bool Renderer::renderImpl(vtbackend::Terminal& terminal, bool pressure)
         }
 
         // Scissor-clip cursor to the main display area to prevent overflow into the status line.
-        if (cursorPixelOffset != 0)
+        if (cursor.display == vtbackend::RenderedDisplay::Main && cursorPixelOffset != 0)
         {
             auto const cellHeight = _gridMetrics.cellSize.height.as<int>();
             auto const mainAreaTop =
@@ -1196,13 +1211,14 @@ void Renderer::renderBlockHighlight(std::optional<vtbackend::RenderBlockHighligh
         rectangle(edge.x, edge.y, edge.width, edge.height, highlight->ring);
 }
 
-void Renderer::renderStatusBar(vtbackend::RenderStatusBar const& bar)
+void Renderer::renderStatusBar(vtbackend::RenderStatusBar const& bar, int drop)
 {
     ZoneScoped;
-    // Edge to edge, but only its own rows high: below a bottom bar the page margin and whatever part of a row
-    // the pane's height leaves over, and above a top one the margin, keep the default background -- painted
-    // in the bar's color, they would make it look taller by an amount the window's height decides.
-    auto const top = _gridMetrics.mapTopLeft(bar.lineOffset, vtbackend::ColumnOffset(0)).y;
+    // Edge to edge, but only its own rows high: above a bottom bar the part of a row the pane's height leaves
+    // over (the bar drops below it, to the surface's edge), and above a top one the margin, keep the default
+    // background -- painted in the bar's color, they would make it look taller by an amount the window's
+    // height decides.
+    auto const top = _gridMetrics.mapTopLeft(bar.lineOffset, vtbackend::ColumnOffset(0), drop).y;
     auto const height = _gridMetrics.cellSize.height * vtbackend::Height::cast_from(bar.lines);
 
     // Opaque, as the BackgroundRenderer draws the status line's own cells: the bar reads as one piece.

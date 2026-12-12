@@ -2467,20 +2467,23 @@ TEST_CASE("Renderer.statusBar.spansTheWindowUnderTheIndicatorStatusLine", "[rend
     REQUIRE(bar.has_value());
     REQUIRE(bar->lineOffset == LineOffset(5));
 
-    // Seeded metrics: 10x20 cells, no margin -- so the status line's row spans y 100..119. The 20 pixels the
-    // render target has left below it are not the bar's: they keep the default background.
+    // Seeded metrics: 10x20 cells, no margin -- so the status line's row is y 100..119 on the grid. The 20
+    // pixels the render target has left below it go above it instead (bottomStatusLineDrop): the bar and its
+    // cells are drawn at y 120..139, flush with the bottom edge, and the strip above stays default
+    // background.
     auto const& rectangles = fixture.renderTarget.rectangles;
     auto const band = std::ranges::find_if(rectangles, [&](auto const& r) {
-        return r.x == 0 && r.y == 100 && r.color == RGBAColor(bar->background, 0xFF);
+        return r.x == 0 && r.y == 120 && r.color == RGBAColor(bar->background, 0xFF);
     });
     REQUIRE(band != rectangles.end());
     CHECK(band->width == fixture.renderTarget.renderSize().width);
     CHECK(band->width == Width(260));
     CHECK(band->height == Height(20));
+    CHECK(band->y + unbox<int>(band->height) == unbox<int>(fixture.renderTarget.renderSize().height));
 
     // The status line paints its own background on its cells, after the bar and in the same step.
     auto const ownBackground = std::ranges::find_if(std::next(band), rectangles.end(), [&](auto const& r) {
-        return r.y == 100 && r.color.rgb() == bar->background;
+        return r.y == 120 && r.color.rgb() == bar->background;
     });
     REQUIRE(ownBackground != rectangles.end());
     CHECK(ownBackground->step == band->step);
@@ -2551,14 +2554,16 @@ TEST_CASE("Renderer.statusBar.drawsTheIndicatorFromTheGuttersLeftEdge", "[render
     REQUIRE(bar.has_value());
     REQUIRE(bar->leadingColumns == vtbackend::ColumnCount(2));
 
-    // The status line's own background, on its column 0: two cells left of the page's.
+    // The status line's own background, on its column 0: two cells left of the page's, and dropped to the
+    // bottom edge (row 5's y 100, plus the 20 pixels the page leaves over).
     auto const& rectangles = fixture.renderTarget.rectangles;
     auto const firstColumn = std::ranges::find_if(rectangles, [&](auto const& r) {
-        return r.x == 10 && r.y == 100 && r.color.rgb() == bar->background;
+        return r.x == 10 && r.y == 120 && r.color.rgb() == bar->background;
     });
     CHECK(firstColumn != rectangles.end());
 
     CHECK(RendererTest::liveGridMetrics(fixture.renderer).pageMargin.left == 30);
+    CHECK(RendererTest::liveGridMetrics(fixture.renderer).pageMargin.top == 0);
 }
 
 TEST_CASE("Renderer.lineFlash.tintsTheRowAJumpLandedOn", "[renderer][stickyheader]")
