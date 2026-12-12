@@ -253,6 +253,7 @@ set(_header_files
     window/SidebarToggle.hpp
     window/PopupAnchor.hpp
     window/Utf16Offsets.hpp
+    window/ScrollTicks.hpp
     window/SidebarTree.hpp
     window/TitleText.hpp
     window/SidebarTabColor.hpp
@@ -1835,6 +1836,7 @@ if(CONTOUR_TESTING)
         window/SplitChrome_test.cpp
         window/ProgramStatusBadge_test.cpp
         window/RemoteChrome_test.cpp
+        window/ScrollTicks_test.cpp
         window/TitleText_test.cpp
         window/SecureInputPolicy_test.cpp
         window/SecureLockPlacement_test.cpp

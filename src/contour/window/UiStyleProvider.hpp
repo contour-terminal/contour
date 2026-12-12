@@ -543,6 +543,11 @@ class UiStyleProvider: public QObject
     /// @return @p processName unless empty, else @p title.
     [[nodiscard]] Q_INVOKABLE QString paneHeaderName(QString const& processName, QString const& title) const;
 
+    /// Whether a pane's scrollbar draws its tick marks (window::scrollTicksOf): only with its track.
+    /// @param engaged Whether the pointer hovers or presses the bar (a QML-facing bool: the carve-out).
+    /// @return Whether the ticks are drawn.
+    [[nodiscard]] Q_INVOKABLE bool scrollTicksShown(bool engaged) const;
+
     /// The working directory a pane header shows beside its name (window::folderBeside): none where the name
     /// already shows it, as a shell's `user@host:~/src` title does.
     /// @param name   The name the header shows (paneHeaderName()).
@@ -644,12 +649,12 @@ class UiStyleProvider: public QObject
     /// @return The border width in logical pixels.
     [[nodiscard]] Q_INVOKABLE qreal tooltipEdgeWidth(qreal devicePixelRatio) const;
 
-    /// How strongly an unfocused pane dims (R-g).
+    /// How strongly an unfocused pane of a split dims (R-g).
     ///
-    /// Under Minimal, where dimming is the only focus cue (D5), at least the kit's @c pane.dim for the
-    /// chrome's tone; under Comfortable @p profileDim. Either is capped at @c contrast.paneDimPercent
-    /// where Increased Contrast sets it. Reads the palette, so a binding over it also reads
-    /// @ref paletteRevision.
+    /// At least the kit's @c pane.dim for the chrome's tone, on every density: dimming the others is how a
+    /// split shows its focus (native-chrome.md), and under Minimal it is the only cue (D5). Capped at
+    /// @c contrast.paneDimPercent where Increased Contrast sets it, whose ring shows the focus instead.
+    /// Reads the palette, so a binding over it also reads @ref paletteRevision.
     /// @param profileDim The profile's @c dim_unfocused, 0 to 1.
     /// @return The dim, 0 to 1.
     [[nodiscard]] Q_INVOKABLE qreal unfocusedDim(qreal profileDim) const;

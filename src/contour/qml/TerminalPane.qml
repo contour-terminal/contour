@@ -267,9 +267,8 @@ ContourTerminal {
         return Qt.alpha(base, dim)
     }
 
-    // How strongly this pane dims while unfocused: the provider's unfocusedDim, which under Minimal floors
-    // the profile's dim_unfocused because dimming is the only focus cue between panes there -- so only
-    // between two or more. A lone pane dims only with its window, by the profile's own value (with the
+    // How strongly this pane dims while unfocused: the provider's unfocusedDim, which floors the profile's
+    // dim_unfocused because dimming the others is how a split shows its focus -- so only between two or more. A lone pane dims only with its window, by the profile's own value (with the
     // Increased Contrast cap unfocusedDim applies either way: min() keeps it and drops the floor).
     // Reads the palette, hence the paletteRevision read.
     function unfocusedDim(profileDim, panes) {
@@ -279,8 +278,7 @@ ContourTerminal {
         return panes >= 2 ? dim : Math.min(profileDim, dim)
     }
 
-    // Unfocused-pane dimming (dim_unfocused profile option, default off; at least the kit's dim under
-    // Minimal): blends the pane toward its own background color while it is not the focused pane — an
+    // Unfocused-pane dimming (dim_unfocused profile option; at least the kit's dim between split panes): blends the pane toward its own background color while it is not the focused pane — an
     // inactive pane of a split, or any pane of an unfocused window. Composited above the terminal
     // content; the renderer itself is untouched. Clipped like the background, so it follows the card's
     // corners and stops square at an inline header and at an ended pane's footer.

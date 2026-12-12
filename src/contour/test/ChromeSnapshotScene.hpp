@@ -856,6 +856,15 @@ class ChromeSnapshotScene
             terminalsOfLeaves()[ActiveLeaf]->findChild<QQuickItem*>(QStringLiteral("verticalScrollBar"));
         REQUIRE(bar != nullptr);
         waitFullyShown(std::array { bar });
+        // The ticks show with the track (window::scrollTicksOf): the pointer rests on the bar, so the
+        // picture has both. Asked to take hover, as a desktop style has it do: offscreen enables none.
+        bar->setProperty("hoverEnabled", true);
+        auto const onTrack = bar->mapToScene(QPointF { bar->width() / 2, bar->height() * 0.9 }).toPoint();
+        QTest::mouseMove(&window(), onTrack - QPoint { 0, 3 });
+        QTest::mouseMove(&window(), onTrack);
+        auto* layer = bar->findChild<QQuickItem*>(QStringLiteral("scrollbarMarkLayer"));
+        REQUIRE(layer != nullptr);
+        REQUIRE(QTest::qWaitFor([layer] { return layer->opacity() == 1.0; }, 2000));
     }
 
     /// Opens the active pane's find bar, as the SearchReverse action does, and waits for it to stand open.
