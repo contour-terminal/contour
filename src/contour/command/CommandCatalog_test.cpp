@@ -685,3 +685,34 @@ TEST_CASE("every new sidebar action has a catalog entry and a palette category",
     CHECK(commandCategory(Action { ToggleSidebar {} }) == CommandCategory::View);
     CHECK(commandCategory(Action { JumpToNextAttention {} }) == CommandCategory::Window);
 }
+
+TEST_CASE("OpenConfiguration's two targets are two commands, titled as the menu bar titles them",
+          "[contour][palette]")
+{
+    auto const editor =
+        actions::Action { actions::OpenConfiguration { .target = actions::ConfigurationTarget::Editor } };
+    CHECK(commandId(actions::OpenConfiguration {}) == "OpenConfiguration");
+    CHECK(commandId(editor) == "OpenConfiguration:editor");
+    CHECK(commandTitle(actions::OpenConfiguration {}) == "Settings…");
+    CHECK(commandTitle(editor) == "Open Configuration File");
+}
+
+TEST_CASE("Closing and resetting commands are marked destructive", "[contour][palette]")
+{
+    CHECK(commandImpact(actions::ClosePane {}) == CommandImpact::Destructive);
+    CHECK(commandImpact(actions::CloseTab {}) == CommandImpact::Destructive);
+    CHECK(commandImpact(actions::Quit {}) == CommandImpact::Destructive);
+    CHECK(commandImpact(actions::SplitVertical {}) == CommandImpact::Safe);
+    CHECK(commandImpact(actions::OpenConfiguration {}) == CommandImpact::Safe);
+}
+
+TEST_CASE("Every presentation row names a catalogue action", "[contour][palette]")
+{
+    // A misspelt id would silently present nothing.
+    for (auto const& row: CommandPresentations)
+    {
+        INFO(row.id);
+        auto const name = row.id.substr(0, row.id.find(':'));
+        CHECK(std::ranges::contains(actions::actionCatalog(), name, &actions::ActionCatalogEntry::name));
+    }
+}

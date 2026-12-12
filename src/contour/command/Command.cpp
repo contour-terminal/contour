@@ -236,6 +236,12 @@ CommandArguments commandArguments(actions::Action const& action)
                     return {};
                 return { .id = *a.profileName, .title = std::format(": {}", *a.profileName) };
             },
+            [](OpenConfiguration const& a) -> CommandArguments {
+                // The Settings window is the default; the file in an editor is a command of its own.
+                if (a.target == ConfigurationTarget::SettingsWindow)
+                    return {};
+                return { .id = "editor", .title = " File" };
+            },
             [](ReloadConfig const& a) -> CommandArguments {
                 if (!a.profileName.has_value())
                     return {};
@@ -259,6 +265,9 @@ std::string commandId(actions::Action const& action)
 
 std::string commandTitle(actions::Action const& action)
 {
+    if (auto const* presentation = commandPresentation(commandId(action));
+        presentation != nullptr && !presentation->title.empty())
+        return std::string(presentation->title);
     return splitCamelCase(actions::name(action)) + commandArguments(action).title;
 }
 

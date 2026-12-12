@@ -64,6 +64,9 @@ Popup {
     /// way); false where the owner's model holds the selection and the picker only follows it (the switcher).
     /// A QML-facing switch, hence a bool.
     property bool ownsSelection: true
+    /// The row the picker selects as it opens and as the query changes, where it owns the selection: the
+    /// owner's model decides (the palette never preselects a destructive command); -1 selects none.
+    property int defaultRow: 0
 
     /// Where a row's text starts: the selection's inset from the list, then the same again inside it.
     readonly property real textInset: chromeStyle.space.paletteInset + chromeStyle.space.paletteInset
@@ -181,7 +184,7 @@ Popup {
         filterField.clear();
         filterField.forceActiveFocus();
         if (root.ownsSelection)
-            root.select(listView.count > 0 ? 0 : -1);
+            root.selectDefault();
     }
 
     // Where the keyboard goes back to on close: @p item, or where it has been hidden (a dialog's button gone
@@ -243,6 +246,14 @@ Popup {
             return;
         root.select(Math.max(0, Math.min(listView.currentIndex + delta, listView.count - 1)));
         root.stepped(delta);
+    }
+
+    /// Selects defaultRow (none on an empty list) with the list scrolled to its top: the default row sits a
+    /// few rows down at most (past a destructive command), and its group header must stay in view -- which
+    /// positioning at the row itself would scroll away while the opening popup has no height yet.
+    function selectDefault() {
+        listView.currentIndex = listView.count > 0 ? Math.min(root.defaultRow, listView.count - 1) : -1;
+        listView.positionViewAtBeginning();
     }
 
     /// Selects @p index and keeps it in view -- the arrow keys walk a 200-row level past the viewport.
@@ -320,11 +331,11 @@ Popup {
                     Accessible.ignored: true
                 }
 
-                // The owner re-ranks (and regroups) on every keystroke; the best match is selected.
+                // The owner re-ranks (and regroups) on every keystroke; the row it names is selected.
                 onTextChanged: {
                     root.queryEdited(text);
                     if (root.ownsSelection)
-                        root.select(listView.count > 0 ? 0 : -1);
+                        root.selectDefault();
                 }
 
                 // Every key is the owner's to decide first: the arrows move the SELECTION while the caret stays
@@ -414,18 +425,23 @@ Popup {
         // }}}
 
         // {{{ The footer: the selected row's description, and its keys.
+        // Drawn only while there are rows: an empty list selects no row, so the footer would be an empty strip
+        // under the empty state. Judged by the count, which the list's height does not move: the selected
+        // row's text would make the footer's height, and so the list's, depend on the list's layout.
         Rectangle {
             id: bottomRule
+            visible: footer.visible
             width: parent.width
-            height: chromeStyle.borderWidth
+            height: visible ? chromeStyle.borderWidth : 0
             color: chromeStyle.colors.paletteSeparator
         }
 
         Item {
             id: footer
             objectName: root.namePrefix + "Footer"
+            visible: listView.count > 0
             width: parent.width
-            height: chromeStyle.size.paletteFooter
+            height: visible ? chromeStyle.size.paletteFooter : 0
 
             // What the hints may take: the footer less its insets, the gap, and the description's room (all of a
             // short description, else size.paletteFooterDescription).

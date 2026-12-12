@@ -25,11 +25,13 @@ namespace contour::command
 /// @return Every distinct command, in no particular order (the palette sorts it).
 [[nodiscard]] std::vector<Command> collectCommands(std::span<CommandSource const* const> sources);
 
-/// One row of the palette's category column: which group a catalogue action is listed under.
+/// One row of the palette's category column: which group a catalogue action is listed under, and whether
+/// running it by mistake loses something.
 struct ActionCategory
 {
     std::string_view name {};                         ///< The action's catalogue name, e.g. "SplitVertical".
     CommandCategory category = CommandCategory::Pane; ///< The group it is listed under.
+    CommandImpact impact = CommandImpact::Safe;       ///< Destructive keeps it from being preselected.
 };
 
 /// The category column, one row per catalogue action, in catalogue order.
@@ -47,6 +49,11 @@ struct ActionCategory
 /// @param action The action to classify.
 /// @return Its category.
 [[nodiscard]] CommandCategory commandCategory(actions::Action const& action) noexcept;
+
+/// Whether a mistaken run of @p action loses something, from its ActionCategories row.
+/// @param action The action to classify.
+/// @return Its impact.
+[[nodiscard]] CommandImpact commandImpact(actions::Action const& action) noexcept;
 
 /// Every action that is runnable without an argument, straight from the action catalog.
 ///

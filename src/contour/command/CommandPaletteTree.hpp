@@ -68,7 +68,8 @@ struct PaletteParent
     std::string title {};                             ///< Its display title, e.g. "Change Profile".
     std::string description {};                       ///< The catalogue's description of the action.
     CommandCategory category = CommandCategory::Pane; ///< The group the row is listed under.
-    std::vector<std::size_t> children {}; ///< Indices into PaletteTree::commands, ordered by argument.
+    std::vector<std::size_t> children {};       ///< Indices into PaletteTree::commands, ordered by argument.
+    CommandImpact impact = CommandImpact::Safe; ///< The action's impact; its children share it.
 };
 
 /// Every command the palette offers, split into plain commands and drill-in parents.
@@ -127,6 +128,21 @@ struct PaletteQuery
 /// @param query What to list.
 /// @return The rows, in display order.
 [[nodiscard]] std::vector<PaletteEntry> listPalette(PaletteTree const& tree, PaletteQuery const& query);
+
+/// The row the palette selects as a listing appears, so that Return alone never runs a destructive command
+/// the user did not ask for.
+///
+/// Browsing (no filter) it is the first row whose command, or drill-in action, is CommandImpact::Safe: a
+/// fresh install lists "Close Pane" first, and a recently closed tab heads the Recently used group, and
+/// neither may sit under the Return key. Filtered it is row 0, the best match: what was typed is the intent
+/// ("quit" then Return quits).
+/// @param tree   The tree @p rows were listed from.
+/// @param rows   The listing (listPalette()).
+/// @param filter What the user typed.
+/// @return The row to select, or none when there is no row, or every row is destructive and unfiltered.
+[[nodiscard]] std::optional<std::size_t> defaultPaletteRow(PaletteTree const& tree,
+                                                           std::span<PaletteEntry const> rows,
+                                                           std::string_view filter) noexcept;
 
 /// Between a footer's key hints: "↩ Run · ⎋ Close".
 inline constexpr auto HintSeparator = std::string_view { " · " };

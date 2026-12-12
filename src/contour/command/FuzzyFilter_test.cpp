@@ -215,3 +215,45 @@ TEST_CASE("fuzzyMatch reports the exact characters the best alignment landed on"
         CHECK(match->positions.empty());
     }
 }
+
+TEST_CASE("A word spelt from its start beats scattered word-start hits", "[contour][palette]")
+{
+    // "sett" lands on S, e, t of "Set" and the T of "Tab": four strong hits, but scattered.
+    auto const word = fuzzyScore("sett", "Settings…");
+    auto const scattered = fuzzyScore("sett", "Set Tab Bar Position");
+    auto const otherTabs = fuzzyScore("sett", "Close Other Tabs");
+    REQUIRE(word.has_value());
+    REQUIRE(scattered.has_value());
+    REQUIRE(otherTabs.has_value());
+    CHECK(*word > *scattered + FuzzyWeights {}.wordPrefix / 2);
+    CHECK(*word > *otherTabs);
+
+    SECTION("a later word counts as well as the first")
+    {
+        auto const later = fuzzyScore("conf", "Reload Configuration");
+        auto const spread = fuzzyScore("conf", "Close Other Non Focused");
+        REQUIRE(later.has_value());
+        REQUIRE(spread.has_value());
+        CHECK(*later > *spread);
+    }
+
+    SECTION("the highlighted characters are the run, and the score is fuzzyScore's")
+    {
+        auto const match = fuzzyMatch("conf", "Reload Configuration");
+        REQUIRE(match.has_value());
+        CHECK(match->score == fuzzyScore("conf", "Reload Configuration"));
+        CHECK(match->positions == std::vector<int> { 7, 8, 9, 10 });
+    }
+
+    SECTION("a run that starts mid-word earns no bonus")
+    {
+        auto const weights = FuzzyWeights {};
+        auto const without = FuzzyWeights { .wordStart = weights.wordStart,
+                                            .consecutive = weights.consecutive,
+                                            .leadingGap = weights.leadingGap,
+                                            .leadingGapMax = weights.leadingGapMax,
+                                            .gap = weights.gap,
+                                            .wordPrefix = 0 };
+        CHECK(fuzzyScore("ttin", "Settings", weights) == fuzzyScore("ttin", "Settings", without));
+    }
+}
