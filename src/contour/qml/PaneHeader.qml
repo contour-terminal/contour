@@ -61,11 +61,12 @@ Item {
     readonly property bool isOverlay: policy.placement === "overlay"
     readonly property string name: chromeStyle.paneHeaderName(session ? session.foregroundProcessName : "",
                                                                session ? session.title : "")
-    readonly property string workingDirectory: session ? session.displayWorkingDirectory : ""
     // Who draws the pane, for a daemon-scoped extension's served tab (TerminalSession.servedStrip, decided by
     // window::servedChromeOf); empty for a program's pane. Shown, it holds the name's slot.
     readonly property string servedStrip: session ? (session.servedStrip ?? "") : ""
     readonly property bool servedShown: servedStrip !== ""
+    /// The working directory beside the name; none where the name already shows it (`user@host:~/src`).
+    readonly property string workingDirectory: session ? chromeStyle.paneHeaderFolder(name, session.displayWorkingDirectory) : ""
     /// The sticky command header, `{ glyph, command, detail, statusRole, jumpLabel, ... }`; empty while the
     /// pane's header is not where it lives, or there is nothing to show.
     readonly property var sticky: session && session.stickyHeader !== undefined ? session.stickyHeader : ({})

@@ -549,6 +549,13 @@ class UiStyleProvider: public QObject
     /// @return @p processName unless empty, else @p title.
     [[nodiscard]] Q_INVOKABLE QString paneHeaderName(QString const& processName, QString const& title) const;
 
+    /// The working directory a pane header shows beside its name (window::folderBeside): none where the name
+    /// already shows it, as a shell's `user@host:~/src` title does.
+    /// @param name   The name the header shows (paneHeaderName()).
+    /// @param folder The pane's working directory as shown.
+    /// @return @p folder, or empty where @p name already shows it.
+    [[nodiscard]] Q_INVOKABLE QString paneHeaderFolder(QString const& name, QString const& folder) const;
+
     /// The words beside a lock, and its accessible name (window::secureInputStateText): a claim about the one
     /// pane or tab, so it says "on" only where the OS has secure keyboard entry on for it.
     ///

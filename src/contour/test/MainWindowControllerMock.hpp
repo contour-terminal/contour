@@ -28,6 +28,7 @@
 #include <contour/window/TabBarHitValue.hpp>
 #include <contour/window/TabColorScheme.hpp>
 #include <contour/window/TitleBandGeometry.hpp>
+#include <contour/window/TitleText.hpp>
 #include <contour/window/ToastPlacement.hpp>
 
 #include <vtbackend/core/Color.hpp>
@@ -416,11 +417,12 @@ class MainWindowControllerMock: public QAbstractListModel
     std::vector<std::pair<int, QString>> gapDrops;  ///< Every dropNodeInGap(), in order.
     std::vector<contour::window::TabSpan> tabSpans; ///< What setTabSpans() last reported.
 
-    /// Mirrors WindowController::windowTitle(), through the same remoteWindowTitle().
+    /// Mirrors WindowController::windowTitle(), through the same remoteWindowTitle() and osWindowTitle().
     Q_INVOKABLE [[nodiscard]] QString windowTitle(QString const& sessionTitle) const
     {
-        return QString::fromStdString(
-            contour::window::remoteWindowTitle(attachedHost.toStdString(), sessionTitle.toStdString()));
+        return QString::fromStdString(contour::window::osWindowTitle(
+            contour::window::remoteWindowTitle(attachedHost.toStdString(), sessionTitle.toStdString()),
+            contour::window::ThisBuild));
     }
 
     QString attachedHost; ///< The host hostLabel() reports; empty for a local window.

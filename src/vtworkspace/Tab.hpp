@@ -269,10 +269,9 @@ class Tab
     /// session: it holds more than one pane AND is not zoomed, since a zoomed tab shows exactly one
     /// pane and naming that pane beats the placeholder.
     ///
-    /// The rule lives here, not in each consumer, because there is more than one: title() below, and
-    /// hosts that template their own label from the same precedence (the Qt tab strip does — it needs
-    /// the raw template, not the resolved string, so it cannot just call title()). Duplicating the rule
-    /// is how the tab strip and the status line came to disagree about what a zoomed tab is called.
+    /// What title() and programTitle() state, for the indicator status line and the control API. The GUI's
+    /// own chrome -- the tab strip, the breadcrumb, the sidebar -- names a split tab after its focused pane
+    /// instead (contour::window::chromeTabTitle), where its panes are on screen to say what the tab holds.
     [[nodiscard]] bool usesMultiplePanesLabel() const noexcept { return hasMultiplePanes() && !_zoomed; }
 
     /// What names the tab on screen, in precedence order:

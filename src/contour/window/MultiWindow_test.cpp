@@ -21,6 +21,7 @@
 #include <contour/window/RemoteChrome.hpp>
 #include <contour/window/SidebarModel.hpp>
 #include <contour/window/TabBarDropPolicy.hpp>
+#include <contour/window/TitleText.hpp>
 #include <contour/window/WindowController.hpp>
 
 #include <vtpty/MockPty.hpp>
@@ -152,7 +153,8 @@ TEST_CASE("a local window names no host in its chrome", "[contour][multiwindow][
     contour::test::ScopedController const window { app.manager() };
     auto const& controller = *window.controller;
     CHECK(controller.hostLabel().isEmpty());
-    CHECK(controller.windowTitle(QStringLiteral("vim")) == QStringLiteral("vim"));
+    CHECK(controller.windowTitle(QStringLiteral("vim"))
+          == QString::fromStdString(contour::window::osWindowTitle("vim", contour::window::ThisBuild)));
 }
 
 TEST_CASE("WindowController: the title prefix comes from the window's own link",
@@ -179,16 +181,20 @@ TEST_CASE("WindowController: the title prefix comes from the window's own link",
     CHECK(std::ranges::to<std::vector>(manager.windowsBoundTo(home)) == std::vector { first.id });
     CHECK(first.controller->hostLabel() == QStringLiteral("home"));
     CHECK(first.controller->windowTitle(QStringLiteral("vim"))
-          == QString::fromStdString(contour::window::remoteWindowTitle("home", "vim")));
+          == QString::fromStdString(contour::window::osWindowTitle(
+              contour::window::remoteWindowTitle("home", "vim"), contour::window::ThisBuild)));
     CHECK(first.controller->windowTitle(QStringLiteral("vim")) != QStringLiteral("vim"));
     CHECK(second.controller->hostLabel().isEmpty());
-    CHECK(second.controller->windowTitle(QStringLiteral("vim")) == QStringLiteral("vim"));
+    // Only the OS window title says which application it is; a label inside the window never does.
+    CHECK(second.controller->windowTitle(QStringLiteral("vim"))
+          == QString::fromStdString(contour::window::osWindowTitle("vim", contour::window::ThisBuild)));
 
     // Released, the window is local again, and says so.
     manager.releaseBinding(home);
     CHECK(labelChanges == 2);
     CHECK(first.controller->hostLabel().isEmpty());
-    CHECK(first.controller->windowTitle(QStringLiteral("vim")) == QStringLiteral("vim"));
+    CHECK(first.controller->windowTitle(QStringLiteral("vim"))
+          == QString::fromStdString(contour::window::osWindowTitle("vim", contour::window::ThisBuild)));
     manager.releaseBinding(unnamed);
 }
 
@@ -1576,14 +1582,12 @@ TEST_CASE("TerminalSessionManager zoom follows focus and is cleared by restructu
     window->closeTabAtIndex(0);
 }
 
-TEST_CASE("WindowController: the tab strip stops saying \"Multiple panes\" while zoomed",
+TEST_CASE("WindowController: a split tab is named after its focused pane, zoomed or not",
           "[contour][multiwindow][split][zoom]")
 {
-    // Regression: the strip's label (resolvedTabLabel) re-derived Tab::title()'s precedence in order to
-    // template it, and was never taught the zoom rule. So a zoomed tab kept reading "Multiple panes" in
-    // the strip while the indicator status line — which does go through Tab::title() — simultaneously
-    // renamed the very same tab after the pane on screen. Two names for one tab. Both now read the one
-    // rule (Tab::usesMultiplePanesLabel), so they cannot drift apart again.
+    // The strip, the band's breadcrumb and the sidebar's row read one name (window::chromeTabTitle): the
+    // focused pane's, split or not, zoomed or not -- never a "Multiple panes" placeholder, which told the
+    // user nothing their panes did not, and read differently in each of the three places.
     auto factoryOwned = std::make_unique<contour::test::MockPtySessionFactory>();
     TestApp app(std::move(factoryOwned));
     auto& manager = app.manager();
@@ -1599,21 +1603,21 @@ TEST_CASE("WindowController: the tab strip stops saying \"Multiple panes\" while
             .toString()
             .toStdString();
     };
-    auto const multiplePanes = std::string { vtworkspace::Tab::MultiplePanesLabel };
+    auto const alone = label();
+    CHECK_FALSE(alone.empty());
 
     manager.splitActivePane(/*vertical*/ true, window->activeSession());
     REQUIRE(tab->paneCount() == 2);
-    CHECK(label() == multiplePanes);
+    CHECK(label() == alone);
+    CHECK(label() != vtworkspace::Tab::MultiplePanesLabel);
 
-    // Zoomed: exactly one pane is on screen, so the tab is named after it — never the placeholder.
     manager.toggleActivePaneZoom(window->activeSession());
     REQUIRE(tab->isZoomed());
-    CHECK(label() != multiplePanes);
+    CHECK(label() == alone);
 
-    // ...and back, because the siblings are visible again.
     manager.toggleActivePaneZoom(window->activeSession());
     REQUIRE_FALSE(tab->isZoomed());
-    CHECK(label() == multiplePanes);
+    CHECK(label() == alone);
 
     window->closeTabAtIndex(0);
 }
@@ -3035,8 +3039,11 @@ TEST_CASE(
     "[contour][multiwindow][drop]")
 {
     auto f = TwoWindows {};
+    // A session's title is its own, never the application's name: each pane is given one to be named by.
+    f.left->terminal().writeToScreen("\033]0;left\033\\");
+    f.right->terminal().writeToScreen("\033]0;right\033\\");
     auto const title = f.left->title();
-    REQUIRE_FALSE(title.isEmpty());
+    REQUIRE(title == QStringLiteral("left"));
 
     SECTION("the kind the JSON says it is")
     {

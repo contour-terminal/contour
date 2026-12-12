@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <contour/window/AttentionJump.hpp>
 #include <contour/window/SidebarTree.hpp>
+#include <contour/window/TitleText.hpp>
 
 #include <vtbackend/shell/CommandBlock.hpp>
 
@@ -215,6 +216,38 @@ namespace
             [&](std::string const* field) { return asciiLowered(*field).contains(lowerFilter); });
     }
 
+    /// Leaves the folder out of a row's idle line where its title already shows it (`user@host:~` over `~`):
+    /// the second line says something the first does not, or nothing. The hover card keeps it.
+    void dropShownFolder(SidebarRow& row)
+    {
+        if (titleShowsFolder(row.title, row.folder))
+            row.folder.clear();
+    }
+
+    /// Gives each pane row that would read exactly as a sibling does -- the same title, the same idle line --
+    /// its place among the tab's panes (`Pane 2`), so no two rows of one tab are told apart by position
+    /// alone.
+    /// @param panes The rows of one tab's panes, every one of them, in order.
+    void placeAlikePanes(std::span<SidebarRow> panes)
+    {
+        auto const reads = [](SidebarRow const& row) {
+            return std::pair { row.title, idleLineOf(row) };
+        };
+        auto const alike = [&](SidebarRow const& row) {
+            auto const own = reads(row);
+            return std::ranges::count_if(panes, [&](SidebarRow const& other) { return reads(other) == own; })
+                   > 1;
+        };
+        // Decided over the rows as they read before any is given a place, which would change how it reads.
+        auto const places =
+            std::ranges::to<std::vector>(panes | std::views::transform([&](SidebarRow const& row) {
+                                             return alike(row) ? std::format("Pane {}", row.position + 1)
+                                                               : std::string {};
+                                         }));
+        for (auto const& [row, place]: std::views::zip(panes, places))
+            row.place = place;
+    }
+
     /// A tab with the rows it may show.
     struct TabBlock
     {
@@ -247,14 +280,14 @@ namespace
         row.key = { .kind = SidebarRowKind::Tab, .workspace = workspace.id, .tab = tab.id, .pane = {} };
         row.depth = 1;
         row.position = position;
-        auto const& fallbackTitle = tab.panes.empty() ? std::string {} : tab.panes.front().title;
-        row.title = rowTextOf(!tab.name.empty() ? tab.name : fallbackTitle);
-        if (row.title.empty())
-            row.title = "Terminal";
+        auto const* const focused = tab.focusedPane();
+        row.title = rowTextOf(chromeTabTitle(
+            { .name = tab.name, .pane = focused != nullptr ? std::string_view { focused->title } : "" }));
         row.selection = selection;
         row.tabColor = tab.color;
         row.workspaceColor = workspace.color;
         adopt(row, mostUrgent(leaves));
+        dropShownFolder(row);
         row.leaves = countsOf(leaves);
 
         auto const filtering = !context.lowerFilter.empty();
@@ -263,6 +296,8 @@ namespace
             context.state.collapsedTabs.contains(TabRef { .workspace = workspace.id, .tab = tab.id });
         if (split && (filtering || !folded))
         {
+            auto paneRows = std::vector<SidebarRow> {};
+            paneRows.reserve(tab.panes.size());
             for (auto const& [panePosition, pane, leaf]:
                  std::views::zip(std::views::iota(std::size_t { 0 }), tab.panes, leaves))
             {
@@ -279,10 +314,14 @@ namespace
                 if (paneRow.title.empty())
                     paneRow.title = std::format("Pane {}", panePosition + 1);
                 adopt(paneRow, leaf);
+                dropShownFolder(paneRow);
                 paneRow.leaves = countsOf(std::span { &leaf, 1 });
+                paneRows.push_back(std::move(paneRow));
+            }
+            placeAlikePanes(paneRows);
+            for (auto& paneRow: paneRows)
                 if (!filtering || matches(paneRow, context.lowerFilter))
                     block.panes.push_back(std::move(paneRow));
-            }
         }
         if (!split)
             row.expansion = RowExpansion::None;
@@ -487,7 +526,7 @@ std::string idleLineOf(SidebarRow const& row)
 {
     if (secondLineOf(row) == SecondLine::None)
         return {};
-    return joinedParts({ &row.folder, &row.program });
+    return joinedParts({ &row.place, &row.folder, &row.program });
 }
 
 int parentRowOf(std::span<SidebarRow const> rows, int row) noexcept

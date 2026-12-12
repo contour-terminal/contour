@@ -11,6 +11,7 @@
 #include <contour/test/AppFixture.hpp>
 #include <contour/test/GuiTestFixtures.hpp>
 #include <contour/window/HostChipState.hpp>
+#include <contour/window/TitleText.hpp>
 #include <contour/window/WindowController.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -377,6 +378,15 @@ TEST_CASE("UpgradeDaemon tells a window with no daemon why nothing happens", "[s
     }
 }
 
+namespace
+{
+/// The OS window title of a window showing @p shown: then the application's name (window::osWindowTitle).
+QString osTitle(std::string_view shown)
+{
+    return QString::fromStdString(contour::window::osWindowTitle(shown, contour::window::ThisBuild));
+}
+} // namespace
+
 TEST_CASE("a window says which daemon it is on, and stops when it moves to the default one",
           "[switch][chrome]")
 {
@@ -394,7 +404,7 @@ TEST_CASE("a window says which daemon it is on, and stops when it moves to the d
     {
         app.manager().bindWindow(window.id, onAdmin);
         CHECK(window->hostLabel() == "admin");
-        CHECK(window->windowTitle("vim") == "admin — vim");
+        CHECK(window->windowTitle("vim") == osTitle("admin — vim"));
         CHECK(contour::window::hostChipPresence(app.manager().chromeLabelOf(window.id))
               == contour::window::HostChipPresence::Shown);
     }
@@ -403,13 +413,13 @@ TEST_CASE("a window says which daemon it is on, and stops when it moves to the d
     {
         app.manager().bindWindow(window.id, onDefault);
         CHECK(window->hostLabel().isEmpty());
-        CHECK(window->windowTitle("vim") == "vim");
+        CHECK(window->windowTitle("vim") == osTitle("vim"));
     }
 
     SECTION("a saved host keeps saying so")
     {
         app.manager().bindWindow(window.id, onHost);
-        CHECK(window->windowTitle("vim") == "studio — vim");
+        CHECK(window->windowTitle("vim") == osTitle("studio — vim"));
     }
 
     SECTION("switching from admin to the default daemon takes the label away and says so")
@@ -419,7 +429,7 @@ TEST_CASE("a window says which daemon it is on, and stops when it moves to the d
         app.manager().bindWindow(window.id, onDefault);
         CHECK(changed.count() >= 1);
         CHECK(window->hostLabel().isEmpty());
-        CHECK(window->windowTitle("vim") == "vim");
+        CHECK(window->windowTitle("vim") == osTitle("vim"));
     }
 }
 

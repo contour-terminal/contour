@@ -255,6 +255,7 @@ set(_header_files
     window/PopupAnchor.hpp
     window/Utf16Offsets.hpp
     window/SidebarTree.hpp
+    window/TitleText.hpp
     window/SidebarTabColor.hpp
     window/SidebarWorkspaceColor.hpp
     window/SwitcherStatus.hpp
@@ -1853,6 +1854,7 @@ if(CONTOUR_TESTING)
         window/ProgramStatusBadge_test.cpp
         window/RemoteChrome_test.cpp
         window/ServedChrome_test.cpp
+        window/TitleText_test.cpp
         window/SecureInputPolicy_test.cpp
         window/SecureLockPlacement_test.cpp
         window/HostChipState_test.cpp
