@@ -23,6 +23,7 @@
 
 #include <QtCore/QObject>
 #include <QtCore/QString>
+#include <QtCore/QVariantMap>
 #include <QtGui/QColor>
 #include <QtGui/QFont>
 
@@ -1254,6 +1255,11 @@ class ChromeLayoutTokens: public QObject
     Q_PROPERTY(int symbolicIcon READ symbolicIcon CONSTANT)
     Q_PROPERTY(QString tabCloseIconName READ tabCloseIconName CONSTANT)
     Q_PROPERTY(QString tabCloseIconSource READ tabCloseIconSource CONSTANT)
+    // The find bar's previous, next and close buttons' icons, as `{ name, source }`: both empty where the row
+    // draws their glyphs (config::FindBarButtonFace).
+    Q_PROPERTY(QVariantMap findPreviousIcon READ findPreviousIcon CONSTANT)
+    Q_PROPERTY(QVariantMap findNextIcon READ findNextIcon CONSTANT)
+    Q_PROPERTY(QVariantMap findCloseIcon READ findCloseIcon CONSTANT)
 
   public:
     /// @param tokens The resolved layout group.
@@ -1387,7 +1393,30 @@ class ChromeLayoutTokens: public QObject
                                  static_cast<qsizetype>(config::TabCloseIcon.bundled.size()));
     }
 
+    /// @return The find bar's previous-match button's icon (@ref findBarIcon).
+    [[nodiscard]] QVariantMap findPreviousIcon() const
+    {
+        return findBarIcon(config::FindBarButton::Previous);
+    }
+    /// @return The find bar's next-match button's icon (@ref findBarIcon).
+    [[nodiscard]] QVariantMap findNextIcon() const { return findBarIcon(config::FindBarButton::Next); }
+    /// @return The find bar's close button's icon (@ref findBarIcon).
+    [[nodiscard]] QVariantMap findCloseIcon() const { return findBarIcon(config::FindBarButton::Close); }
+
   private:
+    /// The icon @p button draws on this row (config::findBarButtonIcon).
+    /// @param button The button.
+    /// @return `{ name, source }`: the theme name and the bundled copy, both empty where it draws its glyph.
+    [[nodiscard]] QVariantMap findBarIcon(config::FindBarButton button) const
+    {
+        auto const icon = config::findBarButtonIcon(_tokens.findBarButtons, button);
+        auto const text = [](std::string_view value) {
+            return QString::fromUtf8(value.data(), static_cast<qsizetype>(value.size()));
+        };
+        return { { QStringLiteral("name"), text(icon.name) },
+                 { QStringLiteral("source"), text(icon.bundled) } };
+    }
+
     config::LayoutTokens _tokens {};
 };
 

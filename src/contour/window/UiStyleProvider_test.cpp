@@ -2792,9 +2792,28 @@ TEST_CASE("UiStyleProvider publishes the find bar's tokens and placement", "[con
     CHECK(placement.value("width").toReal() == 380.0);
     // No current match (bottom not below top): the top right.
     CHECK(mac.findBarPlacement(0, 800, 400, 0, 0).value("anchor").toString() == QStringLiteral("topRight"));
+    // A status line in the bottom row: the bottom place stands above it.
+    CHECK(mac.findBarPlacement(0, 800, 400, 10, 30, 380, 400).value("y").toReal() == 340.0);
     // An out-of-range header presence answers nothing.
     CHECK(mac.findBarPlacement(2, 800, 400, 0, 0).isEmpty());
     CHECK(mac.property("findPreviousGlyph").toString() == QStringLiteral("▴"));
+    // The buttons' faces: the bundled chevrons and cross on macOS, nothing for the theme to resolve.
+    auto const layoutOf = [](UiStyleProvider const& provider) {
+        return provider.property("layout").value<QObject*>();
+    };
+    auto const iconOf = [&](UiStyleProvider const& provider, char const* button) {
+        return layoutOf(provider)->property(button).toMap();
+    };
+    CHECK(iconOf(mac, "findPreviousIcon").value("source").toString()
+          == QStringLiteral("qrc:/contour/icons/pan-up-symbolic.svg"));
+    CHECK(iconOf(mac, "findPreviousIcon").value("name").toString().isEmpty());
+    CHECK(iconOf(mac, "findNextIcon").value("source").toString()
+          == QStringLiteral("qrc:/contour/icons/pan-down-symbolic.svg"));
+    CHECK(iconOf(mac, "findCloseIcon").value("source").toString()
+          == QStringLiteral("qrc:/contour/icons/window-close-symbolic.svg"));
+    auto const header = UiStyleProvider(chromeInputsFor(ChromeStyle::ContourLinux, font));
+    CHECK(iconOf(header, "findPreviousIcon").value("name").toString() == QStringLiteral("go-up-symbolic"));
+    CHECK(iconOf(header, "findNextIcon").value("name").toString() == QStringLiteral("go-down-symbolic"));
     CHECK(mac.property("findNextGlyph").toString() == QStringLiteral("▾"));
 
     auto const terminal = UiStyleProvider(chromeInputsFor(ChromeStyle::Terminal, font));
@@ -2807,6 +2826,9 @@ TEST_CASE("UiStyleProvider publishes the find bar's tokens and placement", "[con
           == QStringLiteral("headerRow"));
     CHECK(terminal.property("findPreviousGlyph").toString() == QStringLiteral("↑"));
     CHECK(terminal.property("findNextGlyph").toString() == QStringLiteral("↓"));
+    // The Terminal row draws its glyphs: no icon.
+    CHECK(iconOf(terminal, "findPreviousIcon").value("source").toString().isEmpty());
+    CHECK(iconOf(terminal, "findCloseIcon").value("source").toString().isEmpty());
     // The toggles' brackets are the chips' (F22).
     CHECK(terminal.property("chipOpenGlyph").toString() == QStringLiteral("["));
     CHECK(terminal.property("chipCloseGlyph").toString() == QStringLiteral("]"));

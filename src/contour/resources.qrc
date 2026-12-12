@@ -14,6 +14,7 @@
         <file alias="window-new-symbolic.svg">res/icons/window-new-symbolic.svg</file>
         <file alias="open-menu-symbolic.svg">res/icons/open-menu-symbolic.svg</file>
         <file alias="pan-down-symbolic.svg">res/icons/pan-down-symbolic.svg</file>
+        <file alias="pan-up-symbolic.svg">res/icons/pan-up-symbolic.svg</file>
         <file alias="pane-toggle-symbolic.svg">res/icons/pane-toggle-symbolic.svg</file>
         <file alias="sidebar-show-symbolic.svg">res/icons/sidebar-show-symbolic.svg</file>
         <file alias="tab-new-symbolic.svg">res/icons/tab-new-symbolic.svg</file>

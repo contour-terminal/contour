@@ -530,6 +530,12 @@ class MockSession: public QObject
 
     Q_INVOKABLE void searchBarOpened() { ++openNotifications; }
     Q_INVOKABLE void searchBarClosed() { ++closeNotifications; }
+    /// Ends the search as TerminalSession::endSearch() does: the pattern is cleared.
+    Q_INVOKABLE void endSearch()
+    {
+        ++endSearchCalls;
+        setSearchPattern({});
+    }
     Q_INVOKABLE void searchNext() { ++nextCalls; }
     Q_INVOKABLE void searchPrevious() { ++previousCalls; }
 
@@ -566,6 +572,7 @@ class MockSession: public QObject
     std::vector<int> toggledOptions;           ///< Every toggle pressed, in order.
     int openNotifications = 0;                 ///< How often the bar said it opened.
     int closeNotifications = 0;                ///< How often it said it closed.
+    int endSearchCalls = 0;                    ///< How often the bar ended the search (a dismissal).
     int setPatternCalls = 0;                   ///< Pushes from the field, to tell a re-seed from a keystroke.
     int nextCalls = 0;                         ///< searchNext() calls.
     int previousCalls = 0;                     ///< searchPrevious() calls.
@@ -893,6 +900,22 @@ class StubContourTerminal: public QQuickItem
     }
     [[nodiscard]] double fontSize() const { return 12.0; }
 
+    /// The status line's band, as TerminalDisplay::statusLineBand answers: both 0 for none.
+    Q_INVOKABLE [[nodiscard]] QVariantMap statusLineBand() const
+    {
+        return { { QStringLiteral("top"), _statusLine.top },
+                 { QStringLiteral("bottom"), _statusLine.bottom } };
+    }
+
+    /// Shows a status line over @p band (an empty one hides it), and says so as TerminalDisplay does.
+    /// @param band Its rows' band.
+    void setStatusLine(window::RowBand band)
+    {
+        _statusLine = band;
+        ++_cellGeometryRevision;
+        emit cellGeometryChanged();
+    }
+
     /// The band rows @p first to @p last take, as TerminalDisplay::rowBand answers: no margin, rows of
     /// @ref setRowHeight's height (20 pixels until it is called).
     Q_INVOKABLE [[nodiscard]] QVariantMap rowBand(int first, int last) const
@@ -928,6 +951,7 @@ class StubContourTerminal: public QQuickItem
     QObject* _session = nullptr;
     double _rowHeight = 20.0;
     int _cellGeometryRevision = 0;
+    window::RowBand _statusLine {};
 };
 
 /// A stand-in for window::NewDefaultsNotice, the `newDefaults` context property Main.qml's banner reads.

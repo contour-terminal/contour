@@ -823,6 +823,7 @@ namespace detail
                     .blockColumn = vtbackend::BlockColumnForm::Rail,
                     .settings = SettingsLayout::InsetGrouped,
                     .headerBar = HeaderBarArrangement::Band,
+                    .findBarButtons = FindBarButtonFace::BundledIcon,
                     .sidebar = SidebarLook::SourceList },
         .tint = { .tabPercent = 20 },
         .colors = NativeColors,
@@ -963,6 +964,7 @@ namespace detail
                     .blockColumn = vtbackend::BlockColumnForm::Rail,
                     .settings = SettingsLayout::Cards,
                     .headerBar = HeaderBarArrangement::Band,
+                    .findBarButtons = FindBarButtonFace::BundledIcon,
                     .sidebar = SidebarLook::NavigationPane },
         .tint = { .tabPercent = 20 },
         .colors = FluentColors,
@@ -1104,6 +1106,8 @@ namespace detail
                     .headerBar = HeaderBarArrangement::Unified,
                     // The header bar's own close icon, as its window buttons and items draw theirs.
                     .tabClose = TabCloseMark::SymbolicIcon,
+                    // The theme's own icons, as the header bar's items draw theirs.
+                    .findBarButtons = FindBarButtonFace::ThemedIcon,
                     .sidebar = SidebarLook::HeaderPane },
         .tint = { .tabPercent = 20 },
         .colors = LinuxColors,

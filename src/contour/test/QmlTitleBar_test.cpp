@@ -776,6 +776,48 @@ TEST_CASE("The find bar drives the session's search and restores focus (offscree
         CHECK(session.closeNotifications == 1);
     }
 
+    SECTION("dismissing the bar ends the search; closing it alone does not")
+    {
+        field->setProperty("text", QStringLiteral("needle"));
+        QCoreApplication::processEvents();
+        REQUIRE(session.searchPattern() == QStringLiteral("needle"));
+
+        // Escape in the field: the bar closes, and the search -- its highlights, the status line's echo --
+        // ends with it.
+        QMetaObject::invokeMethod(field, "forceActiveFocus");
+        QCoreApplication::processEvents();
+        auto* window = qobject_cast<QQuickWindow*>(host.window.get());
+        REQUIRE(window != nullptr);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QCoreApplication::processEvents();
+        CHECK_FALSE(host.bar->property("opened").toBool());
+        CHECK(session.endSearchCalls == 1);
+        CHECK(session.searchPattern().isEmpty());
+
+        // The close button, likewise.
+        QMetaObject::invokeMethod(host.bar, "open");
+        QCoreApplication::processEvents();
+        field->setProperty("text", QStringLiteral("needle"));
+        QCoreApplication::processEvents();
+        auto* close = host.bar->findChild<QQuickItem*>(QStringLiteral("searchBarClose"));
+        REQUIRE(close != nullptr);
+        QMetaObject::invokeMethod(close, "clicked");
+        QCoreApplication::processEvents();
+        CHECK_FALSE(host.bar->property("opened").toBool());
+        CHECK(session.endSearchCalls == 2);
+        CHECK(session.searchPattern().isEmpty());
+
+        // Closed without a dismissal -- as when the pane is torn down -- the pattern stays.
+        QMetaObject::invokeMethod(host.bar, "open");
+        QCoreApplication::processEvents();
+        field->setProperty("text", QStringLiteral("needle"));
+        QCoreApplication::processEvents();
+        QMetaObject::invokeMethod(host.bar, "close");
+        QCoreApplication::processEvents();
+        CHECK(session.endSearchCalls == 2);
+        CHECK(session.searchPattern() == QStringLiteral("needle"));
+    }
+
     SECTION("closing hands the keyboard back to the terminal")
     {
         auto const before = host.focusRestores();
@@ -1040,6 +1082,120 @@ TEST_CASE("The find bar follows the current match when a zoom moves the rows (of
     CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
 }
 
+TEST_CASE("The find bar's buttons draw the row's icons, or its glyphs on the Terminal row (offscreen)",
+          "[contour][gui][qml][search]")
+{
+    using contour::config::ChromeStyle;
+    struct Case
+    {
+        ChromeStyle row = ChromeStyle::MacOS;
+        std::array<QString, 3> sources; ///< Previous, next, close; empty draws the glyph.
+        std::array<QString, 3> names;   ///< The theme names, resolved on the Linux header bar alone.
+    };
+    auto const icons = std::array { QStringLiteral("qrc:/contour/icons/pan-up-symbolic.svg"),
+                                    QStringLiteral("qrc:/contour/icons/pan-down-symbolic.svg"),
+                                    QStringLiteral("qrc:/contour/icons/window-close-symbolic.svg") };
+    auto const none = std::array { QString {}, QString {}, QString {} };
+    for (auto const& row: { Case { .row = ChromeStyle::MacOS, .sources = icons, .names = none },
+                            Case { .row = ChromeStyle::Fluent, .sources = icons, .names = none },
+                            Case { .row = ChromeStyle::ContourLinux,
+                                   .sources = icons,
+                                   .names = { QStringLiteral("go-up-symbolic"),
+                                              QStringLiteral("go-down-symbolic"),
+                                              QStringLiteral("window-close-symbolic") } },
+                            Case { .row = ChromeStyle::Terminal, .sources = none, .names = none } })
+    {
+        INFO("row " << static_cast<int>(row.row));
+        contour::test::QmlMessageCapture const warnings;
+        QQmlEngine engine;
+        MockSession session;
+        auto const host = openSearchBar(engine, session, nullptr, windowsChromeOn(row.row));
+        REQUIRE(host.bar != nullptr);
+        auto const names = std::array { "searchBarPrevious", "searchBarNext", "searchBarClose" };
+        for (auto const index: std::views::iota(std::size_t { 0 }, names.size()))
+        {
+            INFO(names[index]);
+            auto* button = host.bar->findChild<QQuickItem*>(QString::fromUtf8(names[index]));
+            REQUIRE(button != nullptr);
+            auto* iconItem = button->findChild<QQuickItem*>(QStringLiteral("searchBarButtonIcon"));
+            auto* glyphItem = button->findChild<QQuickItem*>(QStringLiteral("searchBarButtonGlyph"));
+            REQUIRE(iconItem != nullptr);
+            REQUIRE(glyphItem != nullptr);
+            CHECK(iconItem->property("source").toUrl().toString() == row.sources[index]);
+            CHECK(iconItem->property("name").toString() == row.names[index]);
+            // One face or the other, never a glyph beside an icon.
+            CHECK(iconItem->isVisible() == !row.sources[index].isEmpty());
+            CHECK(glyphItem->isVisible() == row.sources[index].isEmpty());
+        }
+        CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
+    }
+}
+
+TEST_CASE("The find bar never covers the pane's status line (offscreen)", "[contour][gui][qml][search]")
+{
+    // Over the C++ stub, as the zoom case is: the status line comes and goes under an unmoved terminal, and
+    // only a Q_INVOKABLE shows whether the bar re-reads its band when it does.
+    qmlRegisterType<StubContourTerminal>("Contour.Terminal", 1, 0, "ContourTerminal");
+    contour::test::QmlMessageCapture const warnings;
+    QQmlEngine engine;
+    contour::test::installChromeStyle(
+        engine,
+        contour::test::ChromeSetup { .row = contour::config::ChromeStyle::MacOS,
+                                     .font = QGuiApplication::font(),
+                                     .windowControls = contour::config::WindowControlStyle::Windows });
+    MockSession session;
+    engine.rootContext()->setContextProperty("mockSession", &session);
+    QQmlComponent component(&engine);
+    // Two panes side by side, as a split lays them out; the bar belongs to the right one.
+    component.setData(
+        QByteArrayLiteral("import QtQuick\n"
+                          "import QtQuick.Window\n"
+                          "import Contour.Ui\n"
+                          "import Contour.Terminal\n"
+                          "Window {\n"
+                          "  width: 800; height: 400; visible: true\n"
+                          "  property alias display: displayItem\n"
+                          "  property alias bar: barItem\n"
+                          "  Item { id: leftPane; width: 400; height: 400 }\n"
+                          "  ContourTerminal { id: displayItem; x: 400; width: 400; height: 400 }\n"
+                          "  SearchBar { id: barItem; session: mockSession; displayItem: displayItem }\n"
+                          "}\n"),
+        QUrl(QStringLiteral("qrc:/qt/qml/Contour/Ui/SearchBarStatusLineHost.qml")));
+    while (component.status() == QQmlComponent::Loading)
+        QCoreApplication::processEvents();
+    INFO("errors: " << component.errorString().toStdString());
+    REQUIRE(component.isReady());
+    auto const window = std::unique_ptr<QObject>(component.create());
+    REQUIRE(window != nullptr);
+    auto* display = qobject_cast<StubContourTerminal*>(window->property("display").value<QObject*>());
+    auto* bar = window->property("bar").value<QObject*>();
+    REQUIRE(display != nullptr);
+    REQUIRE(bar != nullptr);
+    QMetaObject::invokeMethod(bar, "open");
+    QCoreApplication::processEvents();
+    auto const barBottom = [&] {
+        return bar->property("y").toReal() + bar->property("height").toReal();
+    };
+
+    // The current match in row 1, under the top place: the bar goes to the bottom.
+    session.setSearchFocusedRows({ { QStringLiteral("first"), 1 }, { QStringLiteral("last"), 1 } });
+    QCoreApplication::processEvents();
+    CHECK(barBottom() == 392.0);
+
+    // A status line in the bottom row, 380-400: the bar stands above it.
+    display->setStatusLine({ .top = 380, .bottom = 400 });
+    QCoreApplication::processEvents();
+    CHECK(barBottom() <= 380.0);
+
+    // A status line in the top row, 0-20, and no current match: the top place stands below it.
+    display->setStatusLine({ .top = 0, .bottom = 20 });
+    session.setSearchFocusedRows({});
+    QCoreApplication::processEvents();
+    CHECK(bar->property("y").toReal() >= 20.0);
+
+    CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
+}
+
 TEST_CASE("The find bar's toggles render the session's table and light the active one (offscreen)",
           "[contour][gui][qml][search]")
 {
@@ -1135,10 +1291,21 @@ TEST_CASE("The find bar tints the field and says so on a miss and on an invalid 
         QCoreApplication::processEvents();
         CHECK(count->property("text").toString() == summary);
         CHECK(count->property("color").value<QColor>() == error);
-        auto const* palette = field->property("palette").value<QObject*>();
-        REQUIRE(palette != nullptr);
-        CHECK(palette->property("highlight").value<QColor>() == error);
+        auto* fieldBackground = field->findChild<QQuickItem*>(QStringLiteral("searchBarFieldBackground"));
+        REQUIRE(fieldBackground != nullptr);
+        auto const* border = fieldBackground->property("border").value<QObject*>();
+        CHECK(border->property("width").toReal() > 0.0);
+        CHECK(border->property("color").value<QColor>() == error);
     }
+
+    // A hit takes the ring away again.
+    session.setSearchSummary(QStringLiteral("1 of 3"),
+                             MockSession::SearchMatchPresence::Some,
+                             MockSession::SearchNavigation::Some);
+    QCoreApplication::processEvents();
+    auto* fieldBackground = field->findChild<QQuickItem*>(QStringLiteral("searchBarFieldBackground"));
+    REQUIRE(fieldBackground != nullptr);
+    CHECK(fieldBackground->property("border").value<QObject*>()->property("width").toReal() == 0.0);
 
     CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
 }

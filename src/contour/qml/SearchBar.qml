@@ -65,12 +65,21 @@ Popup {
                                  ? root.displayItem.rowBand(root._rows.first, root._rows.last)
                                  : ({ top: 0, bottom: 0 })
 
+    // The status line's band, which the bar never stands over: read as the rows are, and re-read on the same
+    // revision, which the terminal also counts when its status line is shown or hidden.
+    readonly property var _statusBand: (root.displayItem && typeof root.displayItem.statusLineBand === "function"
+                                        && root._cellGeometryRevision >= 0)
+                                       ? root.displayItem.statusLineBand()
+                                       : ({ top: 0, bottom: 0 })
+
     // Where the bar goes, decided once in C++ (window::placeFindBar): top right, under a header, or out of
-    // the current match's way at the bottom right. Bound, so it follows a resize, a split drag or a step.
+    // the current match's way at the bottom right -- clear of the status line either way. Bound, so it
+    // follows a resize, a split drag or a step.
     readonly property var placement: root.displayItem
                                      ? chromeStyle.findBarPlacement(root.header, root.displayItem.width,
                                                                     root.displayItem.height,
-                                                                    root._band.top, root._band.bottom)
+                                                                    root._band.top, root._band.bottom,
+                                                                    root._statusBand.top, root._statusBand.bottom)
                                      : ({ anchor: "topRight", x: 0, y: 0, width: 0 })
 
     // The Terminal row's bar takes the pane header's row where the pane has one: the header's own fill
@@ -89,11 +98,6 @@ Popup {
     // None: the placement already keeps the bar inside its pane, and a margin would clamp it off the
     // design's place (F7). The shadow is drawn outside the surface, past the popup's own bounds.
     margins: 0
-
-    SystemPalette {
-        id: systemPalette
-        colorGroup: SystemPalette.Active
-    }
 
     // Mandatory, not decorative: `ui_style` defaults to Native, which pins Fusion -- a Qt style whose
     // control files are not ours to edit -- so a background left to the style would be unshadowed and
@@ -205,6 +209,15 @@ Popup {
             root._seedField(root._search ? root._search.searchPattern : "");
     }
 
+    // The user dismisses the bar -- Escape, or its close button: the search ends with it, its highlights and
+    // the status line's "Search:" echo gone, as with every find bar. Only here, not in onClosed: the bar is
+    // also handed between sessions, and the session left behind keeps its search for when the user returns.
+    function dismiss() {
+        if (root._search)
+            root._search.endSearch();
+        root.close();
+    }
+
     // Re-focusing an already-open bar, for a second Ctrl+Shift+F.
     function focusField() {
         field.forceActiveFocus();
@@ -236,6 +249,45 @@ Popup {
 
     readonly property var _toggles: root._search ? root._search.searchToggles : []
 
+    // The previous, next and close buttons: the row's icon (chromeStyle.layout.find*Icon) -- SF Symbols' and
+    // Fluent's chevrons and cross, the theme's on the Linux header bar -- or, where the row names none, its
+    // glyph in cells (the Terminal row). The face is the row's to decide, not this file's.
+    component FindButton: ToolButton {
+        id: findButton
+        /// The row's icon, `{ name, source }`; an empty source draws `text` instead.
+        required property var face
+        readonly property bool _symbolic: findButton.face.source !== ""
+        Layout.alignment: Qt.AlignVCenter
+        Layout.preferredWidth: chromeStyle.size.findButtonWidth
+        Layout.preferredHeight: chromeStyle.size.findButtonHeight
+        icon.name: findButton.face.name
+        icon.source: findButton.face.source
+        icon.color: chromeStyle.colors.findToggleText
+        icon.width: chromeStyle.size.findIcon
+        icon.height: chromeStyle.size.findIcon
+        Accessible.role: Accessible.Button
+        contentItem: Item {
+            opacity: findButton.enabled ? 1 : chromeStyle.settings.disabledOpacity
+            SymbolicIcon {
+                objectName: "searchBarButtonIcon"
+                visible: findButton._symbolic
+                anchors.centerIn: parent
+                icon: findButton.icon
+            }
+            Label {
+                objectName: "searchBarButtonGlyph"
+                visible: !findButton._symbolic
+                anchors.fill: parent
+                text: findButton.text
+                font: findButton.font
+                color: chromeStyle.colors.findToggleText
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+                Accessible.ignored: true
+            }
+        }
+    }
+
     // The magnifier: a lens and its handle, as fractions of the icon's edge.
     readonly property real _lensFraction: 0.72
     readonly property real _handleFraction: 0.38
@@ -248,7 +300,7 @@ Popup {
         // The field handles Escape itself so the caret case is direct; this catches the same key when
         // focus has tabbed onto one of the buttons, where an unhandled Escape would otherwise leave the
         // only modeless popup in the application with no way out but the mouse.
-        Keys.onEscapePressed: root.close();
+        Keys.onEscapePressed: root.dismiss();
 
         // Leading padding, then the magnifier where the row draws one.
         Item {
@@ -293,17 +345,34 @@ Popup {
             Accessible.role: Accessible.EditableText
             Accessible.name: qsTr("Find")
 
-            // Both chrome styles draw a focused field's edge in the Highlight role -- ContourTui says
-            // so outright, and Fusion's focus frame uses it too -- so re-pointing that one role is how
-            // a fruitless search reddens the edge in EITHER style, without this file replacing a
-            // background and losing the styling the whole design rests on.
-            palette.highlight: root._hasMatches ? systemPalette.highlight : root.errorColor
+            color: chromeStyle.colors.controlText
+            selectByMouse: true
+
+            // The row's field, as the Settings window's and the pickers' are: its control radius and fill,
+            // not the Qt style's square, hard-edged box. Focus is the row's ring (none on the Terminal row,
+            // whose ring is a fill that would bury the text, and whose caret says it); a fruitless search
+            // or a refused pattern rings it in the error tint instead, the signal the count carries.
+            background: Rectangle {
+                objectName: "searchBarFieldBackground"
+                radius: chromeStyle.radii.control
+                color: chromeStyle.colors.controlFill
+                border.width: root._hasMatches ? 0 : chromeStyle.borderWidth
+                border.color: root.errorColor
+
+                // Inside the field's edge: outside it, the ring would crowd the count and the magnifier, which
+                // stand a bar's spacing away.
+                FocusRing {
+                    shown: field.activeFocus && root._hasMatches && chromeStyle.colors.focusRing.a > 0
+                    reach: 0
+                    hostRadius: parent.radius
+                }
+            }
 
             // Live as the user types: this is an incremental search, so each keystroke re-runs it and
             // moves the viewport onto the nearest match behind the cursor.
             onTextChanged: if (!root._seeding && root._search) root._search.setSearchPattern(text);
 
-            Keys.onEscapePressed: root.close();
+            Keys.onEscapePressed: root.dismiss();
 
             // Enter steps forward, Shift+Enter back. Handled here rather than as a Popup-level
             // shortcut so the caret stays in the field the whole time.
@@ -384,11 +453,9 @@ Popup {
             }
         }
 
-        ToolButton {
+        FindButton {
             objectName: "searchBarPrevious"
-            Layout.alignment: Qt.AlignVCenter
-            Layout.preferredWidth: chromeStyle.size.findButtonWidth
-            Layout.preferredHeight: chromeStyle.size.findButtonHeight
+            face: chromeStyle.layout.findPreviousIcon
             text: chromeStyle.findPreviousGlyph
             enabled: root._navigable
             onClicked: if (root._search) root._search.searchPrevious();
@@ -397,15 +464,12 @@ Popup {
                 shortcut: chromeStyle.findBarShortcutText("FindPrevious")
                 toolTipName: "searchBarPreviousToolTip"
             }
-            Accessible.role: Accessible.Button
             Accessible.name: qsTr("Previous match")
         }
 
-        ToolButton {
+        FindButton {
             objectName: "searchBarNext"
-            Layout.alignment: Qt.AlignVCenter
-            Layout.preferredWidth: chromeStyle.size.findButtonWidth
-            Layout.preferredHeight: chromeStyle.size.findButtonHeight
+            face: chromeStyle.layout.findNextIcon
             text: chromeStyle.findNextGlyph
             enabled: root._navigable
             onClicked: if (root._search) root._search.searchNext();
@@ -414,24 +478,20 @@ Popup {
                 shortcut: chromeStyle.findBarShortcutText("FindNext")
                 toolTipName: "searchBarNextToolTip"
             }
-            Accessible.role: Accessible.Button
             Accessible.name: qsTr("Next match")
         }
 
-        ToolButton {
+        FindButton {
             objectName: "searchBarClose"
-            Layout.alignment: Qt.AlignVCenter
-            Layout.preferredWidth: chromeStyle.size.findButtonWidth
-            Layout.preferredHeight: chromeStyle.size.findButtonHeight
-            // The style's own close affordance, so this bar closes with the same glyph as every tab.
+            face: chromeStyle.layout.findCloseIcon
+            // The style's own close glyph where the row draws glyphs, so this bar closes as every tab does.
             text: chromeStyle.closeGlyph
-            onClicked: root.close()
+            onClicked: root.dismiss()
             KitToolTipHost {
                 text: qsTr("Close")
                 shortcut: chromeStyle.findBarShortcutText("FindClose")
                 toolTipName: "searchBarCloseToolTip"
             }
-            Accessible.role: Accessible.Button
             Accessible.name: qsTr("Close find")
         }
 
