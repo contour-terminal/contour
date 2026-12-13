@@ -2107,6 +2107,10 @@ class ChromeSnapshotScene
         listWorkspaces(scriptRow(_variant.script));
         auto root = loadMainWindow(_engine, _controller, _warnings, chrome);
         REQUIRE(qobject_cast<QQuickWindow*>(root.get()) != nullptr);
+        // The band the window starts with is built before the sidebar takes its tabs: a strip still
+        // incubating when the band's middle moves to the breadcrumb is thrown away half made ("Object or
+        // context destroyed during incubation").
+        _incubation.settle();
         showSidebar(scriptRow(_variant.script).sidebar);
         _incubation.settle();
         return root;
