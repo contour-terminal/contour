@@ -223,9 +223,7 @@ namespace
         auto id =
             arguments.id.empty() ? std::string(entry.name) : std::format("{}:{}", entry.name, arguments.id);
         auto const* presentation = commandPresentation(id);
-        auto title = presentation != nullptr && !presentation->title.empty()
-                         ? std::string(presentation->title)
-                         : splitCamelCase(entry.name) + arguments.title;
+        auto title = presentedTitle(presentation, entry.name, arguments.title);
 
         return Command {
             .id = std::move(id),

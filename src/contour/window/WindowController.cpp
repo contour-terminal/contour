@@ -1648,11 +1648,7 @@ void WindowController::dropNodeInGap(int index, QString const& nodePayload)
 
 void WindowController::setTabSpans(QList<QRectF> const& tabs)
 {
-    // The call form: clang with libstdc++ 14 cannot pipe a view into ranges::to.
-    _tabSpans =
-        std::ranges::to<std::vector<TabSpan>>(tabs | std::views::transform([](QRectF const& tab) {
-                                                  return TabSpan { .left = tab.left(), .right = tab.right() };
-                                              }));
+    _tabSpans = tabSpansOf(tabs);
 }
 
 TabBarHitValue WindowController::tabBarHit(qreal x, QString const& nodePayload) const

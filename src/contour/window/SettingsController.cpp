@@ -1119,7 +1119,7 @@ void SettingsController::refresh()
 
 QString SettingsController::helpFor(QString const& key, QString const& help) const
 {
-    return toQString(helpOnPlatform(key.toStdString(), help.toStdString(), helpPlatformFor(_services.host)));
+    return toQString(helpOnPlatform(key.toStdString(), help.toStdString(), _config().keyboardPlatformKind));
 }
 
 // {{{ Profile draft
@@ -2439,18 +2439,23 @@ QVariantList SettingsController::searchSettings(QString const& query) const
 {
     // The open profile's fields, then the globals: the order the page lists them in.
     auto entries = std::vector<SettingsSearchEntry> {};
+    // Each descriptor's text crosses from QString once, and its help is built as the std::string the search
+    // reads, not through a QString and back, on every keystroke.
+    auto const platform = _config().keyboardPlatformKind;
+    auto const entryOf = [platform](auto const& descriptor, SettingsGroup group) {
+        auto key = descriptor.key.toStdString();
+        auto help = helpOnPlatform(key, descriptor.help.toStdString(), platform);
+        return SettingsSearchEntry { .key = std::move(key),
+                                     .label = descriptor.label.toStdString(),
+                                     .help = std::move(help),
+                                     .group = group };
+    };
     if (_profileAccess != DraftAccess::Closed)
         for (auto const& group: profileFieldGroups())
             for (auto const& descriptor: group.fields)
-                entries.push_back({ .key = descriptor.key.toStdString(),
-                                    .label = descriptor.label.toStdString(),
-                                    .help = helpFor(descriptor.key, descriptor.help).toStdString(),
-                                    .group = group.group });
+                entries.push_back(entryOf(descriptor, group.group));
     for (auto const& descriptor: globalFieldDescriptors())
-        entries.push_back({ .key = descriptor.key.toStdString(),
-                            .label = descriptor.label.toStdString(),
-                            .help = helpFor(descriptor.key, descriptor.help).toStdString(),
-                            .group = descriptor.group });
+        entries.push_back(entryOf(descriptor, descriptor.group));
     // A host's rows, found whether or not a host is open: the page opens one to show them.
     for (auto const& row: HostPageRows)
         entries.push_back({ .key = std::string { row.key },

@@ -230,22 +230,16 @@ namespace
     /// @param panes The rows of one tab's panes, every one of them, in order.
     void placeAlikePanes(std::span<SidebarRow> panes)
     {
-        auto const reads = [](SidebarRow const& row) {
-            return std::pair { row.title, idleLineOf(row) };
-        };
-        auto const alike = [&](SidebarRow const& row) {
-            auto const own = reads(row);
-            return std::ranges::count_if(panes, [&](SidebarRow const& other) { return reads(other) == own; })
-                   > 1;
-        };
-        // Decided over the rows as they read before any is given a place, which would change how it reads.
-        auto const places =
-            std::ranges::to<std::vector>(panes | std::views::transform([&](SidebarRow const& row) {
-                                             return alike(row) ? std::format("Pane {}", row.position + 1)
-                                                               : std::string {};
+        // How each row reads, taken once and before any is given a place, which would change how it reads.
+        auto const reads =
+            std::ranges::to<std::vector>(panes | std::views::transform([](SidebarRow const& row) {
+                                             return std::pair { row.title, idleLineOf(row) };
                                          }));
-        for (auto const& [row, place]: std::views::zip(panes, places))
-            row.place = place;
+        for (auto const& [row, own]: std::views::zip(panes, reads))
+            if (std::ranges::count(reads, own) > 1)
+                row.place = std::format("Pane {}", row.position + 1);
+            else
+                row.place.clear();
     }
 
     /// A tab with the rows it may show.

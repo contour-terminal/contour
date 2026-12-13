@@ -20,6 +20,7 @@
 #include <contour/window/TitleBandLayout.hpp>
 #include <contour/window/TitleBandSurface.hpp>
 
+#include <QtCore/QList>
 #include <QtCore/QObject>
 #include <QtCore/QRectF>
 #include <QtCore/QString>
@@ -623,8 +624,8 @@ class UiStyleProvider: public QObject
                                                            qreal paneHeight,
                                                            qreal matchTop,
                                                            qreal matchBottom,
-                                                           qreal statusTop = 0,
-                                                           qreal statusBottom = 0) const;
+                                                           qreal statusTop,
+                                                           qreal statusBottom) const;
 
     /// The colour of @p role on a pane whose own background is @p background.
     ///
@@ -902,12 +903,12 @@ class UiStyleProvider: public QObject
 
     /// What part of a scrolled tab strip shows (window::wholeTabWindow): whole tabs only, never a sliver of
     /// one at the strip's edge, and on each side whether tabs lie beyond -- the strip's overflow cue.
-    /// @param spans     Every tab's span in the list's content coordinates, in order, as `{ x, width }` maps
-    ///                  (QRectF works too); width 0 for a tab the list has not laid out.
+    /// @param spans     Every tab's span in the list's content coordinates, in order; width 0 for a tab the
+    ///                  list has not laid out.
     /// @param viewLeft  Where the list's view starts (its contentX).
     /// @param viewRight Where it ends.
     /// @return `{ left, right, before, after }`: the stretch to show, and whether tabs are hidden past it.
-    [[nodiscard]] Q_INVOKABLE QVariantMap tabStripWindow(QVariantList const& spans,
+    [[nodiscard]] Q_INVOKABLE QVariantMap tabStripWindow(QList<QRectF> const& spans,
                                                          qreal viewLeft,
                                                          qreal viewRight) const;
 

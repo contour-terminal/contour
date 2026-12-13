@@ -2960,17 +2960,18 @@ TEST_CASE("UiStyleProvider publishes the find bar's tokens and placement", "[con
     CHECK(tokenOf(mac, "size", "findBar").toReal() == 32.0);
     CHECK(tokenOf(mac, "size", "findBarWidth").toReal() == 380.0);
     CHECK(tokenOf(mac, "radii", "findBar").toReal() == 8.0);
-    auto const placement = mac.findBarPlacement(0, 800, 400, 10, 30);
+    auto const placement = mac.findBarPlacement(0, 800, 400, 10, 30, 0, 0);
     CHECK(placement.value("anchor").toString() == QStringLiteral("bottomRight"));
     CHECK(placement.value("x").toReal() == 412.0);
     CHECK(placement.value("y").toReal() == 360.0);
     CHECK(placement.value("width").toReal() == 380.0);
     // No current match (bottom not below top): the top right.
-    CHECK(mac.findBarPlacement(0, 800, 400, 0, 0).value("anchor").toString() == QStringLiteral("topRight"));
+    CHECK(mac.findBarPlacement(0, 800, 400, 0, 0, 0, 0).value("anchor").toString()
+          == QStringLiteral("topRight"));
     // A status line in the bottom row: the bottom place stands above it.
     CHECK(mac.findBarPlacement(0, 800, 400, 10, 30, 380, 400).value("y").toReal() == 340.0);
     // An out-of-range header presence answers nothing.
-    CHECK(mac.findBarPlacement(2, 800, 400, 0, 0).isEmpty());
+    CHECK(mac.findBarPlacement(2, 800, 400, 0, 0, 0, 0).isEmpty());
     CHECK(mac.property("findPreviousGlyph").toString() == QStringLiteral("▴"));
     // The buttons' faces: the bundled chevrons and cross on macOS, nothing for the theme to resolve.
     auto const layoutOf = [](UiStyleProvider const& provider) {
@@ -2997,7 +2998,7 @@ TEST_CASE("UiStyleProvider publishes the find bar's tokens and placement", "[con
     // The two insets are a cell across and a row down (F16).
     CHECK(tokenOf(terminal, "space", "findBarInset").toReal() == Catch::Approx(terminal.widthQuantum()));
     CHECK(tokenOf(terminal, "space", "findBarInsetRows").toReal() == Catch::Approx(terminal.cellHeight()));
-    CHECK(terminal.findBarPlacement(1, 800, 400, 0, 0).value("anchor").toString()
+    CHECK(terminal.findBarPlacement(1, 800, 400, 0, 0, 0, 0).value("anchor").toString()
           == QStringLiteral("headerRow"));
     CHECK(terminal.property("findPreviousGlyph").toString() == QStringLiteral("↑"));
     CHECK(terminal.property("findNextGlyph").toString() == QStringLiteral("↓"));

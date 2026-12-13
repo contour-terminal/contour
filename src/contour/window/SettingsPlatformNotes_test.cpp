@@ -7,10 +7,8 @@
 #include <string>
 #include <string_view>
 
-using contour::config::HostPlatform;
 using contour::window::helpOnPlatform;
 using contour::window::HelpPlatform;
-using contour::window::helpPlatformFor;
 using contour::window::PlatformHelpNotes;
 
 namespace
@@ -23,33 +21,25 @@ struct PlatformWords
 };
 
 constexpr auto OwnWords = std::array {
-    PlatformWords { .platform = HelpPlatform::MacOS, .words = { "Dock", "Spotlight", "macOS" } },
-    PlatformWords { .platform = HelpPlatform::Windows, .words = { "Windows", "Mica", "Start menu" } },
-    PlatformWords { .platform = HelpPlatform::Linux, .words = { "Wayland", "X11", "KDE" } },
+    PlatformWords { .platform = HelpPlatform::Mac, .words = { "Dock", "Spotlight", "macOS" } },
+    PlatformWords { .platform = HelpPlatform::Win32, .words = { "Windows", "Mica", "Start menu" } },
+    PlatformWords { .platform = HelpPlatform::Xkb, .words = { "Wayland", "X11", "KDE" } },
 };
 } // namespace
-
-TEST_CASE("Settings help: each host reads its own platform's notes", "[settings]")
-{
-    CHECK(helpPlatformFor(HostPlatform::MacOS) == HelpPlatform::MacOS);
-    CHECK(helpPlatformFor(HostPlatform::Windows) == HelpPlatform::Windows);
-    CHECK(helpPlatformFor(HostPlatform::KdePlasma) == HelpPlatform::Linux);
-    CHECK(helpPlatformFor(HostPlatform::Other) == HelpPlatform::Linux);
-}
 
 TEST_CASE("Settings help: a platform note follows the row's own help, on its platform only", "[settings]")
 {
     auto constexpr Base = std::string_view { "A plain launch first shows the Connect picker." };
-    auto const mac = helpOnPlatform("connect_picker_on_start", Base, HelpPlatform::MacOS);
-    auto const windows = helpOnPlatform("connect_picker_on_start", Base, HelpPlatform::Windows);
+    auto const mac = helpOnPlatform("connect_picker_on_start", Base, HelpPlatform::Mac);
+    auto const windows = helpOnPlatform("connect_picker_on_start", Base, HelpPlatform::Win32);
     CHECK(mac.starts_with(std::string { Base } + " "));
     CHECK(mac.contains("Spotlight"));
     CHECK(!windows.contains("Spotlight"));
     CHECK(!windows.contains("Dock"));
     CHECK(windows.contains("Start menu"));
     // A row without a note on a platform keeps its help as it is.
-    CHECK(helpOnPlatform("secure_input", "Shows a lock.", HelpPlatform::Windows) == "Shows a lock.");
-    CHECK(helpOnPlatform("no_such_row", "Help.", HelpPlatform::Linux) == "Help.");
+    CHECK(helpOnPlatform("secure_input", "Shows a lock.", HelpPlatform::Win32) == "Shows a lock.");
+    CHECK(helpOnPlatform("no_such_row", "Help.", HelpPlatform::Xkb) == "Help.");
 }
 
 TEST_CASE("Settings help: no note names another platform's things", "[settings]")

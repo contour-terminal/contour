@@ -8,7 +8,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <ranges>
 #include <span>
+#include <vector>
 
 namespace contour::window
 {
@@ -25,6 +27,18 @@ struct TabSpan
     double left = 0.0;  ///< Its left edge.
     double right = 0.0; ///< Its right edge.
 };
+
+/// The spans of tabs given as rectangles (a QRectF, or anything else with left() and right()).
+/// @param rects Each tab's rectangle, in order.
+/// @return Each one's span, in the same order.
+template <std::ranges::input_range Rects>
+[[nodiscard]] std::vector<TabSpan> tabSpansOf(Rects const& rects)
+{
+    auto spans = std::vector<TabSpan> {};
+    for (auto const& rect: rects)
+        spans.push_back(TabSpan { .left = rect.left(), .right = rect.right() });
+    return spans;
+}
 
 /// What a pointer over the tab strip is on.
 enum class TabBarSpot : uint8_t

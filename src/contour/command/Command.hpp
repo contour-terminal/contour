@@ -3,6 +3,7 @@
 
 #include <contour/config/Actions.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -71,8 +72,9 @@ struct CommandPresentation
 inline constexpr auto CommandPresentations = std::array {
     CommandPresentation {
         .id = "OpenConfiguration", .title = "Settings…", .keywords = "preferences options configuration" },
-    CommandPresentation {
-        .id = "OpenConfiguration:editor", .title = {}, .keywords = "settings preferences edit file yaml" },
+    CommandPresentation { .id = "OpenConfiguration:editor",
+                          .title = "Open Configuration File",
+                          .keywords = "settings preferences edit file yaml" },
 };
 
 /// The presentation row of the command whose id is @p id.
@@ -80,11 +82,19 @@ inline constexpr auto CommandPresentations = std::array {
 /// @return The row, or null when the command has none.
 [[nodiscard]] constexpr CommandPresentation const* commandPresentation(std::string_view id) noexcept
 {
-    for (auto const& row: CommandPresentations)
-        if (row.id == id)
-            return &row;
-    return nullptr;
+    auto const found = std::ranges::find(CommandPresentations, id, &CommandPresentation::id);
+    return found != CommandPresentations.end() ? &*found : nullptr;
 }
+
+/// The title a command is presented by: its presentation row's, where that names one, else the action's
+/// name split into words and followed by the arguments' title.
+/// @param presentation The command's presentation row; null for none.
+/// @param actionName The action's catalog name: `OpenConfiguration`.
+/// @param argumentsTitle The title its arguments append: `: dark`; empty for none.
+/// @return The title.
+[[nodiscard]] std::string presentedTitle(CommandPresentation const* presentation,
+                                         std::string_view actionName,
+                                         std::string_view argumentsTitle);
 
 /// One entry the command palette can offer.
 ///

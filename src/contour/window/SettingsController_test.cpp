@@ -543,8 +543,9 @@ TEST_CASE("SettingsFields: every platform help note names a row", "[settings]")
 
 TEST_CASE("SettingsController: a row's help names only the platform it runs on", "[settings]")
 {
-    // The fixture's host is a Linux desktop: no Dock, no Spotlight, no Windows default.
+    // On a Linux desktop (an X11 or Wayland keyboard): no Dock, no Spotlight, no Windows default.
     auto fx = Fixture(BasicConfig);
+    fx.cfg.keyboardPlatformKind = config::KeyboardPlatformKind::Xkb;
     auto const help = [&](char const* key) {
         return rowWithKey(fx.controller->globalFields(), key).value("help").toString();
     };
@@ -556,6 +557,10 @@ TEST_CASE("SettingsController: a row's help names only the platform it runs on",
     // Search reads the same help.
     auto const found = fx.controller->searchSettings(QStringLiteral("Spotlight"));
     CHECK(found.isEmpty());
+    // On a Mac, the Mac's.
+    fx.cfg.keyboardPlatformKind = config::KeyboardPlatformKind::Mac;
+    CHECK(help("connect_picker_on_start").contains(QStringLiteral("Spotlight")));
+    CHECK(!fx.controller->searchSettings(QStringLiteral("Spotlight")).isEmpty());
 }
 
 TEST_CASE("SettingsController: a fresh controller has no changes to revert", "[settings]")
