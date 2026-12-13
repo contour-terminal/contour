@@ -12,6 +12,8 @@
 #include <string>
 #include <string_view>
 
+#include <vtworkspace/TabName.hpp>
+
 namespace contour::window
 {
 
@@ -28,14 +30,15 @@ struct TabTitleInputs
 
 /// The one decision of what a tab is called, wherever the window shows it.
 ///
-/// A split tab is named after its focused pane, as a single-pane tab is: a placeholder such as
-/// "Multiple panes" says nothing the tab's own pane count does not, and the strip, the breadcrumb and the
-/// sidebar row read the same name.
+/// The precedence is vtworkspace's (vtworkspace::tabNameOf(), vtworkspace::Tab::title()): a name, else the
+/// focused pane, split or not -- what the status line and the control API say too. The window adds only what
+/// names a pane that has no title yet.
 /// @param inputs What could name the tab.
 /// @return The name, else the pane, else the program, else DefaultTabTitle: never empty.
 [[nodiscard]] constexpr std::string_view chromeTabTitle(TabTitleInputs const& inputs) noexcept
 {
-    for (auto const candidate: { inputs.name, inputs.pane, inputs.program })
+    for (auto const candidate:
+         { vtworkspace::tabNameOf({ .name = inputs.name }, inputs.pane), inputs.program })
         if (!candidate.empty())
             return candidate;
     return DefaultTabTitle;

@@ -1935,10 +1935,9 @@ class WindowController:
     /// @return Its active pane's session, found through the panes this window holds; null for a tab whose
     ///         panes the window does not hold.
     [[nodiscard]] session::TerminalSession* sessionForDirectoryTab(DirectoryTab const& tab) const;
-    /// @param tab A tab the directory lists, by whatever ids its host gives it.
-    /// @return What the tab strip calls it (its TitleRole), for the sidebar's row; none for a tab whose panes
-    ///         the window does not hold.
-    [[nodiscard]] std::optional<std::string> sidebarTabTitle(DirectoryTab const& tab) const;
+    /// @return The source's directory with every tab this window holds named as the strip names it (its
+    ///         TitleRole), found by its panes; what the sidebar lists (ISidebarHost::directory()).
+    [[nodiscard]] WorkspaceDirectory sidebarDirectory() const;
     /// @return What names the other machine this window's daemon runs on (a saved host, or the chrome's label
     /// for
     ///         a `--connect-tcp` daemon); empty for a daemon on this machine and a local window.

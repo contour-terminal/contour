@@ -83,6 +83,7 @@
 #include <ranges>
 #include <string_view>
 #include <tuple>
+#include <unordered_map>
 #include <utility>
 
 #include <vtworkspace/Pane.hpp>
@@ -110,6 +111,8 @@ class WindowController::SidebarHost final: public ISidebarHost
     {
         return _window._directorySource;
     }
+
+    [[nodiscard]] WorkspaceDirectory directory() const override { return _window.sidebarDirectory(); }
 
     [[nodiscard]] HostIdentity hostIdentity() const override
     {
@@ -201,11 +204,6 @@ class WindowController::SidebarHost final: public ISidebarHost
     {
         auto const* const session = _window.sessionForDirectoryTab(tab);
         return session != nullptr ? std::optional { _window.tabIconFor(*session) } : std::nullopt;
-    }
-
-    [[nodiscard]] std::optional<std::string> tabTitle(DirectoryTab const& tab) const override
-    {
-        return _window.sidebarTabTitle(tab);
     }
 
     [[nodiscard]] std::vector<std::string> hoverLines(SidebarRowKey const& row) const override
@@ -1225,14 +1223,31 @@ session::TerminalSession* WindowController::sessionForDirectoryTab(DirectoryTab 
     return nullptr;
 }
 
-std::optional<std::string> WindowController::sidebarTabTitle(DirectoryTab const& tab) const
+WorkspaceDirectory WindowController::sidebarDirectory() const
 {
-    // Found by its panes, as sessionForDirectoryTab() finds it, and named by the strip's own role.
-    for (auto const& pane: tab.panes)
-        if (auto const held = heldPane(pane.key); held.tab != nullptr)
-            if (auto const row = rowOfTab(held.tab->id()); row >= 0)
-                return titleAtRow(row);
-    return std::nullopt;
+    auto directory = _directorySource != nullptr ? _directorySource->directory() : WorkspaceDirectory {};
+    auto const* const win = window();
+    if (win == nullptr)
+        return directory;
+    // One walk of the window's own tabs keys each strip label by the panes it holds, so a directory tab is
+    // named by a lookup of its panes rather than by a search of the window per pane.
+    auto stripTitles = std::unordered_map<uint64_t, std::string> {};
+    for (auto const row: std::views::iota(0, win->tabCount()))
+        if (auto const* const tab = win->tabAt(row); tab != nullptr)
+        {
+            auto const title = titleAtRow(row);
+            for (auto const session: tab->leafSessions())
+                stripTitles.emplace(_manager.paneKeyOf(session).value, title);
+        }
+    for (auto& workspace: directory.workspaces)
+        for (auto& tab: workspace.tabs)
+        {
+            auto const held = std::ranges::find_if(
+                tab.panes, [&](DirectoryPane const& pane) { return stripTitles.contains(pane.key.value); });
+            if (held != tab.panes.end())
+                tab.name = stripTitles.at(held->key.value);
+        }
+    return directory;
 }
 
 int WindowController::rowCount(QModelIndex const& parent) const
@@ -1369,7 +1384,7 @@ QString WindowController::resolvedTabLabel(vtworkspace::Tab* tab,
     auto const tabName = session != nullptr ? session->name().value_or(windowTitle) : windowTitle;
 
     // What the tab is called is window::chromeTabTitle()'s to say -- the strip, the band's breadcrumb (which
-    // reads this role) and the sidebar's row (SidebarHost::tabTitle, which asks this function) alike. A name
+    // reads this role) and the sidebar's row (sidebarDirectory(), which asks this function) alike. A name
     // is not a template: it shows as it is, as a workspace's does. A split tab is named after its focused
     // pane, through the profile's template, as a single-pane tab is. The template is expanded only where no
     // name wins, and the program asked only where the pane names nothing (a query of the process table; a
