@@ -1596,6 +1596,33 @@ TEST_CASE("a segment's label keeps the row spacing from its first chip, on every
     CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
 }
 
+TEST_CASE("a status line segment's Add and Edit as text are the kit's buttons, of one height",
+          "[contour][gui][qml][settings][statusline]")
+{
+    auto const row = GENERATE(
+        config::ChromeStyle::MacOS, config::ChromeStyle::ContourLinux, config::ChromeStyle::Terminal);
+    INFO("row: " << config::chromeStyleName(row));
+    contour::test::QmlMessageCapture const warnings;
+    auto fx = PageFixture(OneProfile, nullptr, rowSetup(row));
+    fx.addProfile();
+    REQUIRE(fx.open("profile:New Profile:statusline"));
+    auto window = fx.activeWindow(QSize(1000, 800));
+    fx.settle();
+
+    auto const& segment = required(fx.byName("indicatorSegmentLeft"));
+    auto const* add = findDescendant(
+        segment, [](QQuickItem const& item) { return item.objectName() == "indicatorAddButton"; });
+    auto const* raw = findDescendant(
+        segment, [](QQuickItem const& item) { return item.objectName() == "indicatorRawToggleButton"; });
+    REQUIRE(add != nullptr);
+    REQUIRE(raw != nullptr);
+    // A KitButton names its prominence; a Fusion Button has no such property.
+    CHECK(add->property("prominence").isValid());
+    CHECK(raw->property("prominence").isValid());
+    CHECK(add->height() == raw->height());
+    CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
+}
+
 TEST_CASE("a placeholder added on the Status Line page is written to the profile's file",
           "[contour][gui][qml][settings][statusline]")
 {
