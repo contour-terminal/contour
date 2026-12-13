@@ -15,6 +15,7 @@
 #include <contour/window/PaneState.hpp>
 #include <contour/window/QmlEnumIndex.hpp>
 #include <contour/window/SecureInputPolicy.hpp>
+#include <contour/window/SettingsIcons.hpp>
 #include <contour/window/StickyHeaderPlacement.hpp>
 #include <contour/window/TabBadge.hpp>
 #include <contour/window/TabIcon.hpp>
@@ -1260,6 +1261,10 @@ class ChromeLayoutTokens: public QObject
     Q_PROPERTY(QVariantMap findPreviousIcon READ findPreviousIcon CONSTANT)
     Q_PROPERTY(QVariantMap findNextIcon READ findNextIcon CONSTANT)
     Q_PROPERTY(QVariantMap findCloseIcon READ findCloseIcon CONSTANT)
+    // The Settings sidebar footer's "+", "−" and "…", as `{ name, source, glyph }` (@ref settingsIcon).
+    Q_PROPERTY(QVariantMap settingsAddIcon READ settingsAddIcon CONSTANT)
+    Q_PROPERTY(QVariantMap settingsRemoveIcon READ settingsRemoveIcon CONSTANT)
+    Q_PROPERTY(QVariantMap settingsMoreIcon READ settingsMoreIcon CONSTANT)
 
   public:
     /// @param tokens The resolved layout group.
@@ -1402,6 +1407,42 @@ class ChromeLayoutTokens: public QObject
     [[nodiscard]] QVariantMap findNextIcon() const { return findBarIcon(config::FindBarButton::Next); }
     /// @return The find bar's close button's icon (@ref findBarIcon).
     [[nodiscard]] QVariantMap findCloseIcon() const { return findBarIcon(config::FindBarButton::Close); }
+
+    /// @return The Settings sidebar footer's "+" (@ref settingsIcon).
+    [[nodiscard]] QVariantMap settingsAddIcon() const
+    {
+        return settingsIcon(static_cast<int>(SettingsIcon::Add));
+    }
+    /// @return The Settings sidebar footer's "−" (@ref settingsIcon).
+    [[nodiscard]] QVariantMap settingsRemoveIcon() const
+    {
+        return settingsIcon(static_cast<int>(SettingsIcon::Remove));
+    }
+    /// @return The Settings sidebar footer's "…" (@ref settingsIcon).
+    [[nodiscard]] QVariantMap settingsMoreIcon() const
+    {
+        return settingsIcon(static_cast<int>(SettingsIcon::More));
+    }
+
+    /// The Settings sidebar's icon @p icon as this row draws it (window::settingsIconDrawn).
+    /// @param icon A SettingsIcon, as the controller's sidebar rows carry it.
+    /// @return `{ name, source, glyph }`: the theme name and the bundled copy where the row draws an icon,
+    /// the
+    ///         glyph where it draws a cell; all empty for an icon out of range.
+    [[nodiscard]] Q_INVOKABLE QVariantMap settingsIcon(int icon) const
+    {
+        if (icon < 0 || std::cmp_greater_equal(icon, SettingsIconCount))
+            return { { QStringLiteral("name"), QString {} },
+                     { QStringLiteral("source"), QString {} },
+                     { QStringLiteral("glyph"), QString {} } };
+        auto const drawn = settingsIconDrawn(_tokens.settingsIcons, static_cast<SettingsIcon>(icon));
+        auto const text = [](std::string_view value) {
+            return QString::fromUtf8(value.data(), static_cast<qsizetype>(value.size()));
+        };
+        return { { QStringLiteral("name"), text(drawn.name) },
+                 { QStringLiteral("source"), text(drawn.bundled) },
+                 { QStringLiteral("glyph"), text(drawn.glyph) } };
+    }
 
   private:
     /// The icon @p button draws on this row (config::findBarButtonIcon).

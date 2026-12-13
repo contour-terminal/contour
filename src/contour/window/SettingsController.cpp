@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <contour/command/Command.hpp>
 #include <contour/command/Shortcut.hpp>
 #include <contour/config/FileOpenerTemplate.hpp>
 #include <contour/config/GlobalOverrides.hpp>
@@ -14,6 +15,7 @@
 #include <contour/window/SettingsControls.hpp>
 #include <contour/window/SettingsFields.hpp>
 #include <contour/window/SettingsHostFields.hpp>
+#include <contour/window/SettingsPlatformNotes.hpp>
 #include <contour/window/SettingsSearch.hpp>
 #include <contour/window/SettingsSections.hpp>
 #include <contour/window/ShellInstallRows.hpp>
@@ -398,11 +400,35 @@ namespace
         return QString::fromUcs4(&codepoint, 1);
     }
 
-    /// Builds a read-only display row { trigger, action, mode, builtIn } for one input binding, or an empty
-    /// map when the binding carries no action. `action` names every action the binding runs, in order.
+    /// How the bindings viewer shows a key chord: as the command palette does, ⇧⌘↓ or Ctrl+Shift+DownArrow.
+    std::string chordLabel(vtbackend::Modifiers modifiers, vtbackend::Key key, command::ShortcutStyle style)
+    {
+        return command::shortcutText(modifiers, command::ShortcutInput { key }, style);
+    }
+
+    /// How the bindings viewer shows a character chord, as the command palette does.
+    std::string chordLabel(vtbackend::Modifiers modifiers, char32_t codepoint, command::ShortcutStyle style)
+    {
+        return command::shortcutText(modifiers, command::ShortcutInput { codepoint }, style);
+    }
+
+    /// How the bindings viewer shows a mouse chord: "Ctrl+Left Click".
+    std::string chordLabel(vtbackend::Modifiers modifiers,
+                           vtbackend::MouseButton button,
+                           command::ShortcutStyle style)
+    {
+        return command::mouseChordText(modifiers, button, style);
+    }
+
+    /// Builds a read-only display row for one input binding, or an empty map when the binding carries no
+    /// action: { trigger, action, mode } in contour.yml's own spelling ("Shift+DownArrow", "ScrollOneDown",
+    /// "~AltScreen"), { chord, title, when } as a reader is shown them (the chord as the platform spells it,
+    /// each action by its command title, the modes in words), and builtIn. `action` and `title` name every
+    /// action the binding runs, in order.
     template <typename Input>
     QVariantMap keybindingRow(vtbackend::InputBinding<Input, config::ActionList> const& binding,
-                              BindingOrigin origin)
+                              BindingOrigin origin,
+                              command::ShortcutStyle style)
     {
         if (binding.binding.empty())
             return {};
@@ -419,6 +445,14 @@ namespace
         row[QStringLiteral("mode")] =
             binding.modes.any() ? QString::fromStdString(std::format("{}", binding.modes)) : QString {};
         row[QStringLiteral("builtIn")] = origin == BindingOrigin::BuiltIn;
+        row[QStringLiteral("chord")] =
+            QString::fromStdString(chordLabel(binding.modifiers, binding.input, style)
+                                   + vtbackend::clickCountSuffix(binding.clickCount));
+        auto titles = QStringList {};
+        for (auto const& action: binding.binding)
+            titles.push_back(QString::fromStdString(command::commandTitle(action)));
+        row[QStringLiteral("title")] = titles.join(QStringLiteral(", "));
+        row[QStringLiteral("when")] = QString::fromStdString(command::matchModesText(binding.modes));
         return row;
     }
 
@@ -450,10 +484,12 @@ namespace
     /// Appends the bindings viewer's row for each of @p bindings, the configuration's own.
     template <typename Input>
     void appendConfiguredBindings(
-        QVariantList& rows, std::vector<vtbackend::InputBinding<Input, config::ActionList>> const& bindings)
+        QVariantList& rows,
+        std::vector<vtbackend::InputBinding<Input, config::ActionList>> const& bindings,
+        command::ShortcutStyle style)
     {
         for (auto const& binding: bindings)
-            if (auto row = keybindingRow(binding, BindingOrigin::Configured); !row.isEmpty())
+            if (auto row = keybindingRow(binding, BindingOrigin::Configured, style); !row.isEmpty())
                 rows.push_back(std::move(row));
     }
 
@@ -466,9 +502,10 @@ namespace
         std::vector<vtbackend::InputBinding<Input, config::ActionList>> const& configured,
         config::Config const& config)
     {
+        auto const style = command::shortcutStyleFor(config.keyboardPlatformKind);
         for (auto const& fallback: fallbacks)
             if (fallback.enabled(config) && reachable(fallback.mapping, configured))
-                if (auto row = keybindingRow(fallback.mapping, BindingOrigin::BuiltIn); !row.isEmpty())
+                if (auto row = keybindingRow(fallback.mapping, BindingOrigin::BuiltIn, style); !row.isEmpty())
                     rows.push_back(std::move(row));
     }
 
@@ -1042,9 +1079,11 @@ void SettingsController::refresh()
     // press can still reach, so a binding Contour adds later shows up here without a configuration edit.
     _keybindings.clear();
     auto const& mappings = cfg.inputMappings.value();
-    appendConfiguredBindings(_keybindings, mappings.keyMappings);
-    appendConfiguredBindings(_keybindings, mappings.charMappings);
-    appendConfiguredBindings(_keybindings, mappings.mouseMappings);
+    // Shown as the command palette spells a chord for this keyboard (⇧⌘↓ on a Mac).
+    auto const chordStyle = command::shortcutStyleFor(cfg.keyboardPlatformKind);
+    appendConfiguredBindings(_keybindings, mappings.keyMappings, chordStyle);
+    appendConfiguredBindings(_keybindings, mappings.charMappings, chordStyle);
+    appendConfiguredBindings(_keybindings, mappings.mouseMappings, chordStyle);
     appendBuiltInBindings(_keybindings,
                           config::builtinFallbackKeyMappings(cfg.keyboardPlatformKind),
                           mappings.keyMappings,
@@ -1062,6 +1101,11 @@ void SettingsController::refresh()
     emit globalFieldsChanged();
 }
 
+QString SettingsController::helpFor(QString const& key, QString const& help) const
+{
+    return toQString(helpOnPlatform(key.toStdString(), help.toStdString(), helpPlatformFor(_services.host)));
+}
+
 // {{{ Profile draft
 
 QVariantList SettingsController::profileFields() const
@@ -1077,7 +1121,7 @@ QVariantList SettingsController::profileFields() const
             auto row = QVariantMap {};
             row[QStringLiteral("key")] = descriptor.key;
             row[QStringLiteral("label")] = descriptor.label;
-            row[QStringLiteral("help")] = descriptor.help;
+            row[QStringLiteral("help")] = helpFor(descriptor.key, descriptor.help);
             row[QStringLiteral("value")] = descriptor.get(_draft);
 #ifdef _WIN32
             if (descriptor.type == SettingsValueType::Environment)
@@ -1093,7 +1137,6 @@ QVariantList SettingsController::profileFields() const
                             descriptor.control);
             row[QStringLiteral("group")] = static_cast<int>(group.group);
             row[QStringLiteral("groupTitle")] = toQString(settingsGroupRow(group.group).title);
-            row[QStringLiteral("groupGlyph")] = group.glyph;
             fields.push_back(row);
         }
     return fields;
@@ -2091,7 +2134,7 @@ QVariantList SettingsController::globalFields() const
         auto const key = descriptor.key.toStdString();
         row[QStringLiteral("key")] = descriptor.key;
         row[QStringLiteral("label")] = descriptor.label;
-        row[QStringLiteral("help")] = descriptor.help;
+        row[QStringLiteral("help")] = helpFor(descriptor.key, descriptor.help);
         row[QStringLiteral("group")] = static_cast<int>(descriptor.group);
         row[QStringLiteral("groupTitle")] = toQString(settingsGroupRow(descriptor.group).title);
         row[QStringLiteral("value")] = descriptor.get(cfg);
@@ -2333,6 +2376,7 @@ QVariantList SettingsController::sidebar() const
             { QStringLiteral("id"), toQString(section.id) },
             { QStringLiteral("title"), toQString(section.title) },
             { QStringLiteral("icon"), static_cast<int>(section.icon) },
+            { QStringLiteral("depth"), 0 },
         });
         // A section that lists entities of its own has their rows beneath it.
         switch (section.section)
@@ -2342,6 +2386,7 @@ QVariantList SettingsController::sidebar() const
                 {
                     auto row = raw.toMap();
                     row[QStringLiteral("kind")] = QStringLiteral("profile");
+                    row[QStringLiteral("depth")] = 1; // beneath "Profiles"
                     auto const* profile =
                         _config().findProfile(row.value(QStringLiteral("name")).toString().toStdString());
                     auto const tabColor = profile != nullptr ? profile->tabColor.value() : std::nullopt;
@@ -2354,6 +2399,7 @@ QVariantList SettingsController::sidebar() const
                 {
                     auto row = raw.toMap();
                     row[QStringLiteral("kind")] = QStringLiteral("host");
+                    row[QStringLiteral("depth")] = 1; // beneath "Hosts"
                     rows.push_back(row);
                 }
                 break;
@@ -2367,6 +2413,8 @@ QVariantList SettingsController::sidebar() const
     rows.push_back(QVariantMap {
         { QStringLiteral("kind"), QStringLiteral("edit") },
         { QStringLiteral("title"), toQString(EditConfigEntryTitle) },
+        { QStringLiteral("icon"), static_cast<int>(EditConfigEntryIcon) },
+        { QStringLiteral("depth"), 0 },
     });
     return rows;
 }
@@ -2380,12 +2428,12 @@ QVariantList SettingsController::searchSettings(QString const& query) const
             for (auto const& descriptor: group.fields)
                 entries.push_back({ .key = descriptor.key.toStdString(),
                                     .label = descriptor.label.toStdString(),
-                                    .help = descriptor.help.toStdString(),
+                                    .help = helpFor(descriptor.key, descriptor.help).toStdString(),
                                     .group = group.group });
     for (auto const& descriptor: globalFieldDescriptors())
         entries.push_back({ .key = descriptor.key.toStdString(),
                             .label = descriptor.label.toStdString(),
-                            .help = descriptor.help.toStdString(),
+                            .help = helpFor(descriptor.key, descriptor.help).toStdString(),
                             .group = descriptor.group });
     // A host's rows, found whether or not a host is open: the page opens one to show them.
     for (auto const& row: HostPageRows)

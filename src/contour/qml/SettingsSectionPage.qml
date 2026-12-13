@@ -243,66 +243,40 @@ SettingsGroupsPage {
             }
         },
 
-        // The key bindings: the configured ones, then the built-in fallbacks they leave free.
+        // The key bindings: the configured ones, then the built-in fallbacks they leave free. Shown as a reader
+        // is: each chord as the platform spells it (as the command palette does), each action by its command
+        // title, the modes it is limited to in words -- under column headers.
         SettingsGroup {
             objectName: "keybindingsGroup"
             Layout.fillWidth: true
             visible: root.sectionId === "keyboard"
             title: qsTr("Key bindings")
 
+            BindingRow {
+                objectName: "keybindingsHeader"
+                header: true
+                chord: qsTr("Shortcut")
+                title: qsTr("Action")
+                when: qsTr("When")
+                Accessible.role: Accessible.ColumnHeader
+                Accessible.name: qsTr("Shortcut, Action, When")
+            }
+
             Repeater {
                 objectName: "keybindingsList"
                 model: root.sectionId === "keyboard" && root.controller ? root.controller.keybindings : []
 
-                delegate: Item {
+                delegate: BindingRow {
                     id: binding
                     required property var modelData
-                    Layout.fillWidth: true
-                    implicitHeight: chromeStyle.settings.row
+                    chord: binding.modelData.chord !== undefined ? binding.modelData.chord : binding.modelData.trigger
+                    title: binding.modelData.title !== undefined ? binding.modelData.title : binding.modelData.action
+                    when: binding.modelData.when !== undefined ? binding.modelData.when : binding.modelData.mode
+                    builtIn: binding.modelData.builtIn === true
 
                     Accessible.role: Accessible.ListItem
-                    Accessible.name: binding.modelData.trigger + " " + binding.modelData.action
-
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: chromeStyle.settings.rowPadding
-                        anchors.rightMargin: chromeStyle.settings.rowPadding
-                        spacing: chromeStyle.space.s6
-
-                        Label {
-                            Layout.preferredWidth: chromeStyle.settings.sidebarWidth
-                            text: binding.modelData.trigger
-                            font: chromeStyle.type.shortcut
-                            color: chromeStyle.colors.settingsLabel
-                            elide: Text.ElideRight
-                            textFormat: Text.PlainText
-                            Accessible.ignored: true
-                        }
-                        Label {
-                            Layout.fillWidth: true
-                            text: binding.modelData.action
-                            font: chromeStyle.type.body
-                            color: chromeStyle.colors.settingsLabel
-                            elide: Text.ElideRight
-                            textFormat: Text.PlainText
-                            Accessible.ignored: true
-                        }
-                        Label {
-                            text: binding.modelData.mode
-                            font: chromeStyle.type.footnote
-                            color: chromeStyle.colors.settingsHelp
-                            Accessible.ignored: true
-                        }
-                        // A binding no input_mapping row lists: Contour's own, in effect until contour.yml
-                        // binds the same chord.
-                        Label {
-                            visible: binding.modelData.builtIn === true
-                            text: qsTr("built-in")
-                            font: chromeStyle.type.footnote
-                            color: chromeStyle.colors.settingsHelp
-                            Accessible.ignored: true
-                        }
-                    }
+                    Accessible.name: binding.chord + " " + binding.title
+                    Accessible.description: binding.when
                 }
             }
         },
@@ -432,16 +406,84 @@ SettingsGroupsPage {
                     wrapMode: Text.Wrap
                     textFormat: Text.PlainText
                 }
-                Button {
+                KitButton {
                     objectName: "addHostButton"
                     Layout.alignment: Qt.AlignHCenter
                     enabled: root.editable
                     text: qsTr("Add Host…")
-                    font: chromeStyle.type.body
-                    Accessible.name: text
                     onClicked: root.addHostRequested()
                 }
             }
         }
     ]
+
+    // One row of the key bindings, or their column headers: the chord, the action, when it applies, and
+    // "built-in" for a binding Contour adds where contour.yml binds nothing.
+    component BindingRow: Item {
+        id: bindingRow
+        /// The chord, as shown.
+        property string chord
+        /// What it runs, as shown.
+        property string title
+        /// When it applies, as shown; empty for always.
+        property string when
+        /// Whether it is Contour's own, in effect until contour.yml binds the same chord.
+        property bool builtIn: false
+        /// Whether this is the column headers rather than a binding.
+        property bool header: false
+
+        Layout.fillWidth: true
+        implicitHeight: chromeStyle.settings.row
+
+        // Under the headers, the rule that separates them from the bindings.
+        Rectangle {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.leftMargin: chromeStyle.settings.rowPadding
+            height: chromeStyle.borderWidth
+            visible: bindingRow.header
+            color: chromeStyle.colors.settingsSeparator
+        }
+
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: chromeStyle.settings.rowPadding
+            anchors.rightMargin: chromeStyle.settings.rowPadding
+            spacing: chromeStyle.space.s6
+
+            Label {
+                Layout.preferredWidth: chromeStyle.settings.sidebarWidth
+                text: bindingRow.chord
+                font: bindingRow.header ? chromeStyle.type.footnoteStrong : chromeStyle.type.shortcut
+                color: bindingRow.header ? chromeStyle.colors.settingsHelp : chromeStyle.colors.settingsLabel
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+                Accessible.ignored: true
+            }
+            // The action and when it applies share what the chord leaves, half each.
+            Label {
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                text: bindingRow.title
+                font: bindingRow.header ? chromeStyle.type.footnoteStrong : chromeStyle.type.body
+                color: bindingRow.header ? chromeStyle.colors.settingsHelp : chromeStyle.colors.settingsLabel
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+                Accessible.ignored: true
+            }
+            Label {
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                text: bindingRow.builtIn && bindingRow.when.length === 0 ? qsTr("built-in")
+                      : bindingRow.builtIn ? qsTr("%1 · built-in").arg(bindingRow.when)
+                      : bindingRow.when
+                font: bindingRow.header ? chromeStyle.type.footnoteStrong : chromeStyle.type.footnote
+                color: chromeStyle.colors.settingsHelp
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+                Accessible.ignored: true
+            }
+        }
+    }
 }

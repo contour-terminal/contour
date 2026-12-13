@@ -2785,6 +2785,46 @@ TEST_CASE("UiStyleProvider: the command palette's inks read on every row, appear
     }
 }
 
+TEST_CASE("UiStyleProvider publishes the Settings sidebar's icons per row", "[contour][uistyle][settings]")
+{
+    using contour::config::ChromeStyle;
+    using contour::window::chromeInputsFor;
+    using contour::window::UiStyleProvider;
+    auto const font = QGuiApplication::font();
+    auto const iconOf = [](UiStyleProvider const& provider, contour::window::SettingsIcon icon) {
+        auto* layout = provider.property("layout").value<QObject*>();
+        auto result = QVariantMap {};
+        QMetaObject::invokeMethod(
+            layout, "settingsIcon", Q_RETURN_ARG(QVariantMap, result), Q_ARG(int, static_cast<int>(icon)));
+        return result;
+    };
+    using contour::window::SettingsIcon;
+
+    // macOS: the bundled SF-shaped icon, nothing for a theme, no glyph.
+    auto const mac = UiStyleProvider(chromeInputsFor(ChromeStyle::MacOS, font));
+    CHECK(iconOf(mac, SettingsIcon::Gear).value("source").toString()
+          == QStringLiteral("qrc:/contour/icons/settings-general-symbolic.svg"));
+    CHECK(iconOf(mac, SettingsIcon::Gear).value("glyph").toString().isEmpty());
+    CHECK(mac.property("layout").value<QObject*>()->property("settingsAddIcon").toMap().value("source")
+          == QStringLiteral("qrc:/contour/icons/settings-add-symbolic.svg"));
+    // The Linux header bar: the theme's icon first.
+    auto const header = UiStyleProvider(chromeInputsFor(ChromeStyle::ContourLinux, font));
+    CHECK(iconOf(header, SettingsIcon::Keyboard).value("name").toString()
+          == QStringLiteral("input-keyboard-symbolic"));
+    // The Terminal row: a glyph in a cell, no icon.
+    auto const terminal = UiStyleProvider(chromeInputsFor(ChromeStyle::Terminal, font));
+    CHECK(iconOf(terminal, SettingsIcon::Keyboard).value("source").toString().isEmpty());
+    CHECK(!iconOf(terminal, SettingsIcon::Keyboard).value("glyph").toString().isEmpty());
+    CHECK(terminal.property("layout").value<QObject*>()->property("settingsMoreIcon").toMap().value("glyph")
+          == QStringLiteral("…"));
+    // An icon out of range draws nothing.
+    auto* layout = mac.property("layout").value<QObject*>();
+    auto none = QVariantMap {};
+    QMetaObject::invokeMethod(layout, "settingsIcon", Q_RETURN_ARG(QVariantMap, none), Q_ARG(int, 99));
+    CHECK(none.value("source").toString().isEmpty());
+    CHECK(none.value("glyph").toString().isEmpty());
+}
+
 TEST_CASE("UiStyleProvider publishes the find bar's tokens and placement", "[contour][uistyle]")
 {
     using contour::config::ChromeStyle;

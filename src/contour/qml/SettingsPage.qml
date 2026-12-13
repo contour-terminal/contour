@@ -73,6 +73,11 @@ Rectangle {
         "statusline": qsTr("Status Line")
     })
 
+    /// Gives the sidebar's search field the keyboard focus: where it stands when the window opens.
+    function focusSearch() {
+        sidebar.focusSearch();
+    }
+
     /// Opens the page @p id names.
     /// @return Whether it opened it: a page or a profile this release does not know leaves the page as it is.
     function openPage(id) {
@@ -352,7 +357,9 @@ Rectangle {
 
                 RowLayout {
                     anchors.fill: parent
-                    anchors.leftMargin: chromeStyle.space.s8
+                    // The title starts where the page's group titles and rows do (SettingsGroupsPage.textInset).
+                    anchors.leftMargin: pageLoader.item && pageLoader.item.textInset !== undefined
+                                        ? pageLoader.item.textInset : chromeStyle.space.s8
                     anchors.rightMargin: chromeStyle.space.s8
                     spacing: chromeStyle.space.s6
 
@@ -389,24 +396,22 @@ Rectangle {
                     }
 
                     // A host's page opens a window attached to it, as Attach to Host does.
-                    Button {
+                    KitButton {
                         objectName: "attachHostButton"
                         visible: root._isHostPage
                         enabled: root.controller !== null && root.controller.hostAttachable
                         text: qsTr("Attach")
-                        font: chromeStyle.type.body
                         Accessible.name: qsTr("Attach to %1").arg(root._hostName)
                         onClicked: root.controller.requestAttachHost(root._hostName)
                     }
 
-                    // Every change applies as it is made; this puts back what the session changed.
-                    Button {
+                    // Every change applies as it is made; this puts back what the session changed. With
+                    // nothing changed it is dimmed and takes no press.
+                    KitButton {
                         objectName: "revertChangesButton"
                         visible: !root._locked
                         enabled: root.controller !== null && root.controller.hasChanges
                         text: qsTr("Revert Changes")
-                        font: chromeStyle.type.body
-                        Accessible.name: text
                         onClicked: root.controller.revertChanges()
                     }
 

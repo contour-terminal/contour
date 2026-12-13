@@ -6,6 +6,7 @@
 // disk exactly as the production apply does. So a test exercises the whole stack (controller → store →
 // loader), not a mock of it.
 
+#include <contour/command/Shortcut.hpp>
 #include <contour/config/Config.hpp>
 #include <contour/config/ConfigEnum.hpp>
 #include <contour/config/GlobalOverrides.hpp>
@@ -20,6 +21,7 @@
 #include <contour/window/SettingsController.hpp>
 #include <contour/window/SettingsControls.hpp>
 #include <contour/window/SettingsFields.hpp>
+#include <contour/window/SettingsPlatformNotes.hpp>
 #include <contour/window/SettingsSections.hpp>
 #include <contour/window/ShellIntegrationOffer.hpp>
 
@@ -525,6 +527,44 @@ TEST_CASE("SettingsFields: every global group row names a real key", "[settings]
         INFO("group row " << row.key);
         CHECK(named);
     }
+}
+
+TEST_CASE("SettingsFields: every platform help note names a row", "[settings]")
+{
+    // A note for a key no row has would never be shown.
+    auto const& descriptors = window::fields::globalFieldDescriptors();
+    for (auto const& note: window::PlatformHelpNotes)
+    {
+        INFO("note for " << note.key);
+        CHECK(std::ranges::any_of(
+            descriptors, [&](auto const& descriptor) { return descriptor.key.toStdString() == note.key; }));
+    }
+}
+
+TEST_CASE("SettingsController: a row's help names only the platform it runs on", "[settings]")
+{
+    // The fixture's host is a Linux desktop: no Dock, no Spotlight, no Windows default.
+    auto fx = Fixture(BasicConfig);
+    auto const help = [&](char const* key) {
+        return rowWithKey(fx.controller->globalFields(), key).value("help").toString();
+    };
+    CHECK(!help("connect_picker_on_start").contains(QStringLiteral("Spotlight")));
+    CHECK(help("connect_picker_on_start").contains(QStringLiteral("application launcher")));
+    CHECK(!help("remember_window_position").contains(QStringLiteral("Windows")));
+    CHECK(help("snap_to_rows").contains(QStringLiteral("Wayland")));
+    CHECK(!help("secure_input").contains(QStringLiteral("macOS")));
+    // Search reads the same help.
+    auto const found = fx.controller->searchSettings(QStringLiteral("Spotlight"));
+    CHECK(found.isEmpty());
+}
+
+TEST_CASE("SettingsController: a fresh controller has no changes to revert", "[settings]")
+{
+    auto fx = Fixture(BasicConfig);
+    CHECK_FALSE(fx.controller->hasChanges());
+    // Opening a profile, a host page or the globals is no change.
+    fx.controller->editProfile(QStringLiteral("main"));
+    CHECK_FALSE(fx.controller->hasChanges());
 }
 
 TEST_CASE("SettingsController: the app's own override is judged by settings.yml alone", "[settings]")
@@ -1891,6 +1931,43 @@ TEST_CASE("SettingsController: exposes the configured keybindings read-only", "[
     CHECK(!first.value("action").toString().isEmpty());
 }
 
+TEST_CASE("SettingsController: a keybinding is shown as a reader reads it, not as contour.yml spells it",
+          "[settings]")
+{
+    auto fx = Fixture("default_profile: main\n"
+                      "profiles:\n"
+                      "    main:\n"
+                      "        shell: /bin/sh\n"
+                      "input_mapping:\n"
+                      "    - { mods: [Shift], key: DownArrow, mode: '~AltScreen', action: ScrollOneDown }\n"
+                      "    - { mods: [Control], mouse: Left, action: FollowHyperlink }\n");
+    auto const rowOf = [&](QString const& action) {
+        for (auto const& raw: fx.controller->keybindings())
+            if (raw.toMap().value("action").toString() == action)
+                return raw.toMap();
+        return QVariantMap {};
+    };
+    auto const scroll = rowOf(QStringLiteral("ScrollOneDown"));
+    REQUIRE(!scroll.isEmpty());
+    // The chord as the command palette spells it on this keyboard's platform.
+    auto const style = command::shortcutStyleFor(fx.cfg.keyboardPlatformKind);
+    CHECK(scroll.value("chord").toString().toStdString()
+          == command::shortcutText(vtbackend::Modifiers { vtbackend::Modifier::Shift },
+                                   command::ShortcutInput { vtbackend::Key::DownArrow },
+                                   style));
+    // The action by its command title, the mode in words.
+    CHECK(scroll.value("title").toString() == QStringLiteral("Scroll One Down"));
+    CHECK(scroll.value("when").toString() == QStringLiteral("Not in a full-screen app"));
+    // contour.yml's own spelling stays beside it.
+    CHECK(scroll.value("trigger").toString() == QStringLiteral("Shift+DownArrow"));
+    CHECK(scroll.value("mode").toString().contains(QStringLiteral("AltScreen")));
+
+    auto const follow = rowOf(QStringLiteral("FollowHyperlink"));
+    REQUIRE(!follow.isEmpty());
+    CHECK(follow.value("chord").toString().endsWith(QStringLiteral("Left Click")));
+    CHECK(follow.value("when").toString().isEmpty());
+}
+
 TEST_CASE("SettingsController: a keybinding's trigger names its click count and its whole character",
           "[settings][semanticblocks]")
 {
@@ -2185,7 +2262,6 @@ TEST_CASE("SettingsController: profile fields are grouped for the settings page"
         auto const group = row.value("groupTitle").toString();
         INFO("field: " << row.value("key").toString().toStdString());
         CHECK(!group.isEmpty()); // every field belongs to a section
-        CHECK(!row.value("groupGlyph").toString().isEmpty());
         if (!groups.contains(group))
             groups.push_back(group);
     }

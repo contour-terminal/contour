@@ -47,8 +47,9 @@ Item {
     // The row keeps a gap above and below its text, and a padding at each side.
     readonly property real _textInset: 2 * chromeStyle.space.s3
     readonly property real _sidePadding: 2 * chromeStyle.settings.rowPadding
-    // A text field is as wide as this many number fields.
+    // A text field is as wide as this many number fields, and grows to fit its text up to the second count.
     readonly property int _textFieldWidths: 2
+    readonly property int _textFieldMaxWidths: 3
     readonly property bool _hasHelp: root._data.help !== undefined && root._data.help.length > 0
     readonly property bool _separateCards: chromeStyle.settingsTraits.rows === chromeStyle.settingsTraits.separateCards
     readonly property string _controlName: root._data.controlName !== undefined ? root._data.controlName : "textField"
@@ -313,7 +314,9 @@ Item {
         id: textControl
         Rectangle {
             id: box
-            implicitWidth: chromeStyle.settings.stepperField * root._textFieldWidths
+            implicitWidth: Math.min(Math.max(chromeStyle.settings.stepperField * root._textFieldWidths,
+                                             entry.contentWidth + entry.leftPadding + entry.rightPadding),
+                                    chromeStyle.settings.stepperField * root._textFieldMaxWidths)
             implicitHeight: chromeStyle.settings.control
             radius: chromeStyle.radii.control
             color: chromeStyle.colors.controlFill
@@ -336,6 +339,11 @@ Item {
                 selectByMouse: true
                 text: root._data.value === undefined || root._data.value === null ? "" : String(root._data.value)
                 Accessible.ignored: true
+                // At rest the field shows its text from the start, not scrolled to the end where setting the
+                // text leaves the caret: a long value (the word delimiters) reads from its first character.
+                Component.onCompleted: entry.cursorPosition = 0
+                onTextChanged: if (!entry.activeFocus) entry.cursorPosition = 0
+                onActiveFocusChanged: if (!entry.activeFocus) entry.cursorPosition = 0
                 Keys.onEscapePressed: {
                     entry.text = Qt.binding(() => root._data.value === undefined ? "" : String(root._data.value));
                     entry.focus = false;
@@ -476,7 +484,7 @@ Item {
             RowLayout {
                 Layout.alignment: Qt.AlignRight
                 visible: root.editable
-                Button {
+                KitButton {
                     text: qsTr("Cancel")
                     visible: editor.editingName.length > 0
                     onClicked: {
@@ -485,7 +493,7 @@ Item {
                         valueInput.clear();
                     }
                 }
-                Button {
+                KitButton {
                     objectName: "settingsEnvironmentApply"
                     text: editor.editingName.length > 0 ? qsTr("Save variable") : qsTr("Add variable")
                     enabled: nameInput.text.trim().length > 0 && !nameInput.text.includes("=")
@@ -528,7 +536,7 @@ Item {
             Loader {
                 sourceComponent: textControl
             }
-            Button {
+            KitButton {
                 objectName: "chooseButton:" + root._data.key
                 visible: root._data.canChoose === true
                 enabled: root.editable

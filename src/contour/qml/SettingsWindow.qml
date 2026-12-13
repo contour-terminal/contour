@@ -24,6 +24,10 @@ ThemedWindow
     // No `color:` binding: an ApplicationWindow keeps its colour and palette.window in step already, and
     // binding one to the other is a binding loop. ThemedWindow's palette paints the background.
 
+    // Opened, the window takes typing at once: the focus is in the search field, as System Settings' is, so a
+    // letter searches and the arrows move between the pages.
+    onVisibleChanged: if (visible) settingsPage.focusSearch()
+
     minimumWidth: chromeStyle.size.settingsMinWidth
     minimumHeight: chromeStyle.size.settingsMinHeight
 
