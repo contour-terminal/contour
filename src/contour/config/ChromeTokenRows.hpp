@@ -824,6 +824,7 @@ namespace detail
                     .settings = SettingsLayout::InsetGrouped,
                     .headerBar = HeaderBarArrangement::Band,
                     .findBarButtons = FindBarButtonFace::BundledIcon,
+                    .settingsIcons = SettingsIconFace::BundledIcon,
                     .sidebar = SidebarLook::SourceList },
         .tint = { .tabPercent = 20 },
         .colors = NativeColors,
@@ -965,6 +966,7 @@ namespace detail
                     .settings = SettingsLayout::Cards,
                     .headerBar = HeaderBarArrangement::Band,
                     .findBarButtons = FindBarButtonFace::BundledIcon,
+                    .settingsIcons = SettingsIconFace::BundledIcon,
                     .sidebar = SidebarLook::NavigationPane },
         .tint = { .tabPercent = 20 },
         .colors = FluentColors,
@@ -1108,6 +1110,7 @@ namespace detail
                     .tabClose = TabCloseMark::SymbolicIcon,
                     // The theme's own icons, as the header bar's items draw theirs.
                     .findBarButtons = FindBarButtonFace::ThemedIcon,
+                    .settingsIcons = SettingsIconFace::ThemedIcon,
                     .sidebar = SidebarLook::HeaderPane },
         .tint = { .tabPercent = 20 },
         .colors = LinuxColors,

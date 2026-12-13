@@ -67,6 +67,8 @@ struct SettingsControllerServices
     SettingsShellServices shell {};
     /// Where this host's menu bar lives: under a global one, the chords it keeps cannot be the hotkey.
     command::MenuBarPlacement menuBar = command::MenuBarPlacement::None;
+    /// The platform the window runs on: whose notes the rows' help carries (SettingsPlatformNotes.hpp).
+    config::HostPlatform host = config::HostPlatform::Other;
     /// Runs @p action as a command of the app's own, as the menu bar does: what a host page's Attach
     /// dispatches. Null runs nothing.
     std::function<void(actions::Action const& action)> runAction {};
@@ -118,7 +120,9 @@ class SettingsController: public QObject
 
     /// The key/mouse bindings, read-only: the configured ones, then each enabled built-in fallback that no
     /// configured binding shadows. One QVariantMap per binding { trigger, action (every action it runs,
-    /// comma-separated), mode, builtIn }. Editing bindings stays in contour.yml for now (this is a viewer).
+    /// comma-separated), mode } as contour.yml spells them, { chord, title, when } as the page shows them
+    /// (the chord as this keyboard's platform spells it, the command titles, the modes in words), and
+    /// builtIn. Editing bindings stays in contour.yml for now (this is a viewer).
     Q_PROPERTY(QVariantList keybindings READ keybindings NOTIFY changed)
 
     /// The editable global (application-scope) settings: one QVariantMap per field
@@ -141,7 +145,8 @@ class SettingsController: public QObject
     /// The sidebar's rows: the sections { kind: "section", id, title, icon }, the Profiles section followed
     /// by one row per profile { kind: "profile", name, origin, editable, isDefault, tabColor ("#rrggbb", or
     /// empty for none) } and the Hosts section by one row per host (@ref hosts, with kind: "host"), then {
-    /// kind: "edit", title: "Edit contour.yml…" }.
+    /// kind: "edit", title: "Edit contour.yml…", icon }. Every row carries its depth: 0 for a section and
+    /// "Edit contour.yml…", 1 for a profile or a host, beneath its section. An icon is a SettingsIcon.
     Q_PROPERTY(QVariantList sidebar READ sidebar NOTIFY changed)
 
     /// The Shell Integration page's Install rows, one QVariantMap per shell listed on the host
@@ -159,8 +164,8 @@ class SettingsController: public QObject
     Q_PROPERTY(bool hasChanges READ hasChanges NOTIFY changesChanged)
 
     /// The scalar fields of the profile currently being edited: one QVariantMap per field
-    /// { key, label, help, type ("bool"|"int"|"double"|"string"), group (a SettingsGroup), groupTitle,
-    /// groupGlyph, value }. Empty when nothing is open.
+    /// { key, label, help, type ("bool"|"int"|"double"|"string"), group (a SettingsGroup), groupTitle, value
+    /// }. Empty when nothing is open.
     Q_PROPERTY(QVariantList profileFields READ profileFields NOTIFY draftChanged)
 
     /// The link patterns of the profile draft: the built-ins first, in table order, then the profile's own,
@@ -804,6 +809,9 @@ class SettingsController: public QObject
     /// Opens @p profile as the editable draft named @p name, staged as a new side file.
     [[nodiscard]] std::expected<QString, config::SettingsError> openNewProfile(
         std::string const& name, config::TerminalProfile profile);
+
+    /// Row @p key's help as this host shows it: @p help, then the host's note (window::helpOnPlatform).
+    [[nodiscard]] QString helpFor(QString const& key, QString const& help) const;
 
     /// Whether a draft is open, and whether it may be edited.
     enum class DraftAccess : uint8_t

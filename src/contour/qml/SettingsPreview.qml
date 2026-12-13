@@ -4,8 +4,9 @@
 //
 // The terminal is the SettingsPreview's own session (window/SettingsPreview.hpp), which follows the
 // controller's drafts, so every change shows here before it is written. It takes no input: it is disabled,
-// out of the Tab order, and a screen reader hears one picture named by the caption. Without a preview (the
-// snapshot scene has none) the frame shows empty and nothing is printed.
+// out of the Tab order, and a screen reader hears one picture named by the caption. Without a preview (a host
+// that runs no preview session, as the snapshot scene) there is nothing to show: the frame is not drawn,
+// rather than drawn empty, and only the caption row's buttons remain.
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -22,10 +23,17 @@ Column {
     property bool statusLine: false
     /// What sits at the caption's trailing edge: the page's buttons for the profile.
     property alias trailing: trailingRow.data
+    /// Whether the page shows buttons at the caption's trailing edge: then the caption row stays without a
+    /// preview, where the hero is otherwise not shown at all.
+    property bool trailingShown: false
+
+    // Whether there is a preview to show.
+    readonly property bool _previewed: root.preview !== null && root.preview !== undefined
 
     // The frame is the style's width, or the whole page's where the style gives none.
     readonly property bool _fixedWidth: chromeStyle.settings.previewWidth > 0
 
+    visible: root._previewed || root.trailingShown
     spacing: chromeStyle.space.s3
 
     // Shown again whenever the page opens another profile.
@@ -45,6 +53,7 @@ Column {
     Rectangle {
         id: frame
         objectName: "settingsPreview"
+        visible: root._previewed
         width: root._fixedWidth ? Math.min(chromeStyle.settings.previewWidth, root.width) : root.width
         height: chromeStyle.settings.previewHeight
         radius: chromeStyle.settings.previewRadius

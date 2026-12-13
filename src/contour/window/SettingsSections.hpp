@@ -79,7 +79,7 @@ enum class SettingsGroup : uint8_t
 /// How many groups there are.
 inline constexpr std::size_t SettingsGroupCount = static_cast<std::size_t>(SettingsGroup::HostSessions) + 1;
 
-/// The icon a sidebar row shows.
+/// An icon of the Settings sidebar: a row's, or a footer button's.
 enum class SettingsIcon : uint8_t
 {
     Gear = 0,
@@ -90,6 +90,9 @@ enum class SettingsIcon : uint8_t
     Document,
     Network,
     Tabs,
+    Add,    ///< The footer's "+": add a profile or a host.
+    Remove, ///< The footer's "−": remove the selected one.
+    More,   ///< The footer's "…": more about the selected one.
 };
 
 /// One section of the sidebar.
@@ -361,5 +364,7 @@ static_assert(
 
 /// The sidebar's last entry, which opens contour.yml in the OS's editor.
 inline constexpr std::string_view EditConfigEntryTitle = "Edit contour.yml…";
+/// The icon of "Edit contour.yml…", a row beside the sections'.
+inline constexpr SettingsIcon EditConfigEntryIcon = SettingsIcon::Document;
 
 } // namespace contour::window

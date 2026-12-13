@@ -300,7 +300,10 @@ TEST_CASE("the Settings window takes the keyboard focus", "[contour][gui][qml][s
     auto& settings = fx.show();
 
     REQUIRE(QTest::qWaitForWindowActive(&settings));
-    CHECK(fx.page().hasActiveFocus());
+    // In the sidebar's search field: a letter typed searches, an arrow moves between the pages.
+    auto const* search = fx.page().findChild<QQuickItem*>("settingsSearchField");
+    REQUIRE(search != nullptr);
+    CHECK(search->hasActiveFocus());
 
     CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
 }

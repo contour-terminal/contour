@@ -41,6 +41,7 @@
 #include <contour/window/HeaderBarLayout.hpp>
 #include <contour/window/HostChipState.hpp>
 #include <contour/window/PickerAccessory.hpp>
+#include <contour/window/SettingsIcons.hpp>
 #include <contour/window/SidebarControls.hpp>
 #include <contour/window/StickyHeaderPlacement.hpp>
 #include <contour/window/TabBadge.hpp>
@@ -2166,6 +2167,12 @@ namespace
     for (auto const& icon: contour::config::FindBarButtonIcons)
         if (auto const url =
                 QString::fromUtf8(icon.bundled.data(), static_cast<qsizetype>(icon.bundled.size()));
+            !icons.contains(url.mid(3)))
+            icons.append(url.mid(3));
+    // The Settings sidebar's rows and footer, by URL too.
+    for (auto const& row: contour::window::SettingsIconFaces)
+        if (auto const url =
+                QString::fromUtf8(row.icon.bundled.data(), static_cast<qsizetype>(row.icon.bundled.size()));
             !icons.contains(url.mid(3)))
             icons.append(url.mid(3));
     // The secure-input lock names its icon in SecureInputLock.qml, not in a table.

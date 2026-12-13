@@ -1246,6 +1246,8 @@ class ChromeSnapshotScene
                                            };
                                        },
                                    .homeDirectory = SnapshotHomeDirectory },
+                        // The row's platform: its help names that platform's launchers, not this machine's.
+                        .host = variantHost(_variant),
                     },
                     vtbackend::ColorPreference::Dark);
         }

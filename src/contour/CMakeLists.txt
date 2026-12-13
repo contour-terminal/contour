@@ -323,6 +323,8 @@ if(CONTOUR_FRONTEND_GUI)
         window/SettingsFields.hpp
         window/ProfileRules.hpp
         window/SettingsControls.hpp
+        window/SettingsPlatformNotes.hpp
+        window/SettingsIcons.hpp
         window/SettingsSearch.hpp
         window/ColorContrastReadout.hpp
         window/SettingsSections.hpp
@@ -600,6 +602,7 @@ if(CONTOUR_FRONTEND_GUI)
         qml/KitSwitch.qml
         qml/KitSegmented.qml
         qml/KitStepper.qml
+        qml/KitButton.qml
         qml/KitSlider.qml
         qml/KitPopUp.qml
         qml/KitColorWell.qml
@@ -1879,6 +1882,8 @@ if(CONTOUR_TESTING)
         window/ProfileRules_test.cpp
         window/SettingsControls_test.cpp
         window/SettingsSearch_test.cpp
+        window/SettingsPlatformNotes_test.cpp
+        window/SettingsIcons_test.cpp
         window/ColorContrastReadout_test.cpp
         window/SettingsSections_test.cpp
         window/HeaderBarLayout_test.cpp

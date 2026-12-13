@@ -50,22 +50,21 @@ SettingsGroupsPage {
             Layout.fillWidth: true
             preview: root.preview
             profileName: root.profileName
+            trailingShown: root._heroButtons
 
             trailing: [
-                Button {
+                KitButton {
                     objectName: "previewDuplicateButton"
                     visible: root._heroButtons
                     text: qsTr("Duplicate")
                     font: chromeStyle.type.footnote
-                    Accessible.name: text
                     onClicked: root.duplicateRequested()
                 },
-                Button {
+                KitButton {
                     objectName: "previewOpenInNewTabButton"
                     visible: root._heroButtons
                     text: qsTr("Open in new tab")
                     font: chromeStyle.type.footnote
-                    Accessible.name: text
                     onClicked: root.openInNewTabRequested()
                 }
             ]

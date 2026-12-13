@@ -56,7 +56,6 @@ struct ProfileFieldGroup
 {
     /// The group: its title and its section are its row of SettingsGroupRows.
     SettingsGroup group = SettingsGroup::ProfileWindow;
-    QString glyph;                              //!< Leading pictograph for the heading.
     std::vector<ProfileFieldDescriptor> fields; //!< The fields shown under it, in order.
 };
 

@@ -242,6 +242,14 @@ inline constexpr std::array<SymbolicIconRef, FindBarButtonCount> FindBarButtonIc
     return {};
 }
 
+/// How the Settings window's sidebar draws its rows' icons.
+enum class SettingsIconFace : uint8_t
+{
+    Glyph = 0,   //!< A glyph in a cell, set as text: the Terminal row's.
+    BundledIcon, //!< The bundled symbolic icons, SF Symbols' and Fluent's shapes.
+    ThemedIcon,  //!< The freedesktop icons by name, the bundled copy where the theme lacks one.
+};
+
 /// Where a tab's fill and label colours come from.
 enum class TabColorSource : uint8_t
 {
@@ -1201,6 +1209,7 @@ struct LayoutTokens
     HeaderBarArrangement headerBar = HeaderBarArrangement::Band; ///< How the window's top row is arranged.
     TabCloseMark tabClose = TabCloseMark::Glyph;                 ///< What a tab's close button shows.
     FindBarButtonFace findBarButtons = FindBarButtonFace::Glyph; ///< How the find bar's buttons are drawn.
+    SettingsIconFace settingsIcons = SettingsIconFace::Glyph;    ///< How Settings' sidebar icons are drawn.
     SidebarLook sidebar = SidebarLook::SourceList;               ///< How the workspace sidebar looks.
 
     [[nodiscard]] bool operator==(LayoutTokens const&) const = default;

@@ -4054,6 +4054,7 @@ window::SettingsController& ContourGuiApp::settingsController()
                            .host = _shellHostPlatform,
                            .homeDirectory = core::pathFromTrustedUtf8(QDir::homePath().toStdString()) },
                 .menuBar = _menuBarPlacement,
+                .host = _hostPlatform,
                 // A host page's Attach runs as the menu bar's commands do: in the window the app would use.
                 .runAction =
                     [this](actions::Action const& action) {
