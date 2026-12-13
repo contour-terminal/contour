@@ -24,13 +24,10 @@ from __future__ import annotations
 import argparse
 import re
 import sys
-from pathlib import Path
 
 # Python puts this script's directory first on sys.path, so the shared helper imports as a sibling.
-from qml_lint import code_lines
+from qml_lint import REPO_ROOT, code_lines, iter_qml_files
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-SCAN_ROOTS = (Path("src/contour/qml"), Path("src/contour/styles"))
 BASELINE = REPO_ROOT / "scripts" / "qml-size-literal-baseline.txt"
 
 SIZE_PROPERTIES = frozenset(
@@ -125,11 +122,7 @@ def compare(counts: dict[str, int], baseline: dict[str, int]) -> list[str]:
 
 
 def read_tree() -> dict[str, str]:
-    return {
-        path.relative_to(REPO_ROOT).as_posix(): path.read_text(encoding="utf-8")
-        for root in SCAN_ROOTS
-        for path in sorted((REPO_ROOT / root).rglob("*.qml"))
-    }
+    return {relative: path.read_text(encoding="utf-8") for relative, path in iter_qml_files()}
 
 
 def format_baseline(counts: dict[str, int]) -> str:

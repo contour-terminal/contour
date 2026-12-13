@@ -21,13 +21,9 @@ from __future__ import annotations
 import argparse
 import re
 import sys
-from pathlib import Path
 
 # Python puts this script's directory first on sys.path, so the shared helper imports as a sibling.
-from qml_lint import code_lines
-
-REPO_ROOT = Path(__file__).resolve().parent.parent
-SCAN_ROOTS = (Path("src/contour/qml"), Path("src/contour/styles"))
+from qml_lint import code_lines, iter_qml_files, run_self_test
 
 FAMILY_ASSIGNMENT = re.compile(r"""\b\w*[Ff]amily\s*:\s*(?:"[^"]|'[^'])""")
 GENERIC_FAMILY = re.compile(r"""["'](?:monospace|sans-serif|serif)["']""", re.IGNORECASE)
@@ -45,12 +41,10 @@ def offences(text: str) -> list[tuple[int, str]]:
 
 def check_tree() -> int:
     failures = 0
-    for root in SCAN_ROOTS:
-        for path in sorted((REPO_ROOT / root).rglob("*.qml")):
-            relative = path.relative_to(REPO_ROOT).as_posix()
-            for number, line in offences(path.read_text(encoding="utf-8")):
-                failures += 1
-                print(f"{relative}:{number}: font family literal: {line.strip()}")
+    for relative, path in iter_qml_files():
+        for number, line in offences(path.read_text(encoding="utf-8")):
+            failures += 1
+            print(f"{relative}:{number}: font family literal: {line.strip()}")
     if failures:
         print(
             f"check-qml-fonts: {failures} font family literal(s). Take the face from chromeStyle.type "
@@ -77,14 +71,7 @@ def self_test() -> int:
         ('// font.family: "monospace"', False, "family in a comment"),
         ('text: qsTr("a monospace face")', False, "the word inside a longer string"),
     ]
-    failures = [description for source, expected, description in cases if bool(offences(source)) != expected]
-    for description in failures:
-        print(f"check-qml-fonts self-test: FAILED: {description}", file=sys.stderr)
-    if failures:
-        print(f"check-qml-fonts self-test: {len(failures)} case(s) failed.", file=sys.stderr)
-        return 1
-    print(f"check-qml-fonts self-test: {len(cases)} cases OK.")
-    return 0
+    return run_self_test("check-qml-fonts", cases, lambda source: bool(offences(source)))
 
 
 def main() -> int:
