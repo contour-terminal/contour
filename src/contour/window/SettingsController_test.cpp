@@ -2886,12 +2886,24 @@ profiles:
     CHECK(row.value("optionLabels").toStringList().last() == "Unavailable GPU (1002:7340)");
 }
 
-TEST_CASE("SettingsController: a hand-listed enum row labels each option with its value", "[settings]")
+TEST_CASE("SettingsController: a hand-listed enum row labels its options in words", "[settings]")
 {
     auto fx = Fixture(BasicConfig);
     fx.controller->editProfile("main");
-    auto const row = rowWithKey(fx.controller->profileFields(), "pixel_reporting");
-    CHECK(row.value("optionLabels").toStringList() == row.value("options").toStringList());
+    // The tokens stay what is stored; the labels read as the table-backed rows' do, never the config's
+    // lower-case spelling.
+    auto const pixels = rowWithKey(fx.controller->profileFields(), "pixel_reporting");
+    CHECK(pixels.value("options").toStringList() == QStringList { "logical", "device" });
+    CHECK(pixels.value("optionLabels").toStringList() == QStringList { "Logical", "Device" });
+    auto const link = rowWithKey(fx.controller->profileFields(), "hyperlink_decoration_normal");
+    CHECK(link.value("optionLabels").toStringList().contains("Dotted underline"));
+    // A name the rule would misspell carries its own label.
+    CHECK(
+        rowWithKey(fx.controller->profileFields(), "terminal_id").value("optionLabels").toStringList().first()
+        == "VT100");
+    CHECK(
+        rowWithKey(fx.controller->profileFields(), "status_line_display").value("optionLabels").toStringList()
+        == QStringList { "None", "Indicator" });
 }
 
 TEST_CASE("SettingsController: Show links edits hyperlink_decoration.mode", "[settings][links]")
