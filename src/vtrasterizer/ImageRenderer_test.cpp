@@ -375,6 +375,24 @@ TEST_CASE("ImageRenderer.paints the alignment gap in the image's gap colour", "[
     CHECK(gap.color == GapColor);
 }
 
+TEST_CASE("ImageRenderer.leaves a transparent gap to the cell", "[image][renderer]")
+{
+    auto renderTarget = MockRenderTarget {};
+    auto directMappingAllocator = Renderable::DirectMappingAllocator { 0 };
+    auto imageRenderer = ImageRenderer { testGridMetrics, CellSize };
+    imageRenderer.setRenderTarget(renderTarget, directMappingAllocator);
+
+    // The first cell is half gap, the second all of it.
+    auto const image = makeLetterboxedImage(ImageSize { Width(10), Height(10) },
+                                            GridSize { .lines = LineCount(1), .columns = ColumnCount(2) },
+                                            RGBAColor { 0, 0, 0, 0 });
+    renderRow(imageRenderer, image, 2);
+
+    auto& backend = renderTarget.getMockImageBackend();
+    CHECK(backend.quadCommands.size() == 1);
+    CHECK(backend.gapCommands.empty());
+}
+
 TEST_CASE("ImageRenderer.fills a cell that lies wholly in the gap", "[image][renderer]")
 {
     // Such a cell is part of the image's span and was painted gap-coloured edge to edge; returning
