@@ -8,6 +8,7 @@
 #include <contour/window/FindBarPlacement.hpp>
 #include <contour/window/PaneState.hpp>
 #include <contour/window/ShellIntegrationOffer.hpp>
+#include <contour/window/StickyHeaderPlacement.hpp>
 
 #include <QtCore/QList>
 #include <QtCore/QObject>
@@ -245,8 +246,24 @@ class MockSession: public QObject
     /// Counts the clicks on the sticky header's jump link.
     Q_INVOKABLE void jumpToStickyHeader() { ++stickyJumps; }
 
-    /// Records where the card says the sticky header lives, as window::StickyHeaderHost values.
-    Q_INVOKABLE void setStickyHeaderHost(int host) { stickyHosts.push_back(host); }
+    /// Keeps a sticky header as TerminalSession does: stickyHeader() publishes it, its `host` key set, while
+    /// the card puts it in the chrome (a pane header or the title band), and withholds it while the grid
+    /// draws it -- decided again on every setStickyHeaderHost(), so a host the card announces only once the
+    /// panes are laid out still gets the header.
+    /// @param header The header's keys, without `host`.
+    void keepStickyHeader(QVariantMap header)
+    {
+        _keptStickyHeader = std::move(header);
+        publishKeptStickyHeader();
+    }
+
+    /// Records where the card says the sticky header lives, as window::StickyHeaderHost values, and
+    /// republishes a header keepStickyHeader() kept.
+    Q_INVOKABLE void setStickyHeaderHost(int host)
+    {
+        stickyHosts.push_back(host);
+        publishKeptStickyHeader();
+    }
 
     int blockActionOpens = 0;     ///< How often the ⋯ button asked for the block menu.
     int stickyJumps = 0;          ///< How often the jump link was clicked.
@@ -683,6 +700,7 @@ class MockSession: public QObject
     qulonglong _hoveredCommandBlock = 0;
     qulonglong _focusedCommandBlock = 0;
     QVariantMap _stickyHeader;
+    QVariantMap _keptStickyHeader; ///< What keepStickyHeader() kept; empty for none.
     QVariantList _scrollbarMarks;
     QVariantList _scrollbarMarkColors;
     QColor _background;
@@ -709,6 +727,23 @@ class MockSession: public QObject
     QString _cardError;
     QString _cardNote;
     QString _fontFamily = QStringLiteral("Monospace"); ///< The card's line is set in it.
+
+    /// Publishes the kept sticky header for the last host the card announced, or none for the grid.
+    void publishKeptStickyHeader()
+    {
+        if (_keptStickyHeader.isEmpty())
+            return;
+        auto const host =
+            stickyHosts.empty() ? static_cast<int>(window::StickyHeaderHost::Grid) : stickyHosts.back();
+        if (host == static_cast<int>(window::StickyHeaderHost::Grid))
+        {
+            setStickyHeader({});
+            return;
+        }
+        auto header = _keptStickyHeader;
+        header.insert(QStringLiteral("host"), host);
+        setStickyHeader(std::move(header));
+    }
 
     /// One column of the current stage's CardStageRows row.
     [[nodiscard]] QString cardWords(std::string_view window::CardStageRow::* column) const

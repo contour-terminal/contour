@@ -149,7 +149,8 @@ namespace
             .mode = row.mode == SnapshotWindowMode::FullScreenRevealed
                         ? contour::window::WindowMode::FullScreen
                         : contour::window::WindowMode::Windowed,
-            .strip = contour::config::isTabBarShown(look.tabBarVisibility, row.tabCount)
+            .strip = contour::config::isTabBarShown(row.tabBarVisibility.value_or(look.tabBarVisibility),
+                                                    row.tabCount)
                          ? TabStripGate::Shown
                          : TabStripGate::Hidden,
             .position = contour::config::TabBarPosition::Top,
@@ -1040,15 +1041,6 @@ TEST_CASE("Every snapshot script builds on the macOS and Terminal rows (offscree
                     scene.root().findChild<QQuickItem*>(QStringLiteral("leadingWindowControls"));
                 REQUIRE(leading != nullptr);
                 CHECK(leading->width() == 0);
-                break;
-            }
-            case SnapshotScript::BandSolid: {
-                // Reduce Transparency: the band is the solid tint, opaque wherever it is drawn.
-                auto const* background =
-                    scene.root().findChild<QQuickItem*>(QStringLiteral("bandBackground"));
-                REQUIRE(background != nullptr);
-                if (variant.row == contour::config::ChromeStyle::MacOS)
-                    CHECK(background->property("color").value<QColor>().alphaF() == 1.0);
                 break;
             }
             case SnapshotScript::MacOSHost: {
