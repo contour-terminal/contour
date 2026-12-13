@@ -209,7 +209,9 @@ ChromeLayoutTokens::ChromeLayoutTokens(config::LayoutTokens tokens, QObject* par
     QObject { parent },
     _tokens { tokens },
     _findBarIcons { iconMaps(tokens.icons, config::FindBarButtonIcons) },
-    _paneActionIcons { paneActionIconsOf(tokens.icons) },
+    // Parentheses, not braces: a braced QVariantList from a QVariantList can take the initializer_list
+    // constructor, and QVariant wraps a list, which leaves one element holding the four.
+    _paneActionIcons(paneActionIconsOf(tokens.icons)),
     _popUpCaretIcon { iconMap(config::iconUnderFace(tokens.icons, config::PopUpCaretIcon)) },
     _checkMarkIcon { iconMap(config::checkMarkIcon(tokens.icons)) },
     _settingsIcons { settingsIconsOf(tokens.icons) }
