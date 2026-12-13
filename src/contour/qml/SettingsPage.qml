@@ -176,17 +176,17 @@ Rectangle {
             root.currentPage = "profile:" + root.controller.editingProfile;
     }
 
-    /// Opens the page a section's link, or a search result for one, names.
-    /// @param target A link's target, as `controller.sections` and the search results spell it.
-    function openLink(target) {
-        if (target === "default-profile-status-line")
-            root.openPage("profile:" + root.controller.defaultProfile + ":statusline");
+    /// Opens the default profile's sub-page a section's link, or a search result for one, names.
+    /// @param subpage A link's `subpage`, as `controller.sections` and the search results carry it.
+    function openLink(subpage) {
+        if (subpage.length > 0)
+            root.openPage("profile:" + root.controller.defaultProfile + ":" + subpage);
     }
 
     /// Opens a search result's page and shows its row.
     function openResult(result) {
         if (result.target !== undefined) {
-            root.openLink(result.target);
+            root.openLink(result.subpage);
             return;
         }
         if (result.scope === "profile") {
@@ -506,7 +506,7 @@ Rectangle {
             controller: root.controller
             sectionId: root._kind === "section" ? root._parts[1] : "general"
             onProfileRequested: name => root.openPage("profile:" + name)
-            onLinkRequested: target => root.openLink(target)
+            onLinkRequested: subpage => root.openLink(subpage)
             onHostRequested: name => root.openPage("host:" + name)
             onAddHostRequested: {
                 root.controller.addHost();

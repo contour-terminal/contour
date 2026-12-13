@@ -18,8 +18,8 @@ SettingsGroupsPage {
 
     /// A profile row was asked to open its page.
     signal profileRequested(string name)
-    /// A link to a page of its own was asked to open; @p target is the link's id.
-    signal linkRequested(string target)
+    /// A link to a page of its own was asked to open; @p subpage is the default profile's sub-page it names.
+    signal linkRequested(string subpage)
     /// A host row was asked to open its page.
     signal hostRequested(string name)
     /// "Add Host…" was pressed.
@@ -211,10 +211,10 @@ SettingsGroupsPage {
 
                     Accessible.role: Accessible.Button
                     Accessible.name: link.modelData.title
-                    Accessible.onPressAction: root.linkRequested(link.modelData.target)
+                    Accessible.onPressAction: root.linkRequested(link.modelData.subpage)
 
-                    Keys.onReturnPressed: root.linkRequested(link.modelData.target)
-                    Keys.onSpacePressed: root.linkRequested(link.modelData.target)
+                    Keys.onReturnPressed: root.linkRequested(link.modelData.subpage)
+                    Keys.onSpacePressed: root.linkRequested(link.modelData.subpage)
 
                     contentItem: RowLayout {
                         spacing: chromeStyle.space.s5
@@ -237,7 +237,7 @@ SettingsGroupsPage {
                         }
                     }
                     TapHandler {
-                        onTapped: root.linkRequested(link.modelData.target)
+                        onTapped: root.linkRequested(link.modelData.subpage)
                     }
                 }
             }

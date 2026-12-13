@@ -320,12 +320,21 @@ static_assert(
 /// A page that is not a group of fields, which a section's page links to.
 enum class SettingsPageTarget : uint8_t
 {
-    DefaultProfileStatusLine = 0, ///< The status line page of the default profile.
+    DefaultProfileColors = 0, ///< The colour scheme page of the default profile.
+    DefaultProfileStatusLine, ///< The status line page of the default profile.
+    DefaultProfileLinks,      ///< The links page of the default profile.
 };
 
 /// How many page targets there are.
 inline constexpr std::size_t SettingsPageTargetCount =
-    static_cast<std::size_t>(SettingsPageTarget::DefaultProfileStatusLine) + 1;
+    static_cast<std::size_t>(SettingsPageTarget::DefaultProfileLinks) + 1;
+
+/// Where a link to a page is offered.
+enum class SettingsLinkPlacement : uint8_t
+{
+    SectionAndSearch = 0, ///< A row on its section's page, and a search result.
+    SearchOnly,           ///< A search result only: its section's page has nothing to say about it.
+};
 
 /// One link a section's page shows to a page of its own.
 struct SettingsPageLink
@@ -334,14 +343,29 @@ struct SettingsPageLink
     std::string_view title {};                             ///< The link's row title, and what search finds.
     std::string_view id {};                                ///< The target's id, stable across releases.
     SettingsPageTarget target = SettingsPageTarget::DefaultProfileStatusLine; ///< The page it opens.
+    std::string_view subpage {}; ///< The default profile's sub-page it opens (`profile:<name>:<subpage>`).
+    SettingsLinkPlacement placement = SettingsLinkPlacement::SectionAndSearch; ///< Where it is offered.
 };
 
 /// Every link, in enumerator order of its target. Adding a page is adding a row here and an enumerator.
 inline constexpr auto SettingsPageLinks = std::array {
     SettingsPageLink { .section = SettingsSection::Appearance,
+                       .title = "Colors",
+                       .id = "default-profile-colors",
+                       .target = SettingsPageTarget::DefaultProfileColors,
+                       .subpage = "schemes" },
+    SettingsPageLink { .section = SettingsSection::Appearance,
                        .title = "Status Line",
                        .id = "default-profile-status-line",
-                       .target = SettingsPageTarget::DefaultProfileStatusLine },
+                       .target = SettingsPageTarget::DefaultProfileStatusLine,
+                       .subpage = "statusline" },
+    // Found by its name, as the profile page titles it; the Appearance page does not list a profile's links.
+    SettingsPageLink { .section = SettingsSection::Appearance,
+                       .title = "Links",
+                       .id = "default-profile-links",
+                       .target = SettingsPageTarget::DefaultProfileLinks,
+                       .subpage = "links",
+                       .placement = SettingsLinkPlacement::SearchOnly },
 };
 
 static_assert(SettingsPageLinks.size() == SettingsPageTargetCount, "one row per SettingsPageTarget");
@@ -358,8 +382,9 @@ static_assert(
 /// @return The links its page shows, in page order.
 [[nodiscard]] constexpr auto linksOf(SettingsSection section)
 {
-    return SettingsPageLinks
-           | std::views::filter([section](SettingsPageLink const& row) { return row.section == section; });
+    return SettingsPageLinks | std::views::filter([section](SettingsPageLink const& row) {
+               return row.section == section && row.placement == SettingsLinkPlacement::SectionAndSearch;
+           });
 }
 
 /// The sidebar's last entry, which opens contour.yml in the OS's editor.
