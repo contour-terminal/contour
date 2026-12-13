@@ -1273,6 +1273,10 @@ class ChromeLayoutTokens: public QObject
     Q_PROPERTY(QVariantList paneActionIcons READ paneActionIcons CONSTANT)
     // A pop-up button's caret icon, `{ name, source }`: both empty where the row draws its menu glyph.
     Q_PROPERTY(QVariantMap popUpCaretIcon READ popUpCaretIcon CONSTANT)
+    // A lock, `{ name, source, glyph }`: what a banner saying a page is read-only or locked leads with. The
+    // icon's name and source are empty where the row draws glyphs (config::iconUnderFace), the glyph empty
+    // where it draws the icon.
+    Q_PROPERTY(QVariantMap lockIcon READ lockIcon CONSTANT)
     // A ticked check box's mark, `{ name, source }` (config::checkMarkIcon).
     Q_PROPERTY(QVariantMap checkMarkIcon READ checkMarkIcon CONSTANT)
     // The Settings sidebar footer's "+", "−" and "…", as `{ name, source, glyph }` (@ref settingsIcon).
@@ -1440,6 +1444,9 @@ class ChromeLayoutTokens: public QObject
     /// @return A pop-up button's caret icon (@ref popUpCaretIcon).
     [[nodiscard]] QVariantMap popUpCaretIcon() const { return _popUpCaretIcon; }
 
+    /// @return A lock, as a read-only or locked banner leads with it (@ref lockIcon).
+    [[nodiscard]] QVariantMap lockIcon() const { return _lockIcon; }
+
     /// @return A ticked check box's mark (@ref checkMarkIcon).
     [[nodiscard]] QVariantMap checkMarkIcon() const { return _checkMarkIcon; }
 
@@ -1484,6 +1491,7 @@ class ChromeLayoutTokens: public QObject
     std::array<QVariantMap, config::FindBarButtonCount> _findBarIcons; ///< By config::FindBarButton.
     QVariantList _paneActionIcons;                                     ///< By config::PaneHeaderAction.
     QVariantMap _popUpCaretIcon;                                       ///< A pop-up button's caret.
+    QVariantMap _lockIcon;                                             ///< A read-only banner's lock.
     QVariantMap _checkMarkIcon;                                        ///< A ticked check box's mark.
     std::array<QVariantMap, SettingsIconCount> _settingsIcons;         ///< By window::SettingsIcon.
 };

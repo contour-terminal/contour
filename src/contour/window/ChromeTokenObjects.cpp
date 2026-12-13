@@ -166,6 +166,17 @@ namespace
     }
 
     /// @param face How the row draws its icons.
+    /// @return The lock as the row draws it, `{ name, source, glyph }`: config::LockIcon under @p face, and
+    ///         config::LockGlyph where that leaves no icon to draw.
+    [[nodiscard]] QVariantMap lockIconOf(config::IconFace face)
+    {
+        auto const icon = config::iconUnderFace(face, config::LockIcon);
+        auto map = iconMap(icon);
+        map.insert(QStringLiteral("glyph"), icon.bundled.empty() ? toQString(config::LockGlyph) : QString {});
+        return map;
+    }
+
+    /// @param face How the row draws its icons.
     /// @param icons Icons, in their enum's order.
     /// @return Each icon as the row draws it (config::iconUnderFace), in the same order.
     template <std::size_t N>
@@ -213,6 +224,7 @@ ChromeLayoutTokens::ChromeLayoutTokens(config::LayoutTokens tokens, QObject* par
     // constructor, and QVariant wraps a list, which leaves one element holding the four.
     _paneActionIcons(paneActionIconsOf(tokens.icons)),
     _popUpCaretIcon { iconMap(config::iconUnderFace(tokens.icons, config::PopUpCaretIcon)) },
+    _lockIcon { lockIconOf(tokens.icons) },
     _checkMarkIcon { iconMap(config::checkMarkIcon(tokens.icons)) },
     _settingsIcons { settingsIconsOf(tokens.icons) }
 {

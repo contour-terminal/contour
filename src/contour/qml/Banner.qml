@@ -18,8 +18,11 @@ Control {
 
     /// The message. An empty text hides the banner and collapses its height to zero.
     property string text
-    /// The leading glyph.
+    /// The leading glyph, drawn where no icon is given.
     property string glyph: "!"
+    /// The leading icon, `{ name, source, glyph }` as chromeStyle.layout publishes one: its icon where the row
+    /// draws icons, else its own glyph, else @ref glyph.
+    property var icon: ({ name: "", source: "", glyph: "" })
     /// The action button's label. Empty: no action button.
     property string actionText
     /// The dismiss button's label.
@@ -65,12 +68,21 @@ Control {
     contentItem: RowLayout {
         spacing: chromeStyle.space.s5
 
-        Label {
-            objectName: "bannerGlyph"
-            text: root.glyph
+        FontMetrics {
+            id: footnoteMetrics
+            font: chromeStyle.type.footnote
+        }
+
+        IconOrGlyph {
+            iconObjectName: "bannerIcon"
+            glyphObjectName: "bannerGlyph"
+            iconName: root.icon.name
+            iconSource: root.icon.source
+            // As tall as the message's capitals, so the icon sits in its line as the glyph would.
+            iconSize: Math.round(footnoteMetrics.ascent)
+            glyph: root.icon.glyph ? root.icon.glyph : root.glyph
             font: chromeStyle.type.footnote
             color: chromeStyle.colors.bannerGlyph
-            Accessible.ignored: true
         }
 
         Label {

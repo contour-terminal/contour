@@ -1541,6 +1541,40 @@ TEST_CASE("Banner: the Terminal row is the content's height in the scheme's pale
     CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
 }
 
+TEST_CASE("Banner: leads with the row's lock icon where it draws icons, else its glyph (offscreen)",
+          "[contour][gui][qml][kit][banner]")
+{
+    for (auto const [row, drawsIcon]: { std::pair { contour::config::ChromeStyle::ContourLinux, true },
+                                        std::pair { contour::config::ChromeStyle::MacOS, true },
+                                        std::pair { contour::config::ChromeStyle::Terminal, false } })
+    {
+        INFO("row: " << contour::config::chromeStyleName(row));
+        QQmlEngine engine;
+        auto setup = contour::test::defaultChromeSetup();
+        setup.row = row;
+        auto* style = contour::test::installChromeStyle(engine, setup);
+        contour::test::QmlMessageCapture const warnings;
+        auto const lock = style->property("layout").value<QObject*>()->property("lockIcon").toMap();
+        CHECK(lock.value("source").toString().isEmpty() == !drawsIcon);
+
+        auto banner = createBanner(
+            engine, QVariantMap { { "text", QStringLiteral("Defined in contour.yml") }, { "icon", lock } });
+        auto* item = qobject_cast<QQuickItem*>(banner.get());
+        REQUIRE(item != nullptr);
+        auto const* icon = item->findChild<QQuickItem*>(QStringLiteral("bannerIcon"));
+        auto const* glyph = item->findChild<QQuickItem*>(QStringLiteral("bannerGlyph"));
+        REQUIRE(icon != nullptr);
+        REQUIRE(glyph != nullptr);
+        CHECK(icon->isVisible() == drawsIcon);
+        CHECK(glyph->isVisible() == !drawsIcon);
+        if (drawsIcon)
+            CHECK(icon->height() > 0);
+        else // The lock's own glyph, never the banner's default "!".
+            CHECK(glyph->property("text").toString() == QStringLiteral("⊘"));
+        CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
+    }
+}
+
 TEST_CASE("Banner: the Terminal row's text and button labels read on its fill (offscreen)",
           "[contour][gui][qml][kit][banner]")
 {

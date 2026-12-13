@@ -431,7 +431,7 @@ Rectangle {
                 objectName: "lockedBanner"
                 Layout.fillWidth: true
                 dismissible: false
-                glyph: "⚿"
+                icon: chromeStyle.layout.lockIcon
                 text: root._locked ? qsTr("Settings are locked: gui_config_locked is set in contour.yml.") : ""
             }
 
@@ -449,7 +449,7 @@ Rectangle {
                 dismissible: false
                 actionName: "duplicateToEditButton"
                 actionText: qsTr("Duplicate to Edit")
-                glyph: "⚿"
+                icon: chromeStyle.layout.lockIcon
                 text: !_shown ? "" : (_origin && _origin.origin === "builtin")
                                      ? qsTr("Built in · Duplicate to Edit")
                                      : qsTr("Defined in contour.yml · Duplicate to Edit")
