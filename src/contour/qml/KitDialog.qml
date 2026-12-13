@@ -50,8 +50,8 @@ Dialog {
     readonly property int _defaultRole: root.defaultButton === KitDialog.Reject && root.rejectText.length > 0
                                         ? KitDialog.Reject : KitDialog.Accept
 
-    // The buttons, one row per role in the order they stand and take Tab: reject, then accept. A row says what
-    // its button reads and does; how it is drawn follows from whether it is the default (_lookOf).
+    // The buttons, one row per role (_orderedRows puts them in the order they stand). A row says what
+    // its button reads and does; how it is drawn follows from whether it is the default (_prominenceOf).
     readonly property var _buttonRows: [
         { role: KitDialog.Reject, name: "kitDialogReject", text: root.rejectText, statusRole: chromeStyle.statusRunning,
           enabled: true, shown: root.rejectText.length > 0, press: () => root.reject() },
@@ -59,25 +59,22 @@ Dialog {
           enabled: root.acceptEnabled, shown: true, press: () => root.accept() }
     ]
 
-    /// How a button is drawn.
-    enum ButtonLook {
-        Plain,       ///< The style's own button.
-        Filled,      ///< The default: filled in its status colour (the accent for a reject button).
-        RoleInWords  ///< Not the default, but a status role of its own (a destructive Close): the style's button,
-                     ///< its label in that role's hue, as macOS writes a destructive button it does not make
-                     ///< the default.
-    }
+    // The rows in the order their buttons stand, and take Tab: the default at the row's place for it
+    // (chromeStyle.layout.dialogButtonOrder) -- the trailing end on macOS, GNOME and the Terminal row, the
+    // leading end on Windows -- whichever role it is, so every dialog of a row puts its default in one place.
+    readonly property var _orderedRows: chromeStyle.layout.dialogButtonOrder(root._defaultRole)
+                                        .map(role => root._buttonRows.find(row => row.role === role))
 
-    function _lookOf(row) {
-        if (row.role === root._defaultRole)
-            return KitDialog.Filled;
-        return row.statusRole !== chromeStyle.statusRunning ? KitDialog.RoleInWords : KitDialog.Plain;
+    // The button a row draws: the default is the primary one, filled in its status colour (the accept role's,
+    // a destructive accept's danger; the accent for a default reject button); the other is secondary, its
+    // label in its own role's hue where that is not the ordinary one (a destructive Close it does not default
+    // to), as macOS writes it.
+    function _prominenceOf(row) {
+        return row.role === root._defaultRole ? KitButton.Primary : KitButton.Secondary;
     }
-
-    // The colour a default button is filled with: the accept role's (a destructive accept's danger), the accent
-    // for a default reject button, as any other default button has it.
-    function _fillRoleOf(row) {
-        return row.role === KitDialog.Accept ? root.acceptRole : chromeStyle.statusRunning;
+    function _statusRoleOf(row) {
+        return row.role === root._defaultRole && row.role === KitDialog.Reject ? chromeStyle.statusRunning
+                                                                                : row.statusRole;
     }
 
     /// Whether the heading row shows a close control, which emits `escaped` as Escape does: for a dialog that
@@ -121,134 +118,38 @@ Dialog {
     x: parent ? (parent.width - width) / 2 : 0
     y: !parent ? 0 : _isSheet ? root._sheetTop : (parent.height - height) / 2
 
-    // The text colours come from the application palette directly, as ConfirmDialog's do. The popup's
-    // inherited palette is not enough: a binding to `root.palette.windowText` is taken before the popup
-    // reaches its window and keeps the style's default (black) once the window's palette arrives, which on
-    // a dark surface reads at under 2:1.
-    SystemPalette {
-        id: sys
-        colorGroup: SystemPalette.Active
+    // The text colours are the palette surface's inks (chromeStyle.colors.paletteText), never the popup's
+    // inherited palette: a binding to `root.palette.windowText` is taken before the popup reaches its window
+    // and keeps the style's default (black) once the window's palette arrives.
+
+    // The row's popover: the palette's surface, radius and elevation, so a dialog, the command palette and
+    // the hover card are one family, drawn from the chrome's one palette (the scheme's bar on the Terminal
+    // row) rather than the OS window colour.
+    background: PopupSurface {
+        color: chromeStyle.paletteRevision < 0 ? "transparent" : chromeStyle.colors.paletteSurface
+        radius: chromeStyle.radii.popover
+        border.color: chromeStyle.colors.paletteSeparator
+        elevation: chromeStyle.elevation.e3
     }
 
-    background: PopupSurface {}
-
-    // What every dialog button is, whatever its look: a row's words and answer, the footnote type. An inline
-    // component sees no id of this file, so it reads the application palette (see `sys`) itself.
-    component KitDialogButtonBase: Button {
-        id: baseButton
+    // A row's button: the kit's, whatever its prominence, named after its role.
+    component KitDialogButton: KitButton {
+        id: dialogButton
         /// One of the dialog's _buttonRows.
         required property var row
-        /// The application palette's button text, active and disabled.
-        readonly property color activeInk: activePalette.buttonText
-        readonly property color disabledInk: disabledPalette.buttonText
-        objectName: baseButton.row.name
-        text: baseButton.row.text
-        enabled: baseButton.row.enabled
-        focus: true
+        objectName: dialogButton.row.name
+        text: dialogButton.row.text
+        visible: dialogButton.row.shown
+        enabled: dialogButton.row.enabled
         font: chromeStyle.type.footnote
-        Accessible.name: text
-        onClicked: baseButton.row.press()
-
-        SystemPalette {
-            id: activePalette
-            colorGroup: SystemPalette.Active
-        }
-        SystemPalette {
-            id: disabledPalette
-            colorGroup: SystemPalette.Disabled
-        }
-    }
-
-    // The style's own button, labelled from the application palette for the reason the heading is (see `sys`).
-    component KitDialogPlainButton: KitDialogButtonBase {
-        id: plainButton
-        palette.buttonText: plainButton.activeInk
-    }
-
-    // The style's own button, its label in the row's status role -- shaded where the hue would not read
-    // (statusTextOn) on whatever fill the style shows now: at rest, hovered, pressed. Only the label is this
-    // dialog's, so the fill stays the style's, and the ink is read from it without writing the palette the
-    // fill is drawn from (Fusion's is): no loop, and no frame of a stale ink. Disabled, it is the palette's
-    // disabled text, as any other disabled button's.
-    component KitDialogRoleInWordsButton: KitDialogButtonBase {
-        id: wordsButton
-        /// The opaque colour the button is drawn on.
-        required property color surface
-        /// What the label is drawn on now: the style's fill, over the surface.
-        readonly property color ground: Qt.tint(wordsButton.surface,
-                                                wordsButton.background && wordsButton.background.color !== undefined
-                                                ? wordsButton.background.color : "transparent")
-        readonly property color ink: !wordsButton.enabled ? wordsButton.disabledInk
-                                   : chromeStyle.paletteRevision < 0 ? "transparent"
-                                   : chromeStyle.statusTextOn(wordsButton.row.statusRole, wordsButton.ground)
-        contentItem: Label {
-            text: wordsButton.text
-            font: wordsButton.font
-            color: wordsButton.ink
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-            elide: Text.ElideRight
-        }
-    }
-
-    // Where a row's button stands: it loads the button of the row's look, and holds the focus the default takes
-    // (a Loader is a focus scope).
-    component KitDialogButtonSlot: Loader {
-        id: slot
-        /// One of the dialog's _buttonRows.
-        required property var row
-        /// A KitDialog.ButtonLook.
-        required property int look
-        /// The StatusColorRole it is filled with, as the default.
-        required property int fillRole
-        /// The opaque colour the dialog's buttons are drawn on.
-        required property color surface
-        visible: slot.row.shown
-        focus: slot.look === KitDialog.Filled
-        sourceComponent: slot.look === KitDialog.Filled ? filledComponent
-                       : slot.look === KitDialog.RoleInWords ? roleInWordsComponent
-                       : plainComponent
-
-        Component {
-            id: filledComponent
-            KitDialogFilledButton { row: slot.row; fillRole: slot.fillRole }
-        }
-        Component {
-            id: roleInWordsComponent
-            KitDialogRoleInWordsButton { row: slot.row; surface: slot.surface }
-        }
-        Component {
-            id: plainComponent
-            KitDialogPlainButton { row: slot.row }
-        }
-    }
-
-    // The default button, filled in its status colour.
-    component KitDialogFilledButton: KitDialogButtonBase {
-        id: filledButton
-        /// The StatusColorRole it is filled with.
-        required property int fillRole
-        // Reads paletteRevision so the bindings re-evaluate on a light/dark flip (see UiStyleProvider).
-        readonly property color fill: chromeStyle.paletteRevision < 0
-                                      ? "transparent" : chromeStyle.statusColor(filledButton.fillRole)
-        // Not "onFill": QML reads a name of "on" and a capital as a signal handler, and the property
-        // never held a colour -- the label fell back to black, under 4.5:1 on the danger fill.
-        readonly property color inkOnFill: chromeStyle.paletteRevision < 0
-                                        ? "transparent" : chromeStyle.onStatusColor(filledButton.fillRole)
-
-        contentItem: Label {
-            text: filledButton.text
-            font: filledButton.font
-            color: filledButton.inkOnFill
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-        }
-        background: Rectangle {
-            implicitWidth: filledButton.contentItem.implicitWidth + chromeStyle.space.s8 + chromeStyle.space.s8
-            implicitHeight: chromeStyle.size.control
-            radius: chromeStyle.radii.control
-            color: filledButton.fill
-        }
+        surface: root.background ? root.background.color : chromeStyle.colors.paletteSurface
+        prominence: root._prominenceOf(dialogButton.row)
+        statusRole: root._statusRoleOf(dialogButton.row)
+        // The default takes the initial focus, and Enter -- wherever the focus is (pressDefault below); Space
+        // presses the focused one.
+        focus: dialogButton.prominence === KitButton.Primary
+        takesReturn: false
+        onClicked: dialogButton.row.press()
     }
 
     // A Popup is not an Item and cannot carry the Accessible or Keys attached properties, so the content does.
@@ -276,7 +177,7 @@ Dialog {
                 Layout.fillWidth: true
                 text: root.heading
                 font: chromeStyle.type.bodyStrong
-                color: sys.windowText
+                color: chromeStyle.colors.paletteText
                 wrapMode: Text.Wrap
                 // A heading can name what a program chose (a title, an extension's name): text, never markup.
                 textFormat: Text.PlainText
@@ -289,6 +190,7 @@ Dialog {
                 visible: root.closable
                 Layout.alignment: Qt.AlignTop
                 text: chromeStyle.closeGlyph
+                palette.buttonText: chromeStyle.colors.paletteText
                 onClicked: root.escaped()
                 Accessible.role: Accessible.Button
                 Accessible.name: qsTr("Close")
@@ -302,7 +204,7 @@ Dialog {
             visible: root.message.length > 0
             text: root.message
             font: chromeStyle.type.footnote
-            color: sys.windowText
+            color: chromeStyle.colors.paletteText
             wrapMode: Text.Wrap
             textFormat: Text.PlainText
         }
@@ -316,9 +218,8 @@ Dialog {
         }
 
         // The default button -- the one Enter takes and the focus starts on -- is the filled one, as a native
-        // dialog draws it (macOS, GNOME); the other is the style's own. A Button's delegates are the style's or
-        // its own, never one then the other, so each row's slot loads the button of its look (_lookOf), named
-        // after the row's role whichever look it has. The slots stand, and take Tab, in the rows' order.
+        // dialog draws it (macOS, GNOME); the other is the kit's secondary button, the same height and shape.
+        // The buttons stand, and take Tab, in _orderedRows' order.
         RowLayout {
             id: buttonRow
             Layout.fillWidth: true
@@ -327,20 +228,10 @@ Dialog {
 
             Item { Layout.fillWidth: true }
 
-            // One slot per row, in the rows' order, declared rather than repeated: what a Repeater makes is no
+            // One button per row, in the rows' order, declared rather than repeated: what a Repeater makes is no
             // child of the dialog's object tree, and callers find a button by its name there.
-            KitDialogButtonSlot {
-                row: root._buttonRows[0]
-                look: root._lookOf(root._buttonRows[0])
-                fillRole: root._fillRoleOf(root._buttonRows[0])
-                surface: root.background ? root.background.color : sys.window
-            }
-            KitDialogButtonSlot {
-                row: root._buttonRows[1]
-                look: root._lookOf(root._buttonRows[1])
-                fillRole: root._fillRoleOf(root._buttonRows[1])
-                surface: root.background ? root.background.color : sys.window
-            }
+            KitDialogButton { row: root._orderedRows[0] }
+            KitDialogButton { row: root._orderedRows[1] }
         }
     }
 }

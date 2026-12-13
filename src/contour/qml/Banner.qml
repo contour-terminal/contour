@@ -81,25 +81,22 @@ Control {
             wrapMode: Text.Wrap
         }
 
-        Button {
+        // The kit's buttons, as every dialog's: the same height and shape, on the banner's fill.
+        KitButton {
             objectName: root.actionName
-            // The label sits on the banner's fill, not on the window, so it takes the banner's text colour.
-            palette.buttonText: chromeStyle.colors.bannerText
             visible: root.actionText.length > 0
             text: root.actionText
             font: chromeStyle.type.footnote
-            Accessible.name: text
+            surface: chromeStyle.colors.bannerFill
             onClicked: root.actionTriggered()
         }
 
-        Button {
+        KitButton {
             objectName: "bannerDismiss"
             visible: root.dismissible
-            // The label sits on the banner's fill, not on the window, so it takes the banner's text colour.
-            palette.buttonText: chromeStyle.colors.bannerText
             text: root.dismissText
             font: chromeStyle.type.footnote
-            Accessible.name: text
+            surface: chromeStyle.colors.bannerFill
             onClicked: root.dismissed()
         }
     }

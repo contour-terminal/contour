@@ -118,7 +118,7 @@ KitDialog {
                         textFormat: Text.PlainText
                         font: modelData.weight === Permission.Strong ? chromeStyle.type.footnoteStrong
                                                                      : chromeStyle.type.footnote
-                        color: sys.windowText
+                        color: chromeStyle.colors.paletteText
                         readonly property bool _cut: modelData.style === Permission.Verbatim && !root._onGrid
                         wrapMode: _cut ? Text.NoWrap
                                        : modelData.style === Permission.Verbatim ? Text.WrapAnywhere : Text.Wrap
@@ -134,14 +134,70 @@ KitDialog {
             // A question whose answer may not stand (a switch to an ad-hoc host) offers no box at all.
             visible: text !== ""
             font: chromeStyle.type.footnote
-            palette.windowText: sys.windowText
+            // The box starts at the body text's edge, as the lines above it do.
+            padding: 0
+            leftPadding: 0
+            spacing: chromeStyle.space.s3
             Accessible.role: Accessible.CheckBox
             Accessible.name: text
+
+            // The kit's box, not the style's: a control-rounded square filled in the accent under the on-accent
+            // ink's check mark (two strokes, no glyph) where the row draws shapes; the row's switch glyphs
+            // ("[x]", "[ ]") where it draws cells.
+            readonly property bool _cells: chromeStyle.switchOnGlyph.length > 0
+            readonly property real _box: Math.round(permissionRemember.font.pixelSize > 0
+                                                    ? permissionRemember.font.pixelSize
+                                                    : permissionRemember.font.pointSize * 4 / 3)
+            indicator: Item {
+                x: 0
+                y: (permissionRemember.height - height) / 2
+                implicitWidth: permissionRemember._cells ? cellMark.implicitWidth : permissionRemember._box
+                implicitHeight: permissionRemember._cells ? cellMark.implicitHeight : permissionRemember._box
+
+                Text {
+                    id: cellMark
+                    visible: permissionRemember._cells
+                    text: permissionRemember.checked ? chromeStyle.switchOnGlyph : chromeStyle.switchOffGlyph
+                    font: permissionRemember.font
+                    color: chromeStyle.colors.paletteText
+                    Accessible.ignored: true
+                }
+
+                Rectangle {
+                    objectName: "permissionRememberBox"
+                    visible: !permissionRemember._cells
+                    anchors.fill: parent
+                    // A small square's corner (the tab icon square's), not a control's: a control radius rounds a box
+                    // this size into a radio button.
+                    radius: chromeStyle.radii.tabIcon
+                    color: chromeStyle.paletteRevision < 0 ? "transparent"
+                           : permissionRemember.checked ? chromeStyle.statusFill(chromeStyle.statusRunning)
+                           : chromeStyle.colors.controlFill
+                    border.width: permissionRemember.checked ? 0 : chromeStyle.borderWidth
+                    border.color: chromeStyle.colors.paletteSeparator
+
+                    // The check mark: a drawn shape (config::checkMarkIcon), in the on-accent ink.
+                    SymbolicIcon {
+                        objectName: "permissionRememberCheck"
+                        anchors.centerIn: parent
+                        visible: permissionRemember.checked
+                        icon: ({ name: chromeStyle.layout.checkMarkIcon.name,
+                                 source: chromeStyle.layout.checkMarkIcon.source,
+                                 color: chromeStyle.paletteRevision < 0 ? "transparent"
+                                        : chromeStyle.onStatusColor(chromeStyle.statusRunning),
+                                 width: permissionRemember._box, height: permissionRemember._box })
+                    }
+                }
+            }
+            contentItem: Text {
+                text: permissionRemember.text
+                font: permissionRemember.font
+                color: chromeStyle.colors.paletteText
+                leftPadding: permissionRemember.indicator.width + permissionRemember.spacing
+                verticalAlignment: Text.AlignVCenter
+                wrapMode: Text.Wrap
+                Accessible.ignored: true
+            }
         }
     ]
-
-    SystemPalette {
-        id: sys
-        colorGroup: SystemPalette.Active
-    }
 }
