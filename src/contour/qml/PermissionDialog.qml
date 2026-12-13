@@ -174,7 +174,9 @@ KitDialog {
                            : permissionRemember.checked ? chromeStyle.statusFill(chromeStyle.statusRunning)
                            : chromeStyle.colors.controlFill
                     border.width: permissionRemember.checked ? 0 : chromeStyle.borderWidth
-                    border.color: chromeStyle.colors.paletteSeparator
+                    // The separator is a hairline, translucent on macOS: too faint to be a box's only edge. The off
+                    // switch track is drawn to be seen.
+                    border.color: chromeStyle.colors.switchOffFill
 
                     // The check mark: a drawn shape (config::checkMarkIcon), in the on-accent ink.
                     SymbolicIcon {

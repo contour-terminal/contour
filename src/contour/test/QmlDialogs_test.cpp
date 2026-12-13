@@ -669,6 +669,17 @@ TEST_CASE("PermissionDialog: its lines and checkbox read on its surface everywhe
         auto const* remember = host.part("permissionRemember")->property("contentItem").value<QQuickItem*>();
         REQUIRE(remember != nullptr);
         CHECK(contrastOn(remember, fill) >= 4.5);
+        // The unticked box is the only sign there is a box: its edge holds the non-text floor (3:1).
+        auto const* box = host.part("permissionRememberBox");
+        REQUIRE(box != nullptr);
+        if (box->property("visible").toBool())
+        {
+            auto const* border = box->property("border").value<QObject*>();
+            REQUIRE(border != nullptr);
+            CHECK(vtbackend::contrastRatio(
+                      contour::platform::toRGBColor(border->property("color").value<QColor>()), fill)
+                  >= 3.0);
+        }
     });
 }
 
