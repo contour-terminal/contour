@@ -178,7 +178,7 @@ Item {
             CardButton {
                 objectName: "shellIntegrationPrimary"
                 label: card.session ? card.session.shellIntegrationPrimary : ""
-                fill: chromeStyle.accentColor
+                fill: chromeStyle.paletteRevision < 0 ? "transparent" : chromeStyle.statusFill(chromeStyle.statusRunning)
                 ink: chromeStyle.paletteRevision < 0 ? "transparent"
                      : chromeStyle.onStatusColor(chromeStyle.statusRunning)
                 onClicked: if (card.session) card.session.acceptShellIntegrationCard()

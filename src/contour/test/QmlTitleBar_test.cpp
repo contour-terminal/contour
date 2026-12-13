@@ -1863,7 +1863,7 @@ TEST_CASE("KitDialog: a destructive accept is painted in the danger colour (offs
     REQUIRE(accept != nullptr);
     auto const* background = accept->property("background").value<QQuickItem*>();
     REQUIRE(background != nullptr);
-    CHECK(background->property("color").value<QColor>() == provider->statusColor(provider->statusDanger()));
+    CHECK(background->property("color").value<QColor>() == provider->statusFill(provider->statusDanger()));
     CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
 }
 
@@ -1911,7 +1911,7 @@ TEST_CASE("KitDialog: the default button is the filled one (offscreen)", "[conto
     auto const fillRole = row.fillRole;
     auto const* fill = filled->property("background").value<QQuickItem*>();
     REQUIRE(fill != nullptr);
-    CHECK(fill->property("color").value<QColor>() == provider->statusColor(fillRole));
+    CHECK(fill->property("color").value<QColor>() == provider->statusFill(fillRole));
     auto const* label = filled->property("contentItem").value<QQuickItem*>();
     REQUIRE(label != nullptr);
     CHECK(label->property("color").value<QColor>() == provider->onStatusColor(fillRole));
@@ -1921,14 +1921,15 @@ TEST_CASE("KitDialog: the default button is the filled one (offscreen)", "[conto
     auto const* plainBackground = plain->property("background").value<QQuickItem*>();
     REQUIRE(plainBackground != nullptr);
     auto const plainFill = plainBackground->property("color").value<QColor>();
-    CHECK(plainFill != provider->statusColor(contour::window::UiStyleProvider::statusDanger()));
-    CHECK(plainFill != provider->statusColor(contour::window::UiStyleProvider::statusRunning()));
+    CHECK(plainFill != provider->statusFill(contour::window::UiStyleProvider::statusDanger()));
+    CHECK(plainFill != provider->statusFill(contour::window::UiStyleProvider::statusRunning()));
     CHECK_FALSE(plain->hasActiveFocus());
 
-    // The roles keep their places: reject left of accept, whichever is filled.
+    // The default stands where the row puts it (the trailing end here), whichever role it is: every dialog of
+    // a row puts its default in one place.
     auto const* accept = dialog->findChild<QQuickItem*>(QStringLiteral("kitDialogAccept"));
     auto const* reject = dialog->findChild<QQuickItem*>(QStringLiteral("kitDialogReject"));
-    CHECK(reject->mapToScene({}).x() < accept->mapToScene({}).x());
+    CHECK(plain->mapToScene({}).x() < filled->mapToScene({}).x());
     CHECK(accept->property("text").toString() == "Trust");
     CHECK(reject->property("text").toString() == "Cancel");
     CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
@@ -1937,8 +1938,8 @@ TEST_CASE("KitDialog: the default button is the filled one (offscreen)", "[conto
 TEST_CASE("KitDialog: Tab takes the buttons in the order they stand (offscreen)",
           "[contour][gui][qml][kit][dialog]")
 {
-    // Reject stands left of accept whichever is the default, and Tab must walk them that way: the filled
-    // default used to be declared after the other button and took its place in the chain from there.
+    // The default stands at the row's place for it (the trailing end here) whichever role it is, and Tab must
+    // walk the buttons in the order they stand.
     auto const defaultButton = GENERATE(0, 1);
     INFO("defaultButton " << defaultButton);
     QQmlEngine engine;
@@ -1954,17 +1955,13 @@ TEST_CASE("KitDialog: Tab takes the buttons in the order they stand (offscreen)"
     auto const* reject = dialog->findChild<QQuickItem*>(QStringLiteral("kitDialogReject"));
     REQUIRE(accept != nullptr);
     REQUIRE(reject != nullptr);
-    REQUIRE((defaultButton == 0 ? accept : reject)->hasActiveFocus());
-    if (defaultButton == 1)
-    {
-        QTest::keyClick(&host.window, Qt::Key_Tab);
-        CHECK(accept->hasActiveFocus());
-    }
-    else
-    {
-        QTest::keyClick(&host.window, Qt::Key_Backtab, Qt::ShiftModifier);
-        CHECK(reject->hasActiveFocus());
-    }
+    auto const* filled = defaultButton == 0 ? accept : reject;
+    auto const* other = defaultButton == 0 ? reject : accept;
+    REQUIRE(filled->hasActiveFocus());
+    // The default stands at the trailing end on this row, so the other one is a Backtab before it.
+    CHECK(other->mapToScene({}).x() < filled->mapToScene({}).x());
+    QTest::keyClick(&host.window, Qt::Key_Backtab, Qt::ShiftModifier);
+    CHECK(other->hasActiveFocus());
     CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
 }
 
@@ -1997,7 +1994,7 @@ TEST_CASE("KitDialog: a default reject button that is not shown falls to the acc
     auto const* fill = accept->property("background").value<QQuickItem*>();
     REQUIRE(fill != nullptr);
     CHECK(fill->property("color").value<QColor>()
-          == provider->statusColor(contour::window::UiStyleProvider::statusRunning()));
+          == provider->statusFill(contour::window::UiStyleProvider::statusRunning()));
     QSignalSpy const acceptedSpy(dialog.get(), SIGNAL(accepted()));
     QTest::keyClick(&host.window, Qt::Key_Return);
     CHECK(acceptedSpy.count() == 1);
@@ -2043,7 +2040,7 @@ TEST_CASE("KitDialog: an accept that is not the default keeps its role in its wo
     REQUIRE(close != nullptr);
     CHECK(cancel->hasActiveFocus());
     CHECK(cancel->property("fill").value<QColor>()
-          == provider->statusColor(contour::window::UiStyleProvider::statusRunning()));
+          == provider->statusFill(contour::window::UiStyleProvider::statusRunning()));
 
     // What Close's label is drawn on: the style's own fill of the button, over the dialog's surface -- read
     // afresh, as the fill changes with the button's state.
@@ -2062,8 +2059,8 @@ TEST_CASE("KitDialog: an accept that is not the default keeps its role in its wo
         auto const ink = closeLabel->property("color").value<QColor>();
         if (row.acceptRole != contour::window::UiStyleProvider::statusDanger())
         {
-            CHECK(ink.rgb()
-                  == QGuiApplication::palette().color(QPalette::Active, QPalette::ButtonText).rgb());
+            // The kit's secondary button: the control ink, which reads on the control fill.
+            CHECK(contrastOf(ink, ground) >= 4.5);
             return;
         }
         CHECK(ink.rgb() == provider->statusTextOn(row.acceptRole, ground).rgb());
@@ -2101,11 +2098,10 @@ TEST_CASE("KitDialog: an accept that is not the default keeps its role in its wo
         close->setProperty("down", QVariant {});
         QTest::mouseMove(&host.window, QPoint(1, 1));
 
-        // Disabled, it is the palette's disabled text, as any other disabled button's.
+        // Disabled, it is dimmed to the row's disabled opacity, as every kit control is.
         dialog->setProperty("acceptEnabled", false);
         QCoreApplication::processEvents();
-        CHECK(closeLabel->property("color").value<QColor>().rgb()
-              == QGuiApplication::palette().color(QPalette::Disabled, QPalette::ButtonText).rgb());
+        CHECK(close->opacity() < 1.0);
     }
     CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
 }
@@ -2522,11 +2518,11 @@ TEST_CASE("pane end: the footer reads at 4.5:1 (offscreen)", "[contour][gui][qml
         auto const fill = over(colorOf(button), footerFill);
         auto const& label = PaneTreeHost::partOf(button, (std::string { name } + "Label").c_str());
         CHECK(contrastOf(colorOf(label), fill) >= 4.5);
-        // And under the pointer, the footer's wash laid over the fill (native rows); pressed, the button's
-        // pressed fill.
+        // And under the pointer, the wash away from the label laid over the fill (native rows); pressed, the
+        // button's pressed fill.
         if (row != contour::config::ChromeStyle::Terminal)
         {
-            auto const hovered = over(colorOf(PaneTreeHost::partOf(card, "exitedFooterFill")), fill);
+            auto const hovered = over(button.property("hoverWash").value<QColor>(), fill);
             CHECK(contrastOf(colorOf(label), hovered) >= 4.5);
         }
         auto const pressed = over(button.property("pressedFill").value<QColor>(), footerFill);
@@ -2718,8 +2714,8 @@ TEST_CASE("pane end: the footer's buttons answer hover and press as the kit's bu
         auto const centre = centreOf();
         CHECK(colorOf(layer).alpha() == 0); // at rest, the button is its fill alone
 
-        // Under the pointer, the footer's wash once more -- on the native rows; the Terminal row's opaque
-        // bar wash would hide a bracketed button's own fill.
+        // Under the pointer, the wash away from the button's label -- on the native rows; the Terminal row's
+        // opaque bar wash would hide a bracketed button's own fill.
         QTest::mouseMove(&host.window, centre);
         QCoreApplication::processEvents();
         if (PaneTreeHost::partOf(card, "exitedFooter").property("bracketed").toBool())
@@ -2728,7 +2724,8 @@ TEST_CASE("pane end: the footer's buttons answer hover and press as the kit's bu
         }
         else
         {
-            auto const hovered = roleOn(contour::config::ChromeColorRole::PaneFooterFill);
+            auto const hovered = button.property("hoverWash").value<QColor>();
+            REQUIRE(hovered.alpha() > 0);
             (void) QTest::qWaitFor([&] { return colorOf(layer) == hovered; }, PaneTreeHost::SettleTimeoutMs);
             CHECK(colorOf(layer) == hovered);
         }
