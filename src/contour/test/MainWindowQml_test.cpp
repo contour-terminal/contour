@@ -1304,7 +1304,7 @@ TEST_CASE("the Terminal row draws one cell-high tabs with glyph badges (offscree
           >= contour::config::MinimumTextContrast);
 
     auto const glyphs = std::array { QStringLiteral("•"), QStringLiteral("◑"), QStringLiteral("!"),
-                                     QStringLiteral("✓"), QStringLiteral("✕"), QStringLiteral("♪") };
+                                     QStringLiteral("✓"), QStringLiteral("✗"), QStringLiteral("♪") };
     static_assert(glyphs.size() == contour::test::DecorBadges.size());
     auto const well = colors.property("tabWellFill").value<QColor>();
     auto const bar = scheme.bySlot[static_cast<size_t>(SchemeSlot::Bar)];
@@ -2175,6 +2175,16 @@ namespace
                 QString::fromUtf8(row.icon.bundled.data(), static_cast<qsizetype>(row.icon.bundled.size()));
             !icons.contains(url.mid(3)))
             icons.append(url.mid(3));
+    // The pane header's actions, by URL too.
+    for (auto const& icon: contour::config::PaneHeaderActionIcons)
+        if (auto const url =
+                QString::fromUtf8(icon.bundled.data(), static_cast<qsizetype>(icon.bundled.size()));
+            !icons.contains(url.mid(3)))
+            icons.append(url.mid(3));
+    // A ticked check box's mark, by URL too.
+    icons.append(QString::fromUtf8(contour::config::CheckMarkIcon.bundled.data(),
+                                   static_cast<qsizetype>(contour::config::CheckMarkIcon.bundled.size()))
+                     .mid(3));
     // The secure-input lock names its icon in SecureInputLock.qml, not in a table.
     add("lock-symbolic");
     return icons;
@@ -4165,7 +4175,10 @@ TEST_CASE("the band paints the window's own fill (offscreen)", "[contour][gui][q
     QQmlEngine engine;
     MockMainController controller { MainWindowScene { .tabCount = 3 } };
     contour::test::QmlMessageCapture warnings;
-    auto root = loadMainWindow(engine, controller, warnings, rowSetup(ChromeStyle::Fluent));
+    // On a Windows that draws Mica: without the OS's word the row's band is already solid.
+    auto setup = rowSetup(ChromeStyle::Fluent);
+    setup.appearance.materials = contour::config::MaterialSupport::Supported;
+    auto root = loadMainWindow(engine, controller, warnings, setup);
     showWindow(*root);
     REQUIRE(bandBackgroundOf(*root).alpha() == 0);
 
@@ -4203,14 +4216,23 @@ TEST_CASE("the Fluent band is cleared over Mica, and tinted without it (offscree
         contour::test::QmlMessageCapture warnings;
         auto setup = rowSetup(ChromeStyle::Fluent);
         setup.accessibility.transparency = transparency;
+        setup.appearance.materials = contour::config::MaterialSupport::Supported;
         auto root = loadMainWindow(engine, controller, warnings, setup);
         showWindow(*root);
         CHECK(bandBackgroundOf(*root).alpha() == (reduced ? 255 : 0));
         CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
     }
+    // A host that never said it draws Mica (macOS, Linux, an unreadable Windows build): the tint.
+    QQmlEngine engine;
+    MockMainController controller { MainWindowScene { .tabCount = 3 } };
+    contour::test::QmlMessageCapture warnings;
+    auto root = loadMainWindow(engine, controller, warnings, rowSetup(ChromeStyle::Fluent));
+    showWindow(*root);
+    CHECK(bandBackgroundOf(*root).alpha() == 255);
+    CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
 }
 
-TEST_CASE("the Terminal row's band keeps the palette and one cell (offscreen)",
+TEST_CASE("the Terminal row's band is its scheme's bar and one cell (offscreen)",
           "[contour][gui][qml][mainwindow][band]")
 {
     QQmlEngine engine;
@@ -4219,7 +4241,16 @@ TEST_CASE("the Terminal row's band keeps the palette and one cell (offscreen)",
     auto root = loadMainWindow(engine, controller, warnings, rowSetup(ChromeStyle::Terminal));
     showWindow(*root);
     REQUIRE(controller.titleBandHeight() == 0);
-    CHECK(bandBackgroundOf(*root) == QGuiApplication::palette().color(QPalette::Window));
+    // The bar its inks are chosen against, not the Qt window colour (one palette per appearance).
+    auto* const style = &chromeStyleOf(engine);
+    auto bar = QColor {};
+    REQUIRE(QMetaObject::invokeMethod(style,
+                                      "bandFillColor",
+                                      Q_RETURN_ARG(QColor, bar),
+                                      Q_ARG(int, style->property("restingBandFill").toInt())));
+    CHECK(style->property("restingBandFill").toInt()
+          == static_cast<int>(contour::config::BandFill::SchemeBar));
+    CHECK(bandBackgroundOf(*root) == bar);
     CHECK(named(*root, QStringLiteral("titleBar")).height()
           == chromeStyleOf(engine).property("cellHeight").toReal());
     CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
@@ -5085,10 +5116,10 @@ namespace
 
 } // namespace
 
-TEST_CASE("Main.qml notices: the toast sits in a band that holds it, else in the content (offscreen)",
+TEST_CASE("Main.qml notices: the toast sits in the content, below the band, never on it (offscreen)",
           "[contour][gui][qml][mainwindow][notices]")
 {
-    SECTION("the macOS row: in the title band")
+    SECTION("the macOS row: below the title band")
     {
         QQmlEngine engine;
         MockMainController controller;
@@ -5108,7 +5139,8 @@ TEST_CASE("Main.qml notices: the toast sits in a band that holds it, else in the
         auto const* toastText = toast->findChild<QQuickItem*>(QStringLiteral("toastText"));
         REQUIRE(toastText != nullptr);
         CHECK(toastText->property("textFormat").toInt() == Qt::PlainText);
-        CHECK(sceneRectOf(*titleBar).contains(sceneRectOf(*toast).center()));
+        CHECK_FALSE(sceneRectOf(*titleBar).intersects(sceneRectOf(*toast)));
+        CHECK(toast->property("host").toString() == "contentTop");
         auto const* style = engine.rootContext()->contextProperty("chromeStyle").value<QObject*>();
         REQUIRE(style != nullptr);
         CHECK(toast->height()
@@ -5137,7 +5169,7 @@ TEST_CASE("Main.qml notices: the toast sits in a band that holds it, else in the
         CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
     }
 
-    SECTION("the Fluent row with the strip hidden: the joined band stays, so in the band")
+    SECTION("the Fluent row with the strip hidden: the joined band stays, and the toast below it")
     {
         QQmlEngine engine;
         MockMainController controller;
@@ -5155,11 +5187,11 @@ TEST_CASE("Main.qml notices: the toast sits in a band that holds it, else in the
         REQUIRE(toast != nullptr);
         REQUIRE(titleBar != nullptr);
         CHECK(toast->property("shown").toBool());
-        CHECK(sceneRectOf(*titleBar).contains(sceneRectOf(*toast).center()));
+        CHECK_FALSE(sceneRectOf(*titleBar).intersects(sceneRectOf(*toast)));
         CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
     }
 
-    SECTION("the Terminal row: the one-row toast sits in the one-row bar")
+    SECTION("the Terminal row: the one-row toast sits below the one-row bar")
     {
         QQmlEngine engine;
         MockMainController controller;
@@ -5174,8 +5206,8 @@ TEST_CASE("Main.qml notices: the toast sits in a band that holds it, else in the
         REQUIRE(toast != nullptr);
         REQUIRE(titleBar != nullptr);
         CHECK(toast->property("shown").toBool());
-        CHECK(toast->property("host").toString() == "titleBand");
-        CHECK(sceneRectOf(*titleBar).contains(sceneRectOf(*toast).center()));
+        CHECK(toast->property("host").toString() == "contentTop");
+        CHECK_FALSE(sceneRectOf(*titleBar).intersects(sceneRectOf(*toast)));
         CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
     }
 

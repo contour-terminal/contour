@@ -339,10 +339,11 @@ ThemedWindow
         role: "tabs"
         // Below the content, so the bar meets it along its top edge.
         footOnTop: true
-        // The OS window colour, as a bar holding only the tabs has always been, with tab_style.bar_fill
-        // laid over it as over the band's (bandFillColor of the palette fill, 0). Reads paletteRevision
-        // first, since the fill reads the palette.
-        fill: chromeStyle.paletteRevision < 0 ? "transparent" : chromeStyle.bandFillColor(0)
+        // The row's resting fill -- the OS window colour, as a bar holding only the tabs has always been, or
+        // the Terminal row's scheme bar -- with tab_style.bar_fill laid over it as over the band's. Reads
+        // paletteRevision first, since the fill reads the palette.
+        fill: chromeStyle.paletteRevision < 0 ? "transparent"
+              : chromeStyle.bandFillColor(chromeStyle.restingBandFill)
         anchors.left: parent.left
         anchors.right: parent.right
         y: parent.height - tabsBar.height
@@ -513,31 +514,29 @@ ThemedWindow
 
     }
 
-    // This window's toast (window::NoticeModel): centred, in the title band while a band at the top can hold
-    // it, else at the content's top -- or its bottom, while the cursor is in the rows the top one would
-    // cover, or at the top again over an ended pane's footer. Where it goes is decided as it shows
-    // (WindowController.toastHost: "titleBand", "contentTop" or "contentBottom"); a hovered toast stays. Not an
-    // alert to a screen reader: the window's NoticeModel says each notice once, and an AlertMessage would
-    // have it said twice.
+    // This window's toast (window::NoticeModel): centred in the content, below the band and any banner --
+    // never over the band's title, tabs and controls -- at the content's top, or its bottom while the cursor
+    // is in the rows the top one would cover, or at the top again over an ended pane's footer. Where it goes
+    // is decided as it shows (WindowController.toastHost: "contentTop" or "contentBottom"); a hovered toast
+    // stays. Not an alert to a screen reader: the window's NoticeModel says each notice once, and an
+    // AlertMessage would have it said twice.
     Toast {
         id: noticeToast
         objectName: "noticeToast" // so offscreen tests can findChild() it
         readonly property var notices: appWindow.win && appWindow.win.notices ? appWindow.win.notices : null
-        property string host: "titleBand"
+        property string host: "contentTop"
         text: notices !== null ? notices.toastText : ""
         glyph: notices !== null ? notices.toastGlyph : ""
         shown: notices !== null && notices.toastShown
         x: (parent.width - width) / 2
-        y: host === "titleBand" ? titleBar.y + (titleBar.height - height) / 2
-                                : host === "contentTop" ? content.y + chromeStyle.space.s4
-                                                        : content.y + content.height - height - chromeStyle.space.s4
+        y: host === "contentTop" ? content.y + chromeStyle.space.s4
+                                 : content.y + content.height - height - chromeStyle.space.s4
         Accessible.role: Accessible.StaticText
         z: 20
 
         function placeHost() {
             if (noticeToast.shown && appWindow.win && appWindow.win.toastHost)
-                noticeToast.host = appWindow.win.toastHost(appWindow.band.band, appWindow.band.bandEdge,
-                                                           titleBar.height, chromeStyle.size.toast);
+                noticeToast.host = appWindow.win.toastHost();
         }
 
         onShownChanged: placeHost()

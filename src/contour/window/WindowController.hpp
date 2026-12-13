@@ -797,18 +797,10 @@ class WindowController:
     /// @return This window's notices, as the `notices` property hands them to QML.
     [[nodiscard]] NoticeModel* noticesForQml() noexcept { return &_notices; }
 
-    /// Where this window's toast goes now (placeToast()), from the band QML shows and the active pane's
-    /// cursor row: asked as a toast shows.
-    /// @param band The band's presence, by the name UiStyleProvider::titleBand() gives it ("shown", ...).
-    /// @param edge Its edge, by name ("top" or "bottom").
-    /// @param bandHeight The band's height, in logical pixels.
-    /// @param toastHeight The toast's height (size.toast), in logical pixels.
-    /// @return Where it goes, by name (toastHostName(): "titleBand", "contentTop" or "contentBottom"). The
-    ///         band comes in, and the host goes out, as the band's QML vocabulary has them: names.
-    [[nodiscard]] Q_INVOKABLE QString toastHost(QString const& band,
-                                                QString const& edge,
-                                                int bandHeight,
-                                                int toastHeight) const;
+    /// Where this window's toast goes now (placeToast()), from the active pane's cursor row and footer: asked
+    /// as a toast shows.
+    /// @return Where it goes in the content, by name (toastHostName(): "contentTop" or "contentBottom").
+    [[nodiscard]] Q_INVOKABLE QString toastHost() const;
 
     /// Rebuilds the palette against the CURRENT state — live tabs, the configured profiles/layouts and
     /// the key bindings as they stand after any reload — and asks the QML to show it.

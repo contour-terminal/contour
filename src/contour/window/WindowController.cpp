@@ -2888,17 +2888,10 @@ bool WindowController::dressesTitleBand() const noexcept
            || platform::hostsTitleBandMaterial(framePolicy().shadow);
 }
 
-QString WindowController::toastHost(QString const& band,
-                                    QString const& edge,
-                                    int bandHeight,
-                                    int toastHeight) const
+QString WindowController::toastHost() const
 {
     auto const* const session = activeSession();
     return QString::fromUtf8(placeToastNamed(
-        band.toStdString(),
-        edge.toStdString(),
-        bandHeight,
-        toastHeight,
         session != nullptr ? session->cursorLine() : 0,
         session != nullptr && session->paneFooter() != PaneFooterKind::None ? PaneFooter::Shown
                                                                             : PaneFooter::Hidden));

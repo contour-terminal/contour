@@ -84,6 +84,11 @@ Control {
     background: Rectangle {
         color: chromeStyle.colors.toastFill
         radius: root.cornerRadius
+        // The popovers' edge (the command palette's, a dialog's): a dark pill over a dark terminal, or a light
+        // one over a light terminal, otherwise has nothing to stand off what is behind it but a shadow that
+        // does not show there.
+        border.width: chromeStyle.borderWidth
+        border.color: chromeStyle.colors.paletteSeparator
 
         // The elevation (ElevationShadow): soft where there is blur, a hard offset copy on the Terminal row.
         ElevationShadow {

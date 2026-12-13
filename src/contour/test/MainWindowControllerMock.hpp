@@ -564,17 +564,9 @@ class MainWindowControllerMock: public QAbstractListModel
     [[nodiscard]] window::NoticeModel* noticesForQml() noexcept { return &_notices; }
 
     /// Mirrors WindowController::toastHost(), with the active pane's cursor row a test sets.
-    [[nodiscard]] Q_INVOKABLE QString toastHost(QString const& band,
-                                                QString const& edge,
-                                                int bandHeight,
-                                                int toastHeight) const
+    [[nodiscard]] Q_INVOKABLE QString toastHost() const
     {
-        return QString::fromUtf8(window::placeToastNamed(band.toStdString(),
-                                                         edge.toStdString(),
-                                                         bandHeight,
-                                                         toastHeight,
-                                                         cursorRow,
-                                                         window::PaneFooter::Hidden));
+        return QString::fromUtf8(window::placeToastNamed(cursorRow, window::PaneFooter::Hidden));
     }
 
     core::platform::ManualClock noticeClock {}; ///< What the notices' toasts are timed by.

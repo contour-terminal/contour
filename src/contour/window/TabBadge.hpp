@@ -209,7 +209,9 @@ inline constexpr std::array<TabBadgeLook, TabBadgeKindCount> TabBadgeLooks {
         TabBadgeKind::Output, "•", BadgeMark::Dot, config::StatusColorRole::Running, "New output" },
     TabBadgeLook { TabBadgeKind::Done, "✓", BadgeMark::Glyph, config::StatusColorRole::Success, "Done" },
     TabBadgeLook { TabBadgeKind::Working, "◑", BadgeMark::Ring, config::StatusColorRole::Running, "Working" },
-    TabBadgeLook { TabBadgeKind::Error, "✕", BadgeMark::Glyph, config::StatusColorRole::Danger, "Failed" },
+    // The ballot X: the check mark's own pair (U+2713 / U+2717), a text mark of the same weight on every row
+    // and one cell wide on the Terminal row's grid -- never the colour emoji, which sat beside a thin ✓.
+    TabBadgeLook { TabBadgeKind::Error, "✗", BadgeMark::Glyph, config::StatusColorRole::Danger, "Failed" },
     TabBadgeLook {
         TabBadgeKind::Blocked, "!", BadgeMark::Disc, config::StatusColorRole::Warning, "Waiting for you" },
     TabBadgeLook { TabBadgeKind::Bell, "♪", BadgeMark::Glyph, config::StatusColorRole::Warning, "Bell" },
@@ -224,14 +226,9 @@ struct TabBadgeGlyphRow
     std::string_view glyph;   ///< What the row draws for the status.
 };
 
-/// The per-row glyphs. Failed is a red cross-mark emoji on the three native rows; the Terminal row keeps the
-/// single-cell `✕`, because the emoji is two cells wide and breaks the monospace grid. U+274C is
-/// emoji-default, so it needs no variation selector to render in colour.
-inline constexpr auto TabBadgeGlyphRows = std::array {
-    TabBadgeGlyphRow { TabBadgeKind::Error, config::SidebarLook::SourceList, "\u274C" },
-    TabBadgeGlyphRow { TabBadgeKind::Error, config::SidebarLook::NavigationPane, "\u274C" },
-    TabBadgeGlyphRow { TabBadgeKind::Error, config::SidebarLook::HeaderPane, "\u274C" },
-};
+/// The per-row glyphs: none today -- every row draws each kind's own glyph, in one family. A row whose
+/// convention needs another mark for a kind adds a row here.
+inline constexpr auto TabBadgeGlyphRows = std::array<TabBadgeGlyphRow, 0> {};
 
 namespace detail
 {

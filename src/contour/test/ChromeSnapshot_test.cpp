@@ -867,20 +867,20 @@ TEST_CASE("Every snapshot script builds on the macOS and Terminal rows (offscree
                 break;
             }
             case SnapshotScript::Toast: {
-                // Posted through the window's notices: Main.qml's toast shows it, in the band where the band
-                // holds it (the macOS row's always does).
+                // Posted through the window's notices: Main.qml's toast shows it, in the content below the
+                // band, never on it.
                 auto const* toast = scene.root().findChild<QQuickItem*>(QStringLiteral("noticeToast"));
                 REQUIRE(toast != nullptr);
                 CHECK(toast->property("shown").toBool());
                 // Fully shown: the picture is taken once its fade-in ran out.
                 CHECK(toast->opacity() == 1.0);
                 CHECK(toast->property("text").toString() == QStringLiteral("Copied 3 lines"));
-                if (variant.row == contour::config::ChromeStyle::MacOS)
                 {
                     auto const laidOut = toast->parentItem()->mapRectToScene(
                         QRectF { toast->position(), QSizeF { toast->width(), toast->height() } });
-                    CHECK(titleBar->mapRectToScene(QRectF { 0, 0, titleBar->width(), titleBar->height() })
-                              .contains(laidOut.center()));
+                    CHECK_FALSE(
+                        titleBar->mapRectToScene(QRectF { 0, 0, titleBar->width(), titleBar->height() })
+                            .intersects(laidOut));
                 }
                 break;
             }
