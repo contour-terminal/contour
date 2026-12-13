@@ -78,6 +78,8 @@ EOF
 # file, not the clipboard), and ASan proper (use-after-free/overflow) stays fully enabled here. The
 # default OFFSCREEN ctest suite keeps full leak checking; only this real-display wrapper relaxes it.
 # A caller-provided LSAN_OPTIONS wins.
+# SELECTION is spelled ${SELECTION[@]+"${SELECTION[@]}"} because bash before 4.4 (macOS's /bin/bash
+# is 3.2) reports an empty array as unbound under `set -u`; --run empties it.
 run_tests()
 {
     CONTOUR_TEST_DISPLAY=1 \
@@ -86,7 +88,7 @@ run_tests()
     ASAN_OPTIONS="hard_rss_limit_mb=4096:${ASAN_OPTIONS:-}" \
     LSAN_OPTIONS="${LSAN_OPTIONS:-detect_leaks=0}" \
         dbus-run-session --config-file="$BUS_CONFIG" -- \
-            env -u AT_SPI_BUS_ADDRESS "$TEST_BINARY" "${SELECTION[@]}" "$@"
+            env -u AT_SPI_BUS_ADDRESS "$TEST_BINARY" ${SELECTION[@]+"${SELECTION[@]}"} "$@"
 }
 
 # 1. Explicit caller-chosen platform.
