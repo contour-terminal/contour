@@ -456,9 +456,9 @@ class SessionModel
     /// comparison: it changes when zoom is entered, when it is cleared, and when it follows focus to
     /// another leaf — and it is stable, so this emits nothing, whenever an unzoomed tab is mutated.
     ///
-    /// The retitle rides along here because Tab::title() reads the zoom: a tab is named after the
-    /// pane on screen while zoomed and "Multiple panes" once it is not. Deriving that per mutator is
-    /// how the three restructuring paths (orientation flip, swap, move) came to silently omit it.
+    /// The retitle rides along here because the zoom follows the active pane, which names the tab
+    /// (Tab::title()). Deriving that per mutator is how the three restructuring paths (orientation flip,
+    /// swap, move) came to silently omit it.
     ///
     /// @pre @p tab must still exist — never call this where the mutation could have closed the tab
     ///      (closePane's last-pane branch), for which tabClosed already tells the host everything.

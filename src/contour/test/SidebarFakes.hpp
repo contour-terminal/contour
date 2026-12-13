@@ -62,6 +62,10 @@ struct FakeSidebarHost final: window::ISidebarHost
     std::vector<QPointF> menuPositions; ///< Where each menu was asked for, in the window's coordinates.
 
     [[nodiscard]] window::IWorkspaceDirectorySource* directorySource() const override { return source; }
+    [[nodiscard]] window::WorkspaceDirectory directory() const override
+    {
+        return source != nullptr ? source->directory() : window::WorkspaceDirectory {};
+    }
     [[nodiscard]] window::HostIdentity hostIdentity() const override { return identity; }
     [[nodiscard]] window::HostMoves hostMoves() const override { return moves; }
     [[nodiscard]] std::optional<window::TabRef> displayedTab(
@@ -100,13 +104,6 @@ struct FakeSidebarHost final: window::ISidebarHost
     }
     /// The icons of the tabs the window holds, by tab id; a tab not here is one it does not hold.
     std::map<uint64_t, window::TabIcon> icons;
-    /// What the window calls the tabs it holds, by tab id; a tab not here keeps the directory's name.
-    std::map<uint64_t, std::string> titles;
-    [[nodiscard]] std::optional<std::string> tabTitle(window::DirectoryTab const& tab) const override
-    {
-        auto const found = titles.find(tab.id);
-        return found != titles.end() ? std::optional { found->second } : std::nullopt;
-    }
     /// The hover lines of the rows the window holds, by row; a row not here has none.
     std::map<window::SidebarRowKey, std::vector<std::string>> lines;
     [[nodiscard]] std::optional<window::TabIcon> tabIcon(window::DirectoryTab const& tab) const override

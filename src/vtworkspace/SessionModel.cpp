@@ -1003,8 +1003,8 @@ Pane* SessionModel::splitActivePane(TabId tabId, SplitState direction, double ra
     auto* newLeaf = tab->splitActivePane(direction, splitNodeId, newLeafId, newSession, ratio);
     _events.paneSplit(tabId, splitNodeId, newLeafId);
     _events.activePaneChanged(tabId, newLeaf->id());
-    // The split may retitle the tab (single-pane -> "Multiple panes"); so does the zoom it cleared.
-    // Either way the tab is retitled exactly once.
+    // The split retitles the tab (it is named after its active pane, now the new one); so does the zoom it
+    // cleared. Either way the tab is retitled exactly once.
     if (!announceZoomChange(*tab, zoomBefore))
         _events.tabTitleChanged(tabId);
     return newLeaf;
@@ -1051,14 +1051,13 @@ void SessionModel::setActivePane(TabId tabId, PaneId leafId)
     auto* leaf = tab->rootPane()->findPane(leafId);
     if (leaf == nullptr || !leaf->isLeaf() || leaf == tab->activePane())
         return;
-    // NB: no unconditional tabTitleChanged here. Unzoomed, the resolved title does not depend on which
-    // pane is active (precedence: runtime > "Multiple panes" > active session), and a single-pane tab's
-    // active pane cannot change — the early-return above fires. Zoomed, it does: the tab is named after
-    // the pane on screen, and announceZoomChange() emits the retitle when the zoom carries to this leaf.
+    // The tab is named after its active pane (Tab::title()), so a new active pane is a retitle -- announced
+    // once, by the zoom change where the zoom carries to this leaf.
     auto const zoomBefore = tab->zoomedLeafId();
     tab->setActivePane(leaf);
     _events.activePaneChanged(tabId, leafId);
-    announceZoomChange(*tab, zoomBefore);
+    if (!announceZoomChange(*tab, zoomBefore))
+        _events.tabTitleChanged(tabId);
 }
 
 void SessionModel::focusDirection(TabId tabId, FocusDirection direction)
@@ -1072,7 +1071,9 @@ void SessionModel::focusDirection(TabId tabId, FocusDirection direction)
     if (target == nullptr)
         return; // no neighbor: nothing moved, so the zoom did not either
     _events.activePaneChanged(tabId, target->id());
-    announceZoomChange(*tab, zoomBefore);
+    // As setActivePane(): the tab is named after its active pane.
+    if (!announceZoomChange(*tab, zoomBefore))
+        _events.tabTitleChanged(tabId);
 }
 
 void SessionModel::setPaneRatio(TabId tabId, PaneId splitNodeId, double ratio)
@@ -1199,8 +1200,8 @@ bool SessionModel::announceZoomChange(Tab& tab, std::optional<PaneId> zoomedLeaf
         return false;
 
     _events.paneZoomChanged(tab.id(), after);
-    // Tab::title() reads the zoom, so a zoom change is always a retitle: the tab is named after the
-    // pane on screen while zoomed, and falls back to "Multiple panes" once it is not.
+    // A zoom change is announced as a retitle too: the zoom follows the active pane, which names the tab, so
+    // the hosts that redraw a tab's label on a retitle redraw it once here.
     _events.tabTitleChanged(tab.id());
     return true;
 }

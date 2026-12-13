@@ -1609,7 +1609,11 @@ TEST_CASE("WindowController: a split tab is named after its focused pane, zoomed
     manager.splitActivePane(/*vertical*/ true, window->activeSession());
     REQUIRE(tab->paneCount() == 2);
     CHECK(label() == alone);
-    CHECK(label() != vtworkspace::Tab::MultiplePanesLabel);
+    CHECK(label() != "Multiple panes");
+    // The status line and the control API name it by the same rule (vtworkspace::Tab::title()): its focused
+    // pane's.
+    auto const& resolver = manager.model().sessionTitleResolver();
+    CHECK(tab->title(resolver) == resolver(tab->activePane()->session()));
 
     manager.toggleActivePaneZoom(window->activeSession());
     REQUIRE(tab->isZoomed());

@@ -192,6 +192,12 @@ class ISidebarHost
     ///         window's source is replaced when it switches daemons.
     [[nodiscard]] virtual IWorkspaceDirectorySource* directorySource() const = 0;
 
+    /// What the window lists: its source's directory, with every tab the window holds named as its strip
+    /// names it (window::chromeTabTitle, through the profile's template), so a row and a filter say what the
+    /// strip says. A tab it does not hold keeps the directory's name (DirectoryTab::name).
+    /// @return The directory; empty while the window has no source.
+    [[nodiscard]] virtual WorkspaceDirectory directory() const = 0;
+
     /// @return Who hosts the window's sessions, as a drag names it: the id space its pane keys and workspace
     ///         ids are in. A drop from another host names ids of that host's, which mean nothing here.
     [[nodiscard]] virtual HostIdentity hostIdentity() const = 0;
@@ -249,13 +255,6 @@ class ISidebarHost
     /// @param tab A tab the directory lists.
     /// @return Its icon as the window's tab strip shows it; none for a tab the window does not hold.
     [[nodiscard]] virtual std::optional<TabIcon> tabIcon(DirectoryTab const& tab) const = 0;
-
-    /// Asked for every tab on every rebuild, before the rows are built, so a filter matches what the row
-    /// says.
-    /// @param tab A tab the directory lists.
-    /// @return What the window's tab strip calls it (window::chromeTabTitle); none for a tab the window does
-    ///         not hold, which the directory names (DirectoryTab::name).
-    [[nodiscard]] virtual std::optional<std::string> tabTitle(DirectoryTab const& tab) const = 0;
 
     /// @param row A tab or pane row.
     /// @return What runs in it and how its last command ended (session::tabHoverLines()), one line each: a
@@ -663,7 +662,8 @@ class SidebarModel: public QAbstractListModel
 
     [[nodiscard]] SidebarRow const* rowAt(int row) const noexcept;
     [[nodiscard]] WorkspaceDirectory directory() const;
-    [[nodiscard]] Rebuilt build(WorkspaceDirectory const& given) const;
+    /// @param directory What the window lists, its held tabs named by the window (ISidebarHost::directory()).
+    [[nodiscard]] Rebuilt build(WorkspaceDirectory const& directory) const;
     /// Replaces the rows with @p next in one model reset: the first build's.
     void resetRows(std::vector<SidebarRow> next);
     /// Diffs @p next against the rows and applies it as removals, moves, insertions and dataChanged.
