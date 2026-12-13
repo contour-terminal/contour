@@ -1023,10 +1023,8 @@ TEST_CASE("the footer's counts outrank its chord, which is dropped first", "[con
              // The counts alone fill it: the chord is dropped, the counts elide only as the last resort.
              Case { .room = { .available = 100, .countsWidth = 120, .chordWidth = 60, .gap = 8 },
                     .expected = FooterChord::Dropped },
-             // No counts: the chord needs no gap.
-             Case { .room = { .available = 60, .countsWidth = 0, .chordWidth = 60, .gap = 8 },
-                    .expected = FooterChord::Shown },
-             Case { .room = { .available = 59, .countsWidth = 0, .chordWidth = 60, .gap = 8 },
+             // No counts: nothing needs the user, so the chord would be a bare shortcut to nothing.
+             Case { .room = { .available = 500, .countsWidth = 0, .chordWidth = 60, .gap = 8 },
                     .expected = FooterChord::Dropped },
              // No chord bound: nothing to show.
              Case { .room = { .available = 500, .countsWidth = 100, .chordWidth = 0, .gap = 8 },

@@ -336,15 +336,15 @@ struct FooterRoom
 };
 
 /// Decides whether the footer's chord stays: the counts are what the footer is for and the chord only a
-/// shortcut to act on them, so the chord is dropped before the counts lose a word to an ellipsis.
+/// shortcut to act on them, so the chord is dropped before the counts lose a word to an ellipsis -- and while
+/// there are no counts, when it would stand alone, a shortcut with nothing to jump to and nothing saying so.
 /// @param room The text widths and the room for them.
-/// @return Shown when the counts and the chord both fit whole, Dropped otherwise.
+/// @return Shown when there are counts and they and the chord both fit whole, Dropped otherwise.
 [[nodiscard]] constexpr sidebarrows::FooterChord footerChordFor(FooterRoom const& room) noexcept
 {
-    if (room.chordWidth <= 0)
+    if (room.chordWidth <= 0 || room.countsWidth <= 0)
         return sidebarrows::FooterChord::Dropped;
-    auto const needed =
-        room.countsWidth > 0 ? room.countsWidth + room.gap + room.chordWidth : room.chordWidth;
+    auto const needed = room.countsWidth + room.gap + room.chordWidth;
     return needed <= room.available ? sidebarrows::FooterChord::Shown : sidebarrows::FooterChord::Dropped;
 }
 
