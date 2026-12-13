@@ -3,7 +3,7 @@
 
 /// @file
 /// The faces of the Settings sidebar's icons: for each SettingsIcon, the freedesktop icon, its bundled copy
-/// and the glyph a cell shows, and which of them a chrome row draws (config::SettingsIconFace). Qt-free.
+/// and the glyph a cell shows, and which of them a chrome row draws (config::IconFace). Qt-free.
 
 #include <contour/config/ChromeTokenGroups.hpp>
 #include <contour/window/SettingsSections.hpp>
@@ -73,23 +73,16 @@ struct SettingsIconDrawn
 };
 
 /// What @p icon draws under @p face.
-/// @param face How the chrome row draws the sidebar's icons.
+/// @param face How the chrome row draws its icons.
 /// @param icon The icon.
-/// @return Its glyph alone under @c SettingsIconFace::Glyph; its bundled copy under BundledIcon; the theme
-/// name
-///         and the bundled copy under ThemedIcon.
-[[nodiscard]] constexpr SettingsIconDrawn settingsIconDrawn(config::SettingsIconFace face,
-                                                            SettingsIcon icon) noexcept
+/// @return Its icon as config::iconUnderFace() gives it, and its glyph alone under @c IconFace::Glyph.
+[[nodiscard]] constexpr SettingsIconDrawn settingsIconDrawn(config::IconFace face, SettingsIcon icon) noexcept
 {
     auto const& row = SettingsIconFaces[static_cast<std::size_t>(icon)];
-    switch (face)
-    {
-        case config::SettingsIconFace::Glyph: return { .glyph = row.glyph };
-        case config::SettingsIconFace::BundledIcon: return { .bundled = row.icon.bundled };
-        case config::SettingsIconFace::ThemedIcon:
-            return { .name = row.icon.name, .bundled = row.icon.bundled };
-    }
-    return {};
+    auto const drawn = config::iconUnderFace(face, row.icon);
+    return { .name = drawn.name,
+             .bundled = drawn.bundled,
+             .glyph = face == config::IconFace::Glyph ? row.glyph : std::string_view {} };
 }
 
 } // namespace contour::window

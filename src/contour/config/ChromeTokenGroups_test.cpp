@@ -2994,23 +2994,33 @@ TEST_CASE("chromeTokens.paneHeaderActionsAreOneDrawnSet", "[chrometokens]")
     using namespace contour::config;
     for (auto const index: std::views::iota(size_t { 0 }, PaneHeaderActionCount))
     {
-        auto const action = static_cast<PaneHeaderAction>(index);
         CAPTURE(index);
         // Where the row draws its glyphs, no icon; else a bundled SVG, and a theme name where themed.
-        CHECK(paneHeaderActionIcon(FindBarButtonFace::Glyph, action).bundled.empty());
-        auto const bundled = paneHeaderActionIcon(FindBarButtonFace::BundledIcon, action);
+        CHECK(iconUnderFace(IconFace::Glyph, PaneHeaderActionIcons[index]).bundled.empty());
+        auto const bundled = iconUnderFace(IconFace::BundledIcon, PaneHeaderActionIcons[index]);
         CHECK(bundled.bundled.starts_with("qrc:/contour/icons/"));
         CHECK(bundled.bundled.ends_with(".svg"));
         CHECK(bundled.name.empty());
-        auto const themed = paneHeaderActionIcon(FindBarButtonFace::ThemedIcon, action);
+        auto const themed = iconUnderFace(IconFace::ThemedIcon, PaneHeaderActionIcons[index]);
         CHECK_FALSE(themed.name.empty());
         CHECK(themed.bundled == bundled.bundled);
         // No two actions share an icon.
         for (auto const other: std::views::iota(index + 1, PaneHeaderActionCount))
             CHECK(PaneHeaderActionIcons[other].bundled != PaneHeaderActionIcons[index].bundled);
     }
-    CHECK(popUpCaretIcon(FindBarButtonFace::Glyph).bundled.empty());
-    CHECK_FALSE(popUpCaretIcon(FindBarButtonFace::BundledIcon).bundled.empty());
+    CHECK(iconUnderFace(IconFace::Glyph, PopUpCaretIcon).bundled.empty());
+    CHECK_FALSE(iconUnderFace(IconFace::BundledIcon, PopUpCaretIcon).bundled.empty());
+}
+
+TEST_CASE("chromeTokens.controlsAreCellsExactlyWhereIconsAreGlyphs", "[chrometokens]")
+{
+    // A row that draws its small icons as glyphs draws its controls as cells too, and only that row: the
+    // Terminal row. The QML binds this token rather than inferring the style from an empty glyph or icon.
+    using namespace contour::config;
+    for (auto const& row: ChromeTokenRows)
+        CHECK((row.layout.controls == ControlDrawing::Cells) == (row.layout.icons == IconFace::Glyph));
+    CHECK(ChromeTokenRows[static_cast<size_t>(ChromeStyle::Terminal)].layout.controls
+          == ControlDrawing::Cells);
 }
 
 TEST_CASE("chromeTokens.checkMarkIsADrawnShapeOnEveryFace", "[chrometokens]")
@@ -3018,11 +3028,10 @@ TEST_CASE("chromeTokens.checkMarkIsADrawnShapeOnEveryFace", "[chrometokens]")
     // A ticked box draws the bundled check on every face, never a glyph; the themed face may take the
     // theme's.
     using namespace contour::config;
-    for (auto const face:
-         { FindBarButtonFace::Glyph, FindBarButtonFace::BundledIcon, FindBarButtonFace::ThemedIcon })
+    for (auto const face: { IconFace::Glyph, IconFace::BundledIcon, IconFace::ThemedIcon })
     {
         CAPTURE(static_cast<int>(face));
         CHECK(checkMarkIcon(face).bundled == CheckMarkIcon.bundled);
-        CHECK(checkMarkIcon(face).name == (face == FindBarButtonFace::ThemedIcon ? CheckMarkIcon.name : ""));
+        CHECK(checkMarkIcon(face).name == (face == IconFace::ThemedIcon ? CheckMarkIcon.name : ""));
     }
 }

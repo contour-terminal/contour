@@ -1087,10 +1087,17 @@ QColor UiStyleProvider::onStatusColor(int role) const
 
 config::HighlightPair UiStyleProvider::statusFillPair(config::StatusColorRole role) const
 {
-    // A fill is a surface, not text on the chrome: it takes the light appearance's hue, the saturated one
-    // (macOS's dark-mode text red #FF6961 is a pastel no white reads on), in either appearance.
-    return config::onAccentPairOf(
-        platform::toRGBColor(statusInk(role, config::StatusInkUse::Text, ChromeTone::Light)));
+    // Resolved once per role and palette: a button asks for its fill and its ink on every binding, and the
+    // pair's lightness search would otherwise run twice for each.
+    if (std::exchange(_statusFillPairsRevision, _paletteRevision) != _paletteRevision)
+        _statusFillPairs.fill(std::nullopt);
+    auto& cached = _statusFillPairs[static_cast<size_t>(role)];
+    if (!cached)
+        // A fill is a surface, not text on the chrome: it takes the light appearance's hue, the saturated one
+        // (macOS's dark-mode text red #FF6961 is a pastel no white reads on), in either appearance.
+        cached = config::onAccentPairOf(
+            platform::toRGBColor(statusInk(role, config::StatusInkUse::Text, ChromeTone::Light)));
+    return *cached;
 }
 
 QColor UiStyleProvider::paneDimColor() const

@@ -144,7 +144,7 @@ KitDialog {
             // The kit's box, not the style's: a control-rounded square filled in the accent under the on-accent
             // ink's check mark (two strokes, no glyph) where the row draws shapes; the row's switch glyphs
             // ("[x]", "[ ]") where it draws cells.
-            readonly property bool _cells: chromeStyle.switchOnGlyph.length > 0
+            readonly property bool _cells: chromeStyle.layout.drawsCells
             readonly property real _box: Math.round(permissionRemember.font.pixelSize > 0
                                                     ? permissionRemember.font.pixelSize
                                                     : permissionRemember.font.pointSize * 4 / 3)

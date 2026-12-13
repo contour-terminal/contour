@@ -8,7 +8,6 @@
 
 #include <algorithm>
 #include <array>
-#include <ranges>
 
 namespace contour::config
 {
@@ -23,10 +22,7 @@ struct HighlightPair
 };
 
 /// The inks a selected row falls back to, either of which is legible on some side of every fill.
-inline constexpr std::array HighlightFallbackInks {
-    vtbackend::RGBColor { 0xFF, 0xFF, 0xFF },
-    vtbackend::RGBColor { 0x00, 0x00, 0x00 },
-};
+inline constexpr std::array HighlightFallbackInks { WhiteInk, BlackInk };
 
 /// The OS highlight pair as the chrome paints it.
 ///
@@ -63,17 +59,14 @@ inline constexpr int AccentShadeLimitPoints = 16;
 /// @return The fill and the ink on it; the ink reads at 4.5:1.
 [[nodiscard]] inline HighlightPair onAccentPairOf(vtbackend::RGBColor accent) noexcept
 {
-    auto constexpr White = vtbackend::RGBColor { 0xFF, 0xFF, 0xFF };
-    auto constexpr Black = vtbackend::RGBColor { 0x00, 0x00, 0x00 };
-    auto const readsWhite = [&](vtbackend::RGBColor fill) {
-        return vtbackend::contrastRatio(White, fill) >= vtbackend::MinimumTextContrast;
+    auto const readsWhite = [](vtbackend::RGBColor fill) {
+        return vtbackend::contrastRatio(WhiteInk, fill) >= vtbackend::MinimumTextContrast;
     };
     if (readsWhite(accent))
-        return { .fill = accent, .text = White };
-    for (auto const points: std::views::iota(1, AccentShadeLimitPoints + 1))
-        if (auto const shade = shiftLightness(accent, -points); readsWhite(shade))
-            return { .fill = shade, .text = White };
-    return { .fill = accent, .text = Black };
+        return { .fill = accent, .text = WhiteInk };
+    if (auto const shade = nearestShadeWhere(accent, -1, AccentShadeLimitPoints, readsWhite))
+        return { .fill = *shade, .text = WhiteInk };
+    return { .fill = accent, .text = BlackInk };
 }
 
 } // namespace contour::config

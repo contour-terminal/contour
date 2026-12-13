@@ -66,15 +66,6 @@ struct TabMarkPaint
     bool operator==(TabMarkPaint const&) const = default;
 };
 
-/// @param top    A colour drawn at its alpha.
-/// @param ground The opaque colour under it.
-/// @return What the eye sees: @p top laid over @p ground.
-[[nodiscard]] constexpr vtbackend::RGBColor colorOver(vtbackend::RGBAColor top,
-                                                      vtbackend::RGBColor ground) noexcept
-{
-    return vtbackend::mixColor(ground, top.rgb(), static_cast<float>(top.alpha()) / 255.0F);
-}
-
 /// Paints a tab's icon square.
 /// @param tone   The square's tone (tabMarkToneOf()).
 /// @param mark   The colour the tone names: the tab's colour, the accent, or the dimmed label ink, with its
@@ -92,14 +83,15 @@ struct TabMarkPaint
         case TabMarkTone::Quiet: {
             auto const alpha = static_cast<double>(mark.alpha()) * QuietMarkShare;
             auto const fill =
-                colorOver(vtbackend::RGBAColor(mark.rgb(), static_cast<uint8_t>(alpha)), ground);
+                vtbackend::colorOver(vtbackend::RGBAColor(mark.rgb(), static_cast<uint8_t>(alpha)), ground);
             return { .fill = fill,
                      .initial = config::legibleShadeOn(mark.rgb(), fill, config::MinimumTextContrast) };
         }
         case TabMarkTone::Accent:
         case TabMarkTone::Own: break;
     }
-    auto const fill = config::legibleShadeOn(colorOver(mark, ground), ground, config::MinimumMarkContrast);
+    auto const fill =
+        config::legibleShadeOn(vtbackend::colorOver(mark, ground), ground, config::MinimumMarkContrast);
     return { .fill = fill, .initial = config::monoInkOn(fill) };
 }
 

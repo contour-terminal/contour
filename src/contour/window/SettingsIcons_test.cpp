@@ -9,7 +9,7 @@
 
 using contour::config::ChromeStyle;
 using contour::config::ChromeTokenRows;
-using contour::config::SettingsIconFace;
+using contour::config::IconFace;
 using contour::window::SettingsIcon;
 using contour::window::SettingsIconCount;
 using contour::window::settingsIconDrawn;
@@ -17,9 +17,9 @@ using contour::window::SettingsIconFaces;
 
 namespace
 {
-[[nodiscard]] SettingsIconFace faceOf(ChromeStyle row)
+[[nodiscard]] IconFace faceOf(ChromeStyle row)
 {
-    return ChromeTokenRows.at(static_cast<std::size_t>(row)).layout.settingsIcons;
+    return ChromeTokenRows.at(static_cast<std::size_t>(row)).layout.icons;
 }
 } // namespace
 
@@ -51,19 +51,19 @@ TEST_CASE("Settings icons: each row draws its own kind of face", "[settings]")
 {
     // macOS and Fluent draw the bundled shapes; the Linux header bar asks the theme first; the Terminal row
     // draws cells.
-    CHECK(faceOf(ChromeStyle::MacOS) == SettingsIconFace::BundledIcon);
-    CHECK(faceOf(ChromeStyle::Fluent) == SettingsIconFace::BundledIcon);
-    CHECK(faceOf(ChromeStyle::ContourLinux) == SettingsIconFace::ThemedIcon);
-    CHECK(faceOf(ChromeStyle::Terminal) == SettingsIconFace::Glyph);
+    CHECK(faceOf(ChromeStyle::MacOS) == IconFace::BundledIcon);
+    CHECK(faceOf(ChromeStyle::Fluent) == IconFace::BundledIcon);
+    CHECK(faceOf(ChromeStyle::ContourLinux) == IconFace::ThemedIcon);
+    CHECK(faceOf(ChromeStyle::Terminal) == IconFace::Glyph);
 
-    auto const mac = settingsIconDrawn(SettingsIconFace::BundledIcon, SettingsIcon::Keyboard);
+    auto const mac = settingsIconDrawn(IconFace::BundledIcon, SettingsIcon::Keyboard);
     CHECK(mac.bundled == "qrc:/contour/icons/settings-keyboard-symbolic.svg");
     CHECK(mac.name.empty());
     CHECK(mac.glyph.empty());
-    auto const themed = settingsIconDrawn(SettingsIconFace::ThemedIcon, SettingsIcon::Keyboard);
+    auto const themed = settingsIconDrawn(IconFace::ThemedIcon, SettingsIcon::Keyboard);
     CHECK(themed.name == "input-keyboard-symbolic");
     CHECK(!themed.bundled.empty());
-    auto const cells = settingsIconDrawn(SettingsIconFace::Glyph, SettingsIcon::Person);
+    auto const cells = settingsIconDrawn(IconFace::Glyph, SettingsIcon::Person);
     CHECK(cells.bundled.empty());
     CHECK(cells.glyph == "@");
 }

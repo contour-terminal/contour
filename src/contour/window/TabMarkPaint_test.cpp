@@ -49,7 +49,7 @@ TEST_CASE("TabMarkPaint.quietSquareIsAWashNeverASolidBlock", "[contour][tabmark]
         CHECK(paint.fill != Black);
         CHECK(paint.fill != White);
         // Quieter than the dimmed label itself would be laid over the tab at its full alpha ...
-        auto const label = contour::window::colorOver(ink, ground);
+        auto const label = vtbackend::colorOver(ink, ground);
         CHECK(contrastRatio(paint.fill, ground) < contrastRatio(label, ground));
         // ... yet still there: the square is not the ground.
         CHECK(paint.fill != ground);

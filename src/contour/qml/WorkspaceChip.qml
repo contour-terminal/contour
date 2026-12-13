@@ -127,7 +127,7 @@ Item {
 
     // Whether the caret is the row's chevron icon rather than its menu glyph, and the icon's edge: the strong
     // font's line height, so it stands as tall as the name beside it.
-    readonly property bool _caretIcon: chromeStyle.layout.popUpCaretIcon.source !== ""
+    readonly property bool _caretIcon: !chromeStyle.layout.drawsCells
     readonly property real _caretSize: Math.round(strongMetrics.height)
 
     // The state glyph's width on the Terminal row: the widest of them, so it does not move with the connection.
