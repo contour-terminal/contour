@@ -1,4 +1,4 @@
-"""Shared by the QML lint gates (check-qml-colors.py, check-qml-sizes.py): one comment/string scanner."""
+"""Shared by the QML lint gates (check-qml-colors.py, -sizes.py, -fonts.py): one comment/string scanner."""
 
 from __future__ import annotations
 

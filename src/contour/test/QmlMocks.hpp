@@ -435,6 +435,13 @@ class MockSession: public QObject
     [[nodiscard]] QString const& shellIntegrationError() const noexcept { return _cardError; }
     [[nodiscard]] QString const& shellIntegrationNote() const noexcept { return _cardNote; }
     [[nodiscard]] QString fontFamily() const { return _fontFamily; }
+    /// Sets the family fontFamily() reports, as a font change on the real session does.
+    /// @param family The family; empty for a session that names none.
+    void setFontFamily(QString family)
+    {
+        _fontFamily = std::move(family);
+        emit shellIntegrationCardChanged();
+    }
 
     /// Shows the card on @p stage, as TerminalSession::showShellIntegrationCard does.
     /// @param stage The stage to show; Hidden hides it.

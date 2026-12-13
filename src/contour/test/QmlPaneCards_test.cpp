@@ -2824,6 +2824,12 @@ TEST_CASE("pane card: the dragged card is the design's: accent edge and header, 
     REQUIRE(name != nullptr);
     CHECK(name->property("color").value<QColor>() == card->property("headerInk").value<QColor>());
     CHECK(card->property("lineFamily").toString() == drop.session.fontFamily());
+
+    // A session that names no family sets its lines in the platform's fixed face, not in "monospace",
+    // which only fontconfig resolves.
+    drop.session.setFontFamily({});
+    CHECK(card->property("lineFamily").toString()
+          == contour::test::chromeTypeFont(*qmlContext(card), "monospace").family());
 }
 
 TEST_CASE("pane card: a header button keeps its click and starts no drag (offscreen)",

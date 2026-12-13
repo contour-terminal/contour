@@ -14,10 +14,12 @@ components, not an afterthought.
 
 1. **The chrome is data-driven.** Every extent, radius, colour role, type size, duration and glyph comes
    from a token row (`src/contour/config/UiStyle.hpp`, `src/contour/config/ChromeTokenGroups.hpp`) or
-   from the terminal's colour scheme. QML interprets tokens and holds no literals. Two lint gates
-   enforce this: `scripts/check-qml-colors.py` (no hex colours, no all-literal `Qt.rgba`) and
+   from the terminal's colour scheme. QML interprets tokens and holds no literals. Three lint gates
+   enforce this: `scripts/check-qml-colors.py` (no hex colours, no all-literal `Qt.rgba`),
    `scripts/check-qml-sizes.py` (no numeric size literals, with a shrinking baseline in
-   `scripts/qml-size-literal-baseline.txt`). Both run under `ctest -L lint`.
+   `scripts/qml-size-literal-baseline.txt`) and `scripts/check-qml-fonts.py` (no font family names: a
+   fixed-pitch face is `chromeStyle.type.monospace`, the platform's fixed font). All run under
+   `ctest -L lint`.
 2. **There is one component tree.** Platforms differ through token rows plus a handful of layout
    switches (`LayoutTokens`: caption buttons, tab shape, header-bar arrangement, profile dropdown,
    Settings layout, and a few more). There are no per-platform QML forks. A visual change lands in the
