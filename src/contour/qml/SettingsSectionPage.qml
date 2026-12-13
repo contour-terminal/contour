@@ -269,10 +269,9 @@ SettingsGroupsPage {
                 delegate: BindingRow {
                     id: binding
                     required property var modelData
-                    chord: binding.modelData.chord !== undefined ? binding.modelData.chord : binding.modelData.trigger
-                    title: binding.modelData.title !== undefined ? binding.modelData.title : binding.modelData.action
-                    when: binding.modelData.when !== undefined ? binding.modelData.when : binding.modelData.mode
-                    builtIn: binding.modelData.builtIn === true
+                    chord: binding.modelData.chord
+                    title: binding.modelData.title
+                    when: binding.modelData.context
 
                     Accessible.role: Accessible.ListItem
                     Accessible.name: binding.chord + " " + binding.title
@@ -417,18 +416,16 @@ SettingsGroupsPage {
         }
     ]
 
-    // One row of the key bindings, or their column headers: the chord, the action, when it applies, and
-    // "built-in" for a binding Contour adds where contour.yml binds nothing.
+    // One row of the key bindings, or their column headers: the chord, the action, and when it applies -- with
+    // "built-in" for a binding Contour adds where contour.yml binds nothing (SettingsController's "context").
     component BindingRow: Item {
         id: bindingRow
         /// The chord, as shown.
         property string chord
         /// What it runs, as shown.
         property string title
-        /// When it applies, as shown; empty for always.
+        /// When it applies, and whether it is Contour's own, as shown; empty for an always-on configured one.
         property string when
-        /// Whether it is Contour's own, in effect until contour.yml binds the same chord.
-        property bool builtIn: false
         /// Whether this is the column headers rather than a binding.
         property bool header: false
 
@@ -478,9 +475,7 @@ SettingsGroupsPage {
                 Layout.fillWidth: true
                 Layout.preferredWidth: 0
                 Layout.horizontalStretchFactor: 1
-                text: bindingRow.builtIn && bindingRow.when.length === 0 ? qsTr("built-in")
-                      : bindingRow.builtIn ? qsTr("%1 · built-in").arg(bindingRow.when)
-                      : bindingRow.when
+                text: bindingRow.when
                 font: bindingRow.header ? chromeStyle.type.footnoteStrong : chromeStyle.type.footnote
                 color: chromeStyle.colors.settingsHelp
                 elide: Text.ElideRight

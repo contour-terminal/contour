@@ -386,24 +386,16 @@ Rectangle {
                                 radius: chromeStyle.radii.control
                                 color: chromeStyle.settings.iconTile > 0 ? chromeStyle.colors.settingsIconTile : "transparent"
 
-                                SymbolicIcon {
-                                    objectName: "sidebarIcon"
-                                    visible: iconTile.face.source !== ""
-                                    anchors.centerIn: parent
-                                    icon: ({ name: iconTile.face.name, source: iconTile.face.source,
-                                             color: iconTile.ink, width: chromeStyle.settings.iconGlyph,
-                                             height: chromeStyle.settings.iconGlyph })
-                                    Accessible.ignored: true
-                                }
-
-                                Label {
-                                    objectName: "sidebarIconGlyph"
-                                    visible: iconTile.face.source === ""
-                                    anchors.centerIn: parent
-                                    text: iconTile.face.glyph
+                                IconOrGlyph {
+                                    anchors.fill: parent
+                                    iconObjectName: "sidebarIcon"
+                                    glyphObjectName: "sidebarIconGlyph"
+                                    iconName: iconTile.face.name
+                                    iconSource: iconTile.face.source
+                                    iconSize: chromeStyle.settings.iconGlyph
+                                    glyph: iconTile.face.glyph
                                     font: chromeStyle.type.body
                                     color: iconTile.ink
-                                    Accessible.ignored: true
                                 }
                             }
 

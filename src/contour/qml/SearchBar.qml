@@ -256,7 +256,6 @@ Popup {
         id: findButton
         /// The row's icon, `{ name, source }`; an empty source draws `text` instead.
         required property var face
-        readonly property bool _symbolic: findButton.face.source !== ""
         Layout.alignment: Qt.AlignVCenter
         Layout.preferredWidth: chromeStyle.size.findButtonWidth
         Layout.preferredHeight: chromeStyle.size.findButtonHeight
@@ -266,25 +265,16 @@ Popup {
         icon.width: chromeStyle.size.findIcon
         icon.height: chromeStyle.size.findIcon
         Accessible.role: Accessible.Button
-        contentItem: Item {
+        contentItem: IconOrGlyph {
             opacity: findButton.enabled ? 1 : chromeStyle.settings.disabledOpacity
-            SymbolicIcon {
-                objectName: "searchBarButtonIcon"
-                visible: findButton._symbolic
-                anchors.centerIn: parent
-                icon: findButton.icon
-            }
-            Label {
-                objectName: "searchBarButtonGlyph"
-                visible: !findButton._symbolic
-                anchors.fill: parent
-                text: findButton.text
-                font: findButton.font
-                color: chromeStyle.colors.findToggleText
-                horizontalAlignment: Text.AlignHCenter
-                verticalAlignment: Text.AlignVCenter
-                Accessible.ignored: true
-            }
+            iconObjectName: "searchBarButtonIcon"
+            glyphObjectName: "searchBarButtonGlyph"
+            iconName: findButton.face.name
+            iconSource: findButton.face.source
+            iconSize: chromeStyle.size.findIcon
+            glyph: findButton.text
+            font: findButton.font
+            color: chromeStyle.colors.findToggleText
         }
     }
 
@@ -348,24 +338,15 @@ Popup {
             color: chromeStyle.colors.controlText
             selectByMouse: true
 
-            // The row's field, as the Settings window's and the pickers' are: its control radius and fill,
-            // not the Qt style's square, hard-edged box. Focus is the row's ring (none on the Terminal row,
-            // whose ring is a fill that would bury the text, and whose caret says it); a fruitless search
-            // or a refused pattern rings it in the error tint instead, the signal the count carries.
-            background: Rectangle {
+            // The row's field (KitFieldBackground), as the Settings window's and the pickers' are. Focus is the
+            // row's ring, none on the Terminal row, whose ring is a fill that would bury the text, and whose caret
+            // says it; a fruitless search or a refused pattern rings it in the error tint instead, the signal the
+            // count carries.
+            background: KitFieldBackground {
                 objectName: "searchBarFieldBackground"
-                radius: chromeStyle.radii.control
-                color: chromeStyle.colors.controlFill
-                border.width: root._hasMatches ? 0 : chromeStyle.borderWidth
-                border.color: root.errorColor
-
-                // Inside the field's edge: outside it, the ring would crowd the count and the magnifier, which
-                // stand a bar's spacing away.
-                FocusRing {
-                    shown: field.activeFocus && root._hasMatches && chromeStyle.colors.focusRing.a > 0
-                    reach: 0
-                    hostRadius: parent.radius
-                }
+                focused: field.activeFocus && chromeStyle.colors.focusRing.a > 0
+                error: !root._hasMatches
+                errorColor: root.errorColor
             }
 
             // Live as the user types: this is an incremental search, so each keystroke re-runs it and

@@ -1958,6 +1958,8 @@ TEST_CASE("SettingsController: a keybinding is shown as a reader reads it, not a
     // The action by its command title, the mode in words.
     CHECK(scroll.value("title").toString() == QStringLiteral("Scroll One Down"));
     CHECK(scroll.value("when").toString() == QStringLiteral("Not in a full-screen app"));
+    // A configured binding's column says just that.
+    CHECK(scroll.value("context").toString() == scroll.value("when").toString());
     // contour.yml's own spelling stays beside it.
     CHECK(scroll.value("trigger").toString() == QStringLiteral("Shift+DownArrow"));
     CHECK(scroll.value("mode").toString().contains(QStringLiteral("AltScreen")));
@@ -2030,6 +2032,11 @@ TEST_CASE("SettingsController: the bindings viewer lists the built-in bindings n
             REQUIRE(rows.size() == qsizetype { 1 });
             CHECK(rows.first().toMap().value("action").toString().startsWith(action));
             CHECK(rows.first().toMap().value("builtIn").toBool());
+            // The column says so, beside the modes where it has any.
+            auto const context = rows.first().toMap().value("context").toString();
+            auto const when = rows.first().toMap().value("when").toString();
+            CHECK(context
+                  == (when.isEmpty() ? QStringLiteral("built-in") : when + QStringLiteral(" · built-in")));
         };
         builtIn(QStringLiteral("Control+Left x3"), QStringLiteral("SelectCommandBlock"));
         builtIn(QStringLiteral("Right"), QStringLiteral("OpenContextMenu"));

@@ -90,12 +90,7 @@ Popup {
     }
 
     // The row's popover, as the command palette and the menus' surfaces: its fill, radius, edge, elevation.
-    background: PopupSurface {
-        color: chromeStyle.paletteRevision < 0 ? "transparent" : chromeStyle.colors.paletteSurface
-        radius: chromeStyle.radii.popover
-        border.color: chromeStyle.colors.paletteSeparator
-        elevation: chromeStyle.elevation.e3
-    }
+    background: PopoverSurface {}
 
     contentItem: Column {
         spacing: chromeStyle.space.s4
@@ -270,19 +265,10 @@ Popup {
                 font: chromeStyle.type.body
                 color: chromeStyle.colors.controlText
                 placeholderTextColor: chromeStyle.colors.paletteSecondaryText
-                // The row's field, as the find bar's and the Settings window's: its control radius and fill,
-                // not the Qt style's square box; focused, the row's ring.
-                background: Rectangle {
+                // The row's field, as the find bar's and the Settings window's; focused, the row's ring.
+                background: KitFieldBackground {
                     implicitHeight: chromeStyle.settings.control
-                    radius: chromeStyle.radii.control
-                    color: chromeStyle.colors.controlFill
-
-                    FocusRing {
-                        shown: hexField.activeFocus
-                        reach: 0
-                        hostRadius: parent.radius
-                        ground: parent.color
-                    }
+                    focused: hexField.activeFocus
                 }
             }
 
