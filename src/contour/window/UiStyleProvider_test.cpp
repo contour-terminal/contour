@@ -2988,6 +2988,21 @@ TEST_CASE("UiStyleProvider publishes the find bar's tokens and placement", "[con
     CHECK(terminal.property("chipCloseGlyph").toString() == QStringLiteral("]"));
 }
 
+TEST_CASE("UiStyleProvider publishes one pane header action icon per action", "[contour][uistyle]")
+{
+    using contour::config::ChromeStyle;
+    using contour::window::chromeInputsFor;
+    using contour::window::UiStyleProvider;
+    auto const font = QGuiApplication::font();
+
+    auto const provider = UiStyleProvider(chromeInputsFor(ChromeStyle::ContourLinux, font));
+    auto const icons = provider.property("layout").value<QObject*>()->property("paneActionIcons").toList();
+    // One `{ name, source }` map per action, never a list nested in a one-element list.
+    REQUIRE(icons.size() == static_cast<qsizetype>(contour::config::PaneHeaderActionCount));
+    for (auto const& icon: icons)
+        CHECK(icon.typeId() == QMetaType::QVariantMap);
+}
+
 TEST_CASE("UiStyleProvider: the find bar's text reads on what it sits on", "[contour][uistyle]")
 {
     using contour::config::ChromeStyle;
