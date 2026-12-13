@@ -31,6 +31,9 @@ Control {
 
     signal actionTriggered()
     signal dismissed()
+    /// Either button was pressed. A click gives the button the keyboard, and the banner then usually hides
+    /// with it, so a host that owns the keyboard's home (the terminal) takes it back here.
+    signal answered()
 
     visible: text.length > 0
 
@@ -88,7 +91,10 @@ Control {
             text: root.actionText
             font: chromeStyle.type.footnote
             surface: chromeStyle.colors.bannerFill
-            onClicked: root.actionTriggered()
+            onClicked: {
+                root.actionTriggered();
+                root.answered();
+            }
         }
 
         KitButton {
@@ -97,7 +103,10 @@ Control {
             text: root.dismissText
             font: chromeStyle.type.footnote
             surface: chromeStyle.colors.bannerFill
-            onClicked: root.dismissed()
+            onClicked: {
+                root.dismissed();
+                root.answered();
+            }
         }
     }
 }
