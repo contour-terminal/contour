@@ -5026,6 +5026,38 @@ TEST_CASE("Closing the palette over a dialog gives the dialog its focus back (of
     CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
 }
 
+TEST_CASE("Dismissing a window banner by its button gives the terminal the keyboard back (offscreen)",
+          "[contour][gui][qml][mainwindow][hosting]")
+{
+    QQmlEngine engine;
+    MainWindowPalette scene;
+    MockMainController controller { scene.scene() };
+    contour::test::QmlMessageCapture warnings;
+    auto root = loadMainWindow(engine, controller, warnings);
+    auto& window = activeMainWindow(*root);
+
+    controller.setHostingNotice(hostingNotice());
+    QCoreApplication::processEvents();
+    auto* bar = root->findChild<QQuickItem*>(QStringLiteral("hostingNoticeBar"));
+    auto const* content = root->findChild<QQuickItem*>(QStringLiteral("content"));
+    REQUIRE(bar != nullptr);
+    REQUIRE(content != nullptr);
+    auto* dismiss = bar->findChild<QQuickItem*>(QStringLiteral("bannerDismiss"));
+    REQUIRE(dismiss != nullptr);
+
+    // A click hands the button the keyboard; the banner then hides, taking the button with it.
+    dismiss->forceActiveFocus(Qt::MouseFocusReason);
+    QCoreApplication::processEvents();
+    REQUIRE(window.activeFocusItem() == dismiss);
+    REQUIRE(QMetaObject::invokeMethod(dismiss, "clicked"));
+    QCoreApplication::processEvents();
+
+    CHECK_FALSE(bar->isVisible());
+    CHECK(isWithin(window.activeFocusItem(), content));
+
+    CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
+}
+
 TEST_CASE("A picked command that opens a dialog keeps that dialog focused (offscreen)",
           "[contour][gui][qml][mainwindow][palette]")
 {

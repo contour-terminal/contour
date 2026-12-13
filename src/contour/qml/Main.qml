@@ -411,6 +411,7 @@ ThemedWindow
             // `|| ""` for the reason the gates above use `!!`: a lightweight mock `win` lacks the property.
             text: (appWindow.win && appWindow.win.hostingNotice) || ""
             onDismissed: appWindow.win.dismissHostingNotice()
+            onAnswered: appWindow.restoreTerminalFocus()
         }
 
         // Offers the newest defaults to a configuration that predates them (window::NewDefaultsNotice).
@@ -425,6 +426,7 @@ ThemedWindow
             dismissText: qsTr("Keep Mine")
             onActionTriggered: newDefaultsBanner.notice.useNew()
             onDismissed: newDefaultsBanner.notice.keepMine()
+            onAnswered: appWindow.restoreTerminalFocus()
         }
 
         // This window's notice banner (window::NoticeModel): a configuration that failed to reload, until a
@@ -439,6 +441,7 @@ ThemedWindow
             actionText: notices !== null ? notices.bannerActionText : ""
             onActionTriggered: noticeBanner.notices.triggerBannerAction()
             onDismissed: noticeBanner.notices.dismissBanner()
+            onAnswered: appWindow.restoreTerminalFocus()
         }
     }
 
