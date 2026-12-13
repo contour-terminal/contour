@@ -3084,7 +3084,9 @@ TEST_CASE("AskpassDialog: a host key is shown verbatim, selectable, and defaults
         CHECK(verbatim->property("selectByMouse").toBool());
         CHECK(verbatim->property("text").toString().contains(
             "SHA256:abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"));
-        CHECK(verbatim->property("font").value<QFont>().family() == "monospace");
+        // The platform's fixed face, never a family the platform may lack.
+        CHECK(verbatim->property("font").value<QFont>()
+              == contour::test::chromeTypeFont(*host.engine.rootContext(), "monospaceFootnote"));
         CHECK_FALSE(host.part(QStringLiteral("askpassSecret"))->isVisible());
         // The default button, the one Enter takes, is No.
         CHECK(host.dialog->property("defaultButton").toInt() == 1);
