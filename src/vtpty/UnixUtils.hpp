@@ -75,6 +75,20 @@ void configureTerminal(int fd) noexcept;
 /// @return Nothing; or why the flag could not be set.
 [[nodiscard]] std::expected<void, std::error_code> setNonBlocking(int fd) noexcept;
 
+/// Whether a failed call on a non-blocking descriptor only reports that it would have blocked.
+/// @param error The errno the call left.
+/// @return True for EAGAIN, or EWOULDBLOCK where the system tells the two apart. POSIX lets the two differ;
+///         where they are one value (Linux, macOS, the BSDs), comparing against both trips GCC's
+///         -Wlogical-op.
+[[nodiscard]] constexpr bool wouldBlock(int error) noexcept
+{
+#if EAGAIN == EWOULDBLOCK
+    return error == EAGAIN;
+#else
+    return error == EAGAIN || error == EWOULDBLOCK;
+#endif
+}
+
 /// Applies @p flags, as pipe2() and open() take them, to an open descriptor: O_CLOEXEC through
 /// setCloseOnExec(), O_NONBLOCK through setNonBlocking(). For a pipe made where pipe2() is missing.
 /// @param fd The descriptor.
@@ -113,6 +127,16 @@ enum class DescriptorKind : std::uint8_t
                                                             DescriptorKind kind,
                                                             std::string_view bytes) noexcept;
 
+/// @return flock(@p fd, @p operation), retried across signals.
+[[nodiscard]] int lockRetryingInterrupts(int fd, int operation) noexcept;
+
+/// @param fd An open file.
+/// @param directory A directory descriptor.
+/// @param name An entry of @p directory.
+/// @return Whether @p fd still is the file @p name in @p directory (a link is not followed): what an unlink
+///         of the name makes untrue.
+[[nodiscard]] bool isFileAt(int fd, int directory, std::string const& name) noexcept;
+
 /// Waits for the child @p pid to end, and reaps it, retrying on EINTR.
 /// @param pid The child.
 /// @return Its wait status; or why it could not be waited for (ECHILD: not a child, or reaped already).
@@ -128,6 +152,11 @@ enum class DescriptorSweep : std::uint8_t
     Listing, ///< Linux: the open ones, listed from /proc/self/fd with getdents64 into a buffer on the stack.
     Bounded, ///< Every number up to the limit, open or not.
 };
+
+/// @param directory An open directory; -1 for this process's working directory.
+/// @param candidate A path, a relative one taken relative to @p directory.
+/// @return Whether @p candidate names an executable regular file.
+[[nodiscard]] bool isExecutableIn(int directory, std::string const& candidate) noexcept;
 
 /// @return One above the highest descriptor this process may open: sysconf(_SC_OPEN_MAX), or 1024 where it
 ///         is indeterminate. Not async-signal-safe -- POSIX.1-2008 took sysconf() off that list -- so read in

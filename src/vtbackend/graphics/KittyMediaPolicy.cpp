@@ -37,33 +37,6 @@ namespace
         "vagrant",   "wsl",      "wslhost",         "zellij",
     };
 
-    /// @return @p c with an ASCII upper-case letter folded to lower case; any other code unit as it is.
-    template <typename Char>
-    [[nodiscard]] constexpr Char asciiFolded(Char c) noexcept
-    {
-        return c >= Char { 'A' } && c <= Char { 'Z' } ? static_cast<Char>(c - Char { 'A' } + Char { 'a' })
-                                                      : c;
-    }
-
-    /// @return Whether the path components @p lhs and @p rhs name the same entry under @p pathCase. Case
-    ///         insensitive, the two separators are alike too, as they are on Windows.
-    [[nodiscard]] bool sameComponent(std::filesystem::path const& lhs,
-                                     std::filesystem::path const& rhs,
-                                     PathCase pathCase)
-    {
-        switch (pathCase)
-        {
-            case PathCase::Sensitive: return lhs == rhs;
-            case PathCase::Insensitive: break;
-        }
-        using NativeChar = std::filesystem::path::value_type;
-        auto const folded = [](NativeChar c) {
-            return c == NativeChar { '/' } ? NativeChar { '\\' } : asciiFolded(c);
-        };
-        return std::ranges::equal(
-            lhs.native(), rhs.native(), [&](NativeChar a, NativeChar b) { return folded(a) == folded(b); });
-    }
-
     /// The marker a `t=t` file's path must carry to be deleted, kitty's rule against deleting files not meant
     /// for it: looked for anywhere in the full path, as the protocol has it.
     constexpr auto TemporaryNameMarker = std::string_view { "tty-graphics-protocol" };
@@ -98,7 +71,7 @@ namespace
         auto const rootComponents = componentsOf(root);
         auto pathComponents = componentsOf(path);
         auto const same = [pathCase](std::filesystem::path const& lhs, std::filesystem::path const& rhs) {
-            return sameComponent(lhs, rhs, pathCase);
+            return vtpty::sameComponent(lhs, rhs, pathCase);
         };
         if (pathComponents.size() <= rootComponents.size()
             || !std::ranges::equal(

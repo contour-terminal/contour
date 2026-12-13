@@ -133,6 +133,15 @@ class ContourApp: public core::cli::App
     /// Writes the agent skill: `contour agent setup`.
     /// @return The process exit code.
     int agentSetupAction();
+    /// Prints one page of an agent session's transcript: `contour agent transcript`.
+    /// @return The process exit code.
+    int agentTranscriptAction();
+    /// Prints what an agent session cost and did: `contour agent stats`.
+    /// @return The process exit code.
+    int agentStatsAction();
+    /// Appends one finished agent run to the ledger in the daemon's state directory: `contour agent record`.
+    /// @return The process exit code.
+    int agentRecordAction();
     /// Serves the MCP server on standard input and output: `contour mcp`.
     /// @return The process exit code.
     int mcpAction();

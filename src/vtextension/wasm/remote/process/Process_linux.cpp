@@ -19,6 +19,7 @@
 #include <sys/wait.h>
 
 #include <cerrno>
+#include <chrono>
 #include <csignal>
 #include <cstdint>
 #include <expected>
@@ -87,6 +88,12 @@ namespace
                           ? ExitStatus { .kind = ExitKind::Exited, .value = info.si_status }
                           : ExitStatus { .kind = ExitKind::Signalled, .value = info.si_status };
             return _status;
+        }
+
+        [[nodiscard]] std::optional<std::chrono::nanoseconds> cpuTime() const noexcept override
+        {
+            // Once reaped, the pid may name another process.
+            return _status ? std::nullopt : posix::processCpuTime(_pid);
         }
 
         [[nodiscard]] Waitable waitable() const noexcept override { return _pidfd.get(); }

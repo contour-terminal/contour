@@ -3,6 +3,8 @@
 
 #include <vtbackend/graphics/KittyGraphics.hpp>
 
+#include <vtpty/PathContainment.hpp>
+
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -25,13 +27,9 @@ enum class FileTransmission : uint8_t
     Enabled = 1,  ///< `t=f` and `t=t` are read, within the rest of the policy.
 };
 
-/// How a platform's filesystems compare path components.
-enum class PathCase : uint8_t
-{
-    Sensitive = 0,   ///< Byte for byte (Linux, macOS as the policy judges it).
-    Insensitive = 1, ///< ASCII letters case-folded (Windows). A component differing only in the case of a
-                     ///< non-ASCII letter does not match, so such a spelling is refused rather than admitted.
-};
+/// How a platform's filesystems compare path components: vtpty's rule, the one every containment check
+/// shares.
+using PathCase = vtpty::PathCase;
 
 /// What a terminal may read on behalf of a kitty graphics command. Supplied at construction by the
 /// composition root, which owns the platform's answers (the temp roots, how paths compare).

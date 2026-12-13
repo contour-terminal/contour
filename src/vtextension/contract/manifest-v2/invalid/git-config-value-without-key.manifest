@@ -1,0 +1,5 @@
+# A git configuration value without its key: laid after the user's own pairs, it would be read as theirs.
+name = environment
+version = 2
+command-env GIT_CONFIG_COUNT = 1
+command-env GIT_CONFIG_VALUE_0 = upstream

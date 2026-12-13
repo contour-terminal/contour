@@ -1,0 +1,9 @@
+# A variable a user's set may not hold: PATH decides which program a name runs.
+name = sets
+version = 2
+root worktrees = config:worktree_root
+arg env-set = name
+env-set-var CLAUDE_CONFIG_DIR = path
+env-set-var PATH = path
+pane shell @worktrees = sh
+pane-env-set shell {env-set} = CLAUDE_CONFIG_DIR PATH

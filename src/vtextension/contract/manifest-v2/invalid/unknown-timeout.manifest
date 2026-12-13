@@ -1,0 +1,5 @@
+# A command's timeout class is short or long.
+name = slow
+version = 2
+root worktrees = config:worktree_root
+command fetch sometimes @worktrees = git fetch

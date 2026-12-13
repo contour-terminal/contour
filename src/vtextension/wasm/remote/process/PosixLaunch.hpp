@@ -10,6 +10,7 @@
 
 #include <sys/types.h>
 
+#include <chrono>
 #include <cstddef>
 #include <expected>
 #include <memory>
@@ -142,6 +143,12 @@ struct PreparedLaunch
 /// no controlling terminal and is in no process group a terminal signals.
 /// @return The child's pid; or why it could not be spawned, in which case no child runs.
 [[nodiscard]] std::expected<pid_t, LaunchError> spawn(PreparedLaunch& prepared);
+#endif
+
+#ifndef __APPLE__
+/// @return The CPU time every thread of process @p pid has spent so far, by its CPU-time clock; nothing where
+///         the system refuses (the process is gone, or not ours to ask about).
+[[nodiscard]] std::optional<std::chrono::nanoseconds> processCpuTime(pid_t pid) noexcept;
 #endif
 
 #if defined(__APPLE__) || defined(__FreeBSD__)

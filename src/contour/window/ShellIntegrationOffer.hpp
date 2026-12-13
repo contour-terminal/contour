@@ -13,6 +13,8 @@
 
 #include <vtbackend/core/Primitives.hpp>
 
+#include <crispy/ASCII.hpp>
+
 #include <core/Environment.hpp>
 #include <core/Utf8Path.hpp>
 
@@ -386,13 +388,6 @@ enum class ShellRcLineError : uint8_t
 
 namespace detail
 {
-    /// @return Whether @p c cannot appear in a path written on one rc line.
-    [[nodiscard]] constexpr bool isControl(char c) noexcept
-    {
-        auto const byte = static_cast<unsigned char>(c);
-        return byte < 0x20U || byte == 0x7FU;
-    }
-
     /// Quotes @p path in single quotes for @p syntax: POSIX `'` becomes `'\''`; fish `\` becomes `\\`
     /// and `'` becomes `\'`; PowerShell doubles each of `'`, U+2018, U+2019, U+201A and U+201B (all of
     /// which it treats as a single quote), each as itself.
@@ -440,7 +435,7 @@ namespace detail
     if (!config::isRootedPath(contourBinary))
         return std::unexpected(ShellRcLineError::RelativePath);
     auto const path = core::pathToUtf8(contourBinary);
-    if (std::ranges::any_of(path, detail::isControl))
+    if (std::ranges::any_of(path, crispy::ascii::isControl))
         return std::unexpected(ShellRcLineError::UnusablePath);
 
     auto const quoted = detail::quotePath(path, row->syntax);

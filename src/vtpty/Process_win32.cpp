@@ -4,10 +4,16 @@
 #include <vtpty/EnvironmentBlock.hpp>
 #include <vtpty/ForegroundProcess.hpp>
 #include <vtpty/Process.hpp>
+#include <vtpty/ProcessEnvironment.hpp>
 #include <vtpty/Pty.hpp>
+#include <vtpty/PtyAdoption.hpp>
 #include <vtpty/SpawnLadder.hpp>
+#include <vtpty/UniqueHandle.hpp>
 #include <vtpty/Win32Handle.hpp>
+#include <vtpty/Win32HeldDirectory.hpp>
+#include <vtpty/Win32HeldSpawn.hpp>
 #include <vtpty/WindowsCommandLine.hpp>
+#include <vtpty/WindowsProcessRules.hpp>
 
 #include <core/Assert.hpp>
 #include <core/Environment.hpp>
@@ -16,22 +22,30 @@
 #include <core/WideString.hpp>
 #include <core/platform/NativeFileSystem.hpp>
 
+#include <gsl/gsl>
+
 #include <algorithm>
 #include <array>
 #include <cassert>
 #include <cerrno>
+#include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <format>
 #include <fstream>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <numeric>
 #include <optional>
 #include <ranges>
+#include <ratio>
 #include <string>
+#include <string_view>
+#include <system_error>
 #include <tuple>
 #include <unordered_map>
 #include <utility>
@@ -54,23 +68,27 @@ namespace vtpty
 
 namespace
 {
-    /// @return This process's environment, as "NAME=VALUE" entries in UTF-8, the "=C:" ones that say each
-    ///         drive's directory among them.
-    [[nodiscard]] std::vector<std::string> inheritedEnvironment()
+    /// The environment a child is given, and the PATH in it.
+    struct ChildEnvironment
     {
-        auto entries = std::vector<std::string> {};
-        auto* const block = GetEnvironmentStringsW();
-        if (block == nullptr)
-            return entries;
-        auto const* entry = block;
-        while (*entry != L'\0')
-        {
-            auto const length = std::wcslen(entry);
-            entries.push_back(core::toUtf8(std::wstring_view { entry, length }));
-            entry += length + 1;
-        }
-        FreeEnvironmentStringsW(block);
-        return entries;
+        std::vector<std::string> entries; ///< "NAME=VALUE", UTF-8: inherited, less what is removed, plus env.
+        std::string searchPath; ///< The value of its PATH, its name read as Windows reads it; or empty.
+    };
+
+    /// @return The environment @p exec's child is given -- this process's own, less exec.removedEnvironment,
+    ///         plus exec.env, names compared as Windows compares them -- and the PATH a program is found on.
+    [[nodiscard]] ChildEnvironment childEnvironmentOf(Process::ExecInfo const& exec)
+    {
+        // The hidden per-drive directories too: a child finds each drive's current directory through them.
+        auto const inherited = processEnvironmentEntries(HiddenEntries::Kept);
+        auto entries =
+            buildWindowsEnvironment(std::vector<std::string_view> { inherited.begin(), inherited.end() },
+                                    exec.env,
+                                    exec.removedEnvironment);
+        auto searchPath = std::string {
+            environmentValue(entries, "PATH", EnvironmentNames::CaseInsensitive).value_or(std::string_view {})
+        };
+        return ChildEnvironment { .entries = std::move(entries), .searchPath = std::move(searchPath) };
     }
 
     HRESULT initializeStartupInfoAttachedToPTY(STARTUPINFOEXW& startupInfoEx, ConPty& pty)
@@ -182,15 +200,120 @@ namespace
         }
         return descendants;
     }
+
+    /// @return What @p result says, in words: a Win32 error's own message for one that wraps a Win32 error
+    ///         (HRESULT_FROM_WIN32), the system's message for the HRESULT otherwise.
+    [[nodiscard]] std::string hresultMessage(HRESULT result)
+    {
+        auto const code = static_cast<DWORD>(result);
+        return core::systemErrorMessage(HRESULT_FACILITY(result) == FACILITY_WIN32 ? HRESULT_CODE(result)
+                                                                                   : code);
+    }
+
+    /// How a held-directory child is created: suspended, so that it is in its job before it runs a single
+    /// instruction; on its pseudoconsole; with a UTF-16 environment block.
+    constexpr auto HeldCreationFlags =
+        DWORD { EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED };
+
+    /// Why a held directory did not become a child's current directory, as the detail StartFailure carries,
+    /// the directory's resolved path in place of the `{}`: one row per HeldDirectoryEntryError, in its order.
+    constexpr auto HeldEntryDetails = std::to_array<std::pair<HeldDirectoryEntryError, std::string_view>>({
+        { HeldDirectoryEntryError::Unbacked, R"(The directory "{}" cannot be entered by its handle here.)" },
+        { HeldDirectoryEntryError::Removed, R"(The directory "{}" was removed.)" },
+        { HeldDirectoryEntryError::Replaced, R"(The directory "{}" is no longer the one that was opened.)" },
+        { HeldDirectoryEntryError::TooLong, R"(The directory "{}" is too long to start a program in.)" },
+        { HeldDirectoryEntryError::NotUtf8, R"(The directory "{}" is not UTF-8.)" },
+        { HeldDirectoryEntryError::Unguardable,
+          R"(The directory "{}" is open elsewhere in a way that lets it be renamed or removed.)" },
+    });
+    static_assert(HeldEntryDetails.size() == std::to_underlying(HeldDirectoryEntryError::Last) + 1U
+                      && std::ranges::all_of(std::views::iota(std::size_t { 0 }, HeldEntryDetails.size()),
+                                             [](std::size_t index) {
+                                                 return std::to_underlying(HeldEntryDetails.at(index).first)
+                                                        == index;
+                                             }),
+                  "HeldEntryDetails has one row per HeldDirectoryEntryError, in its order");
+
+    /// @return What a start refused by @p error says, of the held directory at @p path.
+    [[nodiscard]] std::string heldEntryDetail(HeldDirectoryEntryError error, std::string const& path)
+    {
+        return std::vformat(HeldEntryDetails.at(std::to_underlying(error)).second,
+                            std::make_format_args(path));
+    }
+
+    /// @return What a start refused by @p error is: a missing directory when it was removed or replaced.
+    [[nodiscard]] constexpr StartError startErrorOf(HeldDirectoryEntryError error) noexcept
+    {
+        return error == HeldDirectoryEntryError::Removed || error == HeldDirectoryEntryError::Replaced
+                   ? StartError::DirectoryMissing
+                   : StartError::SpawnFailed;
+    }
+
+    /// @return A start that failed for @p detail, as @p error.
+    [[nodiscard]] std::unexpected<StartFailure> spawnFailed(std::string detail,
+                                                            StartError error = StartError::SpawnFailed)
+    {
+        return std::unexpected(StartFailure { .error = error, .detail = std::move(detail) });
+    }
+
+    /// What a deferred close of a job owns until it runs: the job, and the process whose exit ends the wait.
+    struct DeferredJobClose
+    {
+        UniqueHandle job;     ///< Closed when the wait ends, ending whatever still runs in it.
+        UniqueHandle process; ///< The job's leader, waited for.
+    };
+
+    /// The thread pool's callback of closeJobAfter(): the leader exited or the grace passed, either way the
+    /// job is closed now, and then the wait object that called it.
+    /// @param context The DeferredJobClose, owned from here on.
+    /// @param wait The wait object, closed last.
+    void CALLBACK closeDeferredJob(PTP_CALLBACK_INSTANCE /*instance*/,
+                                   PVOID context,
+                                   PTP_WAIT wait,
+                                   TP_WAIT_RESULT /*result*/)
+    {
+        auto pending = std::unique_ptr<DeferredJobClose> { static_cast<DeferredJobClose*>(context) };
+        pending.reset(); // the job first, ending what still runs in it
+        // Freed once this callback has returned: closing a wait object from its own callback is allowed.
+        CloseThreadpoolWait(wait);
+    }
+
 } // anonymous namespace
+
+void closeJobAfter(UniqueHandle job, UniqueHandle process, std::chrono::milliseconds grace)
+{
+    auto pending = std::make_unique<DeferredJobClose>(std::move(job), std::move(process));
+    auto* const wait = CreateThreadpoolWait(&closeDeferredJob, pending.get(), nullptr);
+    if (wait == nullptr)
+    {
+        ptyLog()("Could not defer closing a job; it is closed now: {}",
+                 core::systemErrorMessage(GetLastError()));
+        return; // pending goes, and the job with it
+    }
+    // Relative, in 100 ns units: a negative due time.
+    using FileTimeTicks = std::chrono::duration<std::int64_t, std::ratio<1, 10'000'000>>;
+    auto const due = static_cast<std::uint64_t>(-std::chrono::duration_cast<FileTimeTicks>(grace).count());
+    auto dueTime = FILETIME { .dwLowDateTime = static_cast<DWORD>(due & 0xFFFF'FFFFU),
+                              .dwHighDateTime = static_cast<DWORD>(due >> 32U) };
+    SetThreadpoolWait(wait, pending->process.get(), &dueTime);
+    std::ignore = pending.release(); // the callback's from here on
+}
 
 struct Process::Private
 {
-    string path;
-    vector<string> args;
-    fs::path cwd;
-    Environment env;
-    vector<string> removedEnvironment;
+    // Declared first, so destroyed last: the guard outlives the job held here, whose closing ends the tree it
+    // guards. Not every job, though: one handed to closeJobAfter() by ~Process, or given up by
+    // releaseChild(), outlives the guard, which then stays only as long as the child keeps the directory as
+    // its current one.
+
+    /// A held-directory child's directory, guarded so that no other directory takes the name it was started
+    /// at (see HeldDirectoryEntry): released once the child has ended. None for a child started otherwise.
+    std::optional<HeldDirectoryEntry> heldDirectory {};
+    /// A held-directory child's kill-on-close job, its whole tree; not inheritable. None for a user's shell,
+    /// whose `code .` or `explorer .` must outlive its tab.
+    UniqueHandle job {};
+
+    ExecInfo exec;
     std::unique_ptr<Pty> pty {};
     /// Held for the Process's lifetime only: a ConPTY child has no cgroup to leave.
     std::shared_ptr<ProcessPlacement> placement {};
@@ -211,6 +334,17 @@ struct Process::Private
     /// for a spawned child and an adopted one alike.
     /// @param self The Process this is of.
     void watchExit(Process& self);
+
+    /// Starts exec in its held directory, exec.directory, or nothing at all: no ladder to fall down.
+    ///
+    /// The program is the .exe findWindowsHeldDirectoryProgram() finds on the absolute entries of the PATH
+    /// the child is given -- never a batch file, and never one in the directory -- started by that path, with
+    /// exec.program as its argv[0]. The directory is entered by its resolved path, guarded and checked by
+    /// prepareHeldDirectoryEntry(), and checked again while the child is still suspended. The child inherits
+    /// no handle but its pseudoconsole, and runs in a kill-on-close job of its own.
+    /// @param self The Process this is of.
+    /// @return An outcome with nothing given up; or why nothing was started.
+    [[nodiscard]] StartResult startInHeldDirectory(Process& self);
 };
 
 void Process::Private::watchExit(Process& self)
@@ -224,30 +358,112 @@ void Process::Private::watchExit(Process& self)
             ptyLog()("Process terminated with exit code {}.", *status);
         else
             ptyLog()("Process terminated without an exit status.");
+        heldDirectory.reset(); // the child is gone: its directory's name need be kept no longer
         pty->close();
     });
 }
 
-Process::Process(string const& path,
-                 vector<string> const& args,
-                 fs::path const& cwd,
-                 Environment const& env,
-                 vector<string> removedEnvironment,
-                 bool escapeSandbox,
+StartResult Process::Private::startInHeldDirectory(Process& self)
+{
+    auto const& held = *exec.directory;
+    auto entry = prepareHeldDirectoryEntry(held);
+    if (!entry)
+        return spawnFailed(heldEntryDetail(entry.error(), held.resolvedPath()), startErrorOf(entry.error()));
+
+    // The environment the child is given, and the program found on its PATH.
+    auto const environment = childEnvironmentOf(exec);
+    auto environmentBlock = windowsEnvironmentBlock(environment.entries);
+    if (!environmentBlock)
+        return spawnFailed("The environment configured for it is not UTF-8.");
+    auto const program =
+        findWindowsHeldDirectoryProgram(exec.program, environment.searchPath, isExecutableProgram);
+    if (!program)
+        return spawnFailed(std::format(R"(The program "{}" was not found.)", exec.program));
+
+    // argv[0] as declared, never read as a command line of its own: it is one token of a manifest's argv.
+    auto const programPath = core::toUtf16(*program);
+    auto commandLine = core::toUtf16(buildWindowsCommandLine(exec.program, exec.arguments));
+    if (!programPath || !commandLine)
+        return spawnFailed("The program or its arguments are not UTF-8.");
+    if (commandLine->size() > MaxWindowsCommandLineUnits)
+        return spawnFailed(
+            std::format("The command line is {} UTF-16 units long, longer than the {} Windows takes.",
+                        commandLine->size(),
+                        MaxWindowsCommandLineUnits));
+
+    auto newJob = createKillOnCloseJob();
+    if (!newJob)
+        return spawnFailed(std::format("Could not create the job it runs in: {}", newJob.error().message()));
+
+    if (auto started = pty->start(); !started)
+        return started;
+    // Closed again unless the child runs on it: a started pseudoconsole with no program reads nothing
+    // forever, and no exit watcher would ever close it -- its pane would stay open, and empty.
+    auto running = false;
+    auto const closeUnlessRunning = gsl::finally([this, &running] {
+        if (!running)
+            pty->close();
+    });
+    if (auto const attached = initializeStartupInfoAttachedToPTY(startupInfo, static_cast<ConPty&>(*pty));
+        FAILED(attached))
+        return spawnFailed(
+            std::format("Could not attach it to its pseudoconsole: {}", hresultMessage(attached)));
+
+    // Nothing inherited: with bInheritHandles FALSE no handle of this process reaches the child, whatever is
+    // inheritable here, and its console comes from the pseudoconsole attribute.
+    auto created = PROCESS_INFORMATION {};
+    if (CreateProcessW(programPath->c_str(),
+                       commandLine->data(),
+                       nullptr,
+                       nullptr,
+                       FALSE,
+                       HeldCreationFlags,
+                       environmentBlock->data(),
+                       entry->path.c_str(),
+                       &startupInfo.StartupInfo,
+                       &created)
+        == FALSE)
+        return spawnFailed("Could not create process. " + core::systemErrorMessage(GetLastError()));
+
+    // The child is suspended: what fails from here on ends it before it ran.
+    auto spawn = startSuspendedInJob(created, std::move(*newJob), std::move(*entry));
+    if (!spawn)
+    {
+        auto const& failure = spawn.error();
+        switch (failure.step)
+        {
+            case HeldSpawnStep::ConfirmDirectory:
+                return spawnFailed(heldEntryDetail(*failure.directoryError, held.resolvedPath()),
+                                   startErrorOf(*failure.directoryError));
+            case HeldSpawnStep::AssignJob:
+                return spawnFailed("Could not put it in its job. "
+                                   + core::systemErrorMessage(failure.systemError));
+            case HeldSpawnStep::Resume:
+                return spawnFailed("Could not resume it. " + core::systemErrorMessage(failure.systemError));
+        }
+        return spawnFailed("Could not start it.");
+    }
+
+    processInfo = created;
+    processInfo.hProcess = spawn->process.release();
+    processInfo.hThread = spawn->thread.release();
+    job = std::move(spawn->job);
+    heldDirectory = std::move(spawn->entry);
+    watchExit(self);
+    running = true;
+    return StartOutcome {};
+}
+
+Process::Process(ExecInfo exe,
                  std::unique_ptr<Pty> pty,
+                 SandboxEscape sandbox,
                  std::shared_ptr<ProcessPlacement> placement,
                  HangupGrace hangupGrace):
-    _d(new Private { .path = path,
-                     .args = args,
-                     .cwd = cwd,
-                     .env = env,
-                     .removedEnvironment = std::move(removedEnvironment),
-                     .pty = std::move(pty),
-                     .placement = std::move(placement) },
+    _d(new Private { .exec = std::move(exe), .pty = std::move(pty), .placement = std::move(placement) },
        [](Private* p) { delete p; })
 {
     // No sandbox to escape, and no grace to give: closing the pseudoconsole ends the child outright.
-    core::ignoreUnused(escapeSandbox, hangupGrace);
+    core::ignoreUnused(sandbox, hangupGrace);
 }
 
 bool Process::isFlatpak()
@@ -260,26 +476,58 @@ ProgramHost Process::programHost(SandboxEscape escape)
     return programHostFor(SandboxState::Host, escape); // No sandbox to escape on Windows.
 }
 
+HeldDirectorySpawn Process::heldDirectorySpawn(SandboxEscape /*escape*/)
+{
+    // No sandbox to escape on Windows: a held directory is entered by its path, verified against the handle
+    // before and after the child is created (startInHeldDirectory()).
+    return HeldDirectorySpawn::Supported;
+}
+
+bool Process::findsProgram(ExecInfo const& exec)
+{
+    // The child's PATH as start() assembles it; a relative path names a file in this process's directory.
+    auto const searchPath = childEnvironmentOf(exec).searchPath;
+    // A held directory's program is looked up as startInHeldDirectory() looks it up: an .exe on an absolute
+    // entry of that PATH, or nothing -- so a program its spawn would refuse is named missing beforehand.
+    if (exec.directory)
+        return findWindowsHeldDirectoryProgram(exec.program, searchPath, isExecutableProgram).has_value();
+    return namesProgram(exec.program,
+                        ProgramSearch { .path = searchPath,
+                                        .workingDirectory = {},
+                                        .fileSystem = core::platform::NativeFileSystem::instance() });
+}
+
 StartResult Process::start()
 {
     Require(static_cast<ConPty const*>(_d->pty.get()));
     if (_d->processInfo.hProcess != nullptr)
         return {}; // Adopted: running already, on a pseudoconsole that is open.
 
+    // In its directory or not at all: none of the ladder below, which gives up the directory, then the
+    // program.
+    if (_d->exec.directory)
+        return _d->startInHeldDirectory(*this);
+
     if (auto started = _d->pty->start(); !started)
         return started;
-
-    initializeStartupInfoAttachedToPTY(_d->startupInfo, static_cast<ConPty&>(*_d->pty));
+    // Closed again unless the child runs on it, as in startInHeldDirectory(): a started pseudoconsole with
+    // no program reads nothing forever, and no exit watcher would ever close it.
+    auto running = false;
+    auto const closeUnlessRunning = gsl::finally([this, &running] {
+        if (!running)
+            _d->pty->close();
+    });
+    if (auto const attached =
+            initializeStartupInfoAttachedToPTY(_d->startupInfo, static_cast<ConPty&>(*_d->pty));
+        FAILED(attached))
+        return spawnFailed(
+            std::format("Could not attach it to its pseudoconsole: {}", hresultMessage(attached)));
 
     // The child's environment is handed to it, as on POSIX, rather than set in this process's own for the
     // child to inherit: any other thread reading that meanwhile -- the daemon, a second tab spawning, a log
     // sink -- would read the child's values.
-    auto const inherited = inheritedEnvironment();
-    auto const environment =
-        buildWindowsEnvironment(std::vector<std::string_view> { inherited.begin(), inherited.end() },
-                                _d->env,
-                                _d->removedEnvironment);
-    auto environmentBlock = windowsEnvironmentBlock(environment);
+    auto const environment = childEnvironmentOf(_d->exec);
+    auto environmentBlock = windowsEnvironmentBlock(environment.entries);
     if (!environmentBlock)
         return std::unexpected(StartFailure { .error = StartError::SpawnFailed,
                                               .detail = "The environment configured for it is not UTF-8." });
@@ -288,13 +536,10 @@ StartResult Process::start()
     // ("wsl.exe -d Ubuntu"), the command line it spells -- looked up on the PATH the child is given. A
     // relative path names a file in this process's directory, not the child's: CreateProcess finds the
     // program before the child has a directory of its own.
-    auto const searchPath = std::string {
-        environmentValue(environment, "PATH", EnvironmentNames::CaseInsensitive).value_or(std::string_view {})
-    };
-    auto const search = ProgramSearch { .path = searchPath,
+    auto const search = ProgramSearch { .path = environment.searchPath,
                                         .workingDirectory = {},
                                         .fileSystem = core::platform::NativeFileSystem::instance() };
-    auto invocation = invocationToRun(_d->path, _d->args, programsIn(search));
+    auto invocation = invocationToRun(_d->exec.program, _d->exec.arguments, programsIn(search));
 
     // A bare name runs as found on the child's PATH, as POSIX's execvp() finds it once the child has its
     // environment: CreateProcess would search this process's own PATH, which a configured one is not on.
@@ -311,9 +556,10 @@ StartResult Process::start()
     // ours here. Each rung gives up strictly more than the one before -- first the working directory,
     // then the command itself -- so a directory the shell cannot be started in (the ERROR_DIRECTORY of
     // issue #1711) costs the user their inherited cwd rather than their new tab.
-    auto const loginShellArgs = loginShell(false);
-    auto ladder = buildSpawnLadder(
-        cmd, core::pathToUtf8(_d->cwd), loginShellArgs.empty() ? std::string {} : loginShellArgs.front());
+    auto const loginShellArgs = loginShell(SandboxEscape::Contained);
+    auto ladder = buildSpawnLadder(cmd,
+                                   core::pathToUtf8(_d->exec.workingDirectory),
+                                   loginShellArgs.empty() ? std::string {} : loginShellArgs.front());
 
     // Captured at each failure site: FormatMessageW/LocalFree (inside systemErrorMessage) and the
     // logging below both overwrite the thread's last-error, so reading it once after the loop would
@@ -362,6 +608,7 @@ StartResult Process::start()
 
         // The child is running; the only thing left to say is what this rung had to give up to get
         // there, which is empty for the rung that ran exactly what was asked for.
+        running = true;
         return StartOutcome { .diagnostic = std::move(attempt.diagnostic) };
     }
 
@@ -376,6 +623,10 @@ std::expected<void, AdoptError> Process::canAdopt(AdoptedChild const& child)
     if (child.processHandle.isNone() || child.pid <= 0
         || std::cmp_not_equal(GetProcessId(child.processHandle.native()), child.pid))
         return std::unexpected(AdoptError::NoSuchChild);
+    // A job is taken as the one that ends the child's tree: only once shown to name a job, as
+    // releaseUnadopted() closes it, for a handle value this process reuses may name anything else by now.
+    if (!child.job.isNone() && !namesJob(child.job.native()))
+        return std::unexpected(AdoptError::BadDescriptor);
     return {};
 }
 
@@ -391,7 +642,7 @@ std::expected<std::unique_ptr<Process>, AdoptError> Process::adopt(AdoptedChild 
                                              child.cwd,
                                              Environment {},
                                              std::vector<std::string> {},
-                                             /*escapeSandbox=*/false,
+                                             SandboxEscape::Contained,
                                              std::move(pty),
                                              std::make_shared<NoPlacement>(),
                                              child.hangupGrace);
@@ -401,6 +652,17 @@ std::expected<std::unique_ptr<Process>, AdoptError> Process::adopt(AdoptedChild 
         ptyLog()("An adopted child's handle stays inheritable: {}", set.error().message());
     process->_d->processInfo.hProcess = handle;
     process->_d->processInfo.dwProcessId = static_cast<DWORD>(child.pid);
+    // Its tree's job, where it runs in one: this Process ends it, as the one that started the child did. No
+    // guard of its directory comes with it: by now the child's loader has long made the directory its current
+    // one, which Windows holds against a rename as the guard did -- while the child keeps that directory as
+    // its current directory. One that changed it has no claim on the name left, nor did it ask for one.
+    if (!child.job.isNone())
+    {
+        auto* const job = child.job.native();
+        if (auto const set = setInheritance(job, HandleInheritance::NotInherited); !set)
+            ptyLog()("An adopted child's job stays inheritable: {}", set.error().message());
+        process->_d->job = UniqueHandle { job };
+    }
     process->_d->watchExit(*process);
     return process;
 }
@@ -412,18 +674,20 @@ std::optional<AdoptedChild> Process::handoverChild() const
     if (_d->processInfo.hProcess == nullptr)
         return nullopt;
     return AdoptedChild { .pid = static_cast<std::int64_t>(_d->processInfo.dwProcessId),
-                          .executable = _d->path,
-                          .args = _d->args,
-                          .cwd = _d->cwd,
+                          .executable = _d->exec.program,
+                          .args = _d->exec.arguments,
+                          .cwd = _d->exec.workingDirectory,
                           .hangupGrace = {},
-                          .processHandle = CrossingHandle::of(_d->processInfo.hProcess) };
+                          .processHandle = CrossingHandle::of(_d->processInfo.hProcess),
+                          .job = CrossingHandle::of(_d->job.get()) };
 }
 
 std::optional<AdoptedChild> Process::releaseChild()
 {
     auto child = handoverChild();
-    // Its watcher stops without the child, and nothing here waits for or closes the child from now on: the
-    // handle is the caller's.
+    // Its watcher stops without the child, and nothing here waits for, ends or closes the child from now on:
+    // the handles to it and to its job are the caller's, so that neither terminate() nor ~Process ends a tree
+    // this Process no longer owns.
     if (_d->exitWatcher)
     {
         if (_d->stopWatching != nullptr)
@@ -432,7 +696,14 @@ std::optional<AdoptedChild> Process::releaseChild()
         _d->exitWatcher.reset();
     }
     if (child)
+    {
         _d->processInfo.hProcess = nullptr;
+        std::ignore = _d->job.release();
+    }
+    // The guard of its directory stays here until this Process goes. It ends nothing -- it only keeps the
+    // directory's name -- and cannot cross: by the time a child is given up, its loader has long made the
+    // directory its current one, which Windows holds against a rename as the guard does, while the child
+    // keeps that directory as its current directory.
     return child;
 }
 
@@ -472,6 +743,28 @@ Process::~Process()
         _d->exitWatcher.value().join();
     if (_d->stopWatching != nullptr)
         CloseHandle(_d->stopWatching);
+
+    // A held-directory child's tree: once its leader exited, or while its console is open (the leader was
+    // waited for above), the job closes with Private, ending any straggler at once. A leader still running on
+    // a closed console is owed the time to handle that close, which no one here waits for: its job is closed
+    // after the grace, or as soon as the leader exits.
+    if (_d->job.valid() && _d->pty->isClosed() && _d->processInfo.hProcess != nullptr
+        && !_d->checkStatus(false).has_value())
+    {
+        auto leader = HANDLE {};
+        if (DuplicateHandle(GetCurrentProcess(),
+                            _d->processInfo.hProcess,
+                            GetCurrentProcess(),
+                            &leader,
+                            SYNCHRONIZE,
+                            FALSE,
+                            0)
+            != FALSE)
+            closeJobAfter(std::move(_d->job), UniqueHandle { leader }, ConsoleCloseGrace);
+        else
+            ptyLog()("Could not wait for a closed console's child; its job is closed now: {}",
+                     core::systemErrorMessage(GetLastError()));
+    }
 
     // Only what start() got as far as creating: a Process that never spawned holds no handles.
     if (_d->processInfo.hThread != nullptr)
@@ -539,10 +832,18 @@ void Process::terminate(TerminationHint terminationHint)
     // Windows has no hangup to send: either way the process is ended outright.
     core::ignoreUnused(terminationHint);
 
+    // A held-directory child's whole tree, whether or not its leader still runs: what it started may.
+    if (_d->job.valid())
+    {
+        if (TerminateJobObject(_d->job.get(), TerminatedExitCode) != FALSE)
+            return;
+        ptyLog()("TerminateJobObject() failed: {}", core::systemErrorMessage(GetLastError()));
+    }
+
     if (!alive())
         return;
 
-    TerminateProcess(_d->processInfo.hProcess, 1);
+    TerminateProcess(_d->processInfo.hProcess, TerminatedExitCode);
 }
 
 optional<Process::ExitStatus> Process::wait()
@@ -550,9 +851,9 @@ optional<Process::ExitStatus> Process::wait()
     return _d->checkStatus(true);
 }
 
-vector<string> Process::loginShell(bool escapeSandbox)
+vector<string> Process::loginShell(SandboxEscape escape)
 {
-    core::ignoreUnused(escapeSandbox);
+    core::ignoreUnused(escape);
 
     return { "powershell.exe"s }; // TODO: Find out what the user's default shell is.
 }

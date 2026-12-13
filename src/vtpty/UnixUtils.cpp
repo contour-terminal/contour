@@ -34,8 +34,10 @@
     #include <sys/user.h>
 #endif
 
+#include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 
 #include <fcntl.h>
@@ -63,7 +65,7 @@ namespace vtpty
 std::expected<UnixPipe, std::error_code> UnixPipe::open(unsigned flags)
 {
     auto pipe = UnixPipe::none();
-#ifdef __linux__
+#if defined(__linux__) || defined(__FreeBSD__)
     if (pipe2(pipe.pfd.data(), static_cast<int>(flags)) < 0)
         return std::unexpected { std::error_code { errno, std::generic_category() } };
 #else
@@ -181,6 +183,14 @@ namespace
     }
 } // namespace
 
+bool isExecutableIn(int directory, std::string const& candidate) noexcept
+{
+    auto const base = directory < 0 ? AT_FDCWD : directory;
+    struct stat status {};
+    return ::fstatat(base, candidate.c_str(), &status, 0) == 0 && S_ISREG(status.st_mode)
+           && ::faccessat(base, candidate.c_str(), X_OK, 0) == 0;
+}
+
 int openDescriptorLimit() noexcept
 {
     constexpr auto Indeterminate = 1024;
@@ -212,6 +222,22 @@ void closeDescriptorsAbove(int keepFd, int limit, DescriptorSweep first) noexcep
 void configureTerminal(int fd) noexcept
 {
     applyTerminalSettings(fd, constructTerminalSettings(fd));
+}
+
+int lockRetryingInterrupts(int fd, int operation) noexcept
+{
+    auto result = ::flock(fd, operation);
+    while (result == -1 && errno == EINTR)
+        result = ::flock(fd, operation);
+    return result;
+}
+
+bool isFileAt(int fd, int directory, std::string const& name) noexcept
+{
+    struct stat opened {};
+    struct stat named {};
+    return ::fstat(fd, &opened) == 0 && ::fstatat(directory, name.c_str(), &named, AT_SYMLINK_NOFOLLOW) == 0
+           && opened.st_dev == named.st_dev && opened.st_ino == named.st_ino;
 }
 
 std::expected<void, std::error_code> writeAll(int fd, DescriptorKind kind, std::string_view bytes) noexcept

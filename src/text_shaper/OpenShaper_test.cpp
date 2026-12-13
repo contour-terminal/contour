@@ -903,13 +903,6 @@ constexpr auto Grinning = char32_t { 0x1F600 };
     return { Person, MediumSkin, Zwj, Rabbit, Zwj, Person, LightSkin };
 }
 
-/// @return People wrestling: medium-light skin tone, light skin tone (Emoji 17.0), U+1FAEF itself new
-/// in 17.0.
-[[nodiscard]] u32string wrestling()
-{
-    return { Person, MediumLightSkin, Zwj, FightCloud, Zwj, Person, LightSkin };
-}
-
 /// The pieces of bunnyEars() and a grinning face, each a glyph of its own -- a BDF font has no ligatures, so
 /// this is exactly a system emoji font that predates the sequence.
 [[nodiscard]] vector<BDFGlyph> emojiPieces()
@@ -942,13 +935,20 @@ constexpr auto Grinning = char32_t { 0x1F600 };
     return shapeEmoji(shaper, font, codepoints, vector<unsigned>(codepoints.size(), 0U));
 }
 
+#ifdef CONTOUR_EMOJI_FONT_FILE
+/// @return People wrestling: medium-light skin tone, light skin tone (Emoji 17.0), U+1FAEF itself new
+/// in 17.0.
+[[nodiscard]] u32string wrestling()
+{
+    return { Person, MediumLightSkin, Zwj, FightCloud, Zwj, Person, LightSkin };
+}
+
 [[nodiscard]] size_t advancingGlyphs(ShapeResult const& result)
 {
     return static_cast<size_t>(
         ranges::count_if(result, [](GlyphPosition const& gpos) { return gpos.advance.x != 0; }));
 }
 
-#ifdef CONTOUR_EMOJI_FONT_FILE
 /// The bundled Noto Color Emoji, which combines the Emoji 17.0 sequences into one glyph each.
 [[nodiscard]] FontSource bundledEmojiFont()
 {

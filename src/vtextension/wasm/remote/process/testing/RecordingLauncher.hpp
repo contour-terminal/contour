@@ -142,6 +142,11 @@ class RecordingLauncher final: public IProcessLauncher
             return status;
         }
 
+        [[nodiscard]] std::optional<std::chrono::nanoseconds> cpuTime() const noexcept override
+        {
+            return _inner->cpuTime();
+        }
+
         [[nodiscard]] Waitable waitable() const noexcept override { return _inner->waitable(); }
 
         [[nodiscard]] std::expected<transport::HandleTarget, LaunchError> handleTarget() override

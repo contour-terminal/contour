@@ -9,6 +9,10 @@
 #include <vtpty/Process.hpp>
 #include <vtpty/Pty.hpp>
 
+#ifdef _WIN32
+    #include <Windows.h>
+#endif
+
 #include <expected>
 #include <memory>
 
@@ -35,6 +39,13 @@ namespace vtpty
 /// @return NotApplicable on POSIX; Able or Unable on Windows.
 [[nodiscard]] PseudoconsoleAdoptability pseudoconsoleAdoptability();
 
+#ifdef _WIN32
+/// Whether a handle names a Job Object: its accounting information can be queried.
+/// @param handle A handle of this process, which may name no job at all.
+/// @return Whether @p handle names a Job Object.
+[[nodiscard]] bool namesJob(HANDLE handle) noexcept;
+#endif
+
 /// Closes every handle or descriptor @p pty names that is not none: what a PTY that could not be adopted
 /// leaves, which would otherwise stay open, unused -- while the program on it, never seeing a hangup, waited
 /// for input forever. On POSIX the standard streams are never a PTY's, and are left alone whatever @p pty
@@ -42,8 +53,11 @@ namespace vtpty
 /// @param pty What Pty::handover() named, as it crossed.
 void closeInherited(InheritedPty const& pty) noexcept;
 
-/// Lets go of what this process holds of a child it did not adopt: on Windows the handle to it, closed; on
-/// POSIX nothing, the child being waited for by its process id, by whoever reaps it.
+/// Lets go of what this process holds of a child it did not adopt: on Windows the handle to it and to its
+/// job, closed -- which ends a held-directory child's tree, as closing its pane would; on POSIX nothing, the
+/// child being waited for by its process id, by whoever reaps it. The process handle is closed only once
+/// shown to be the process it crossed as, and the job's only once shown to name a job; a value that names
+/// something else by now (this process reuses handle numbers) is left alone.
 /// @param child The child, as it crossed.
 void releaseUnadopted(AdoptedChild const& child) noexcept;
 

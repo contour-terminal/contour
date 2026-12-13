@@ -7,6 +7,8 @@
     #include <unistd.h>
 #endif
 
+#include <crispy/ASCII.hpp>
+
 #include <core/Sha256.hpp>
 #include <core/Utf8Path.hpp>
 #include <core/Utils.hpp>
@@ -629,9 +631,7 @@ ArtifactKey artifactKey(std::span<std::byte const> module,
 
 bool isWellFormedArtifactKey(std::string_view hex) noexcept
 {
-    return hex.size() == KeyDigits && std::ranges::all_of(hex, [](char ch) {
-               return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f');
-           });
+    return hex.size() == KeyDigits && std::ranges::all_of(hex, crispy::ascii::isLowerHexDigit);
 }
 
 std::shared_ptr<ICompileCache> makeCompileCache(std::unique_ptr<IArtifactStore> store, uint64_t capBytes)

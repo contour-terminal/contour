@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <vtbackend/screen/Terminal.hpp>
 
+#include <vtpty/DirectoryHandle.hpp>
 #include <vtpty/MockPty.hpp>
 
 #include <core/async/testing/ManualExecutor.hpp>
@@ -12,16 +13,20 @@
 #include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <expected>
 #include <filesystem>
 #include <format>
+#include <functional>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <ranges>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -30,11 +35,16 @@
 #include <vtcontrol/ObjectRef.hpp>
 #include <vtcontrol/testing/FakeControlApi.hpp>
 #include <vtcontrol/testing/SequentialUuidSource.hpp>
+#include <vthost/ExtensionHosting.hpp>
+#include <vthost/OwnedPanes.hpp>
 #include <vthost/SessionHost.hpp>
 #include <vthost/TappingPty.hpp>
 #include <vthost/WorkspaceGit.hpp>
 #include <vthost/control/ControlService.hpp>
 #include <vthost/testing/ControlHarness.hpp>
+#include <vthost/testing/FakeDaemonWorldHosting.hpp>
+#include <vthost/testing/FakeExtensionHosting.hpp>
+#include <vthost/testing/ServedTesting.hpp>
 #include <vthost/testing/TestHelpers.hpp>
 #include <vtworkspace/Pane.hpp>
 #include <vtworkspace/SessionModel.hpp>
@@ -98,7 +108,7 @@ TEST_CASE("workspace.list mirrors the model with registry ids", "[vthost][contro
     auto h = ControlHarness {};
     auto const first = h.openTab();
     auto* tab = h.host.model().workspace(h.host.workspaceId())->activeTab();
-    h.host.splitActivePane(tab->id(), vtworkspace::SplitState::Vertical, 0.5);
+    std::ignore = h.host.splitActivePane(tab->id(), vtworkspace::SplitState::Vertical, 0.5);
     auto const second = tab->activePane()->session();
 
     auto const list = callSync<vtcontrol::ListReply>(h.service, h.context, vtcontrol::ListRequest {});
@@ -231,7 +241,7 @@ TEST_CASE("a stale caller pane is NotFound, never another pane", "[vthost][contr
     auto h = ControlHarness {};
     auto const kept = h.openTab();
     auto* tab = h.host.model().workspace(h.host.workspaceId())->activeTab();
-    h.host.splitActivePane(tab->id(), vtworkspace::SplitState::Vertical, 0.5);
+    std::ignore = h.host.splitActivePane(tab->id(), vtworkspace::SplitState::Vertical, 0.5);
     auto const gone = tab->activePane()->session();
     auto const goneId = h.paneId(gone);
     h.context.callerPane = goneId;
@@ -2275,3 +2285,589 @@ TEST_CASE("workspace.switch drops the answer of a connection that closed", "[vth
     CHECK_FALSE(answer.has_value());
     h.host.noteClientDetached(&window, vthost::DetachKind::Dropped);
 }
+
+namespace
+{
+/// A host whose daemon world is a fake holding the example extension's question open, and a control service
+/// whose `extension.*` verbs reach it the only way the daemon wires them: through the host's
+/// IDaemonExtensionControl.
+struct ExtensionControlHarness
+{
+    ExtensionControlHarness()
+    {
+        world->pending = { vthost::DaemonExtensionRequest {
+            .name = "example",
+            .grantDigest = "9a1b",
+            .title = "“example” wants to run in the background",
+            .lines = { { "Module: example@/x.wasm", uint8_t { 0 } },
+                       { "gh-auth (short, in repos): gh auth status", uint8_t { 1 } } } } };
+        world->others = { vthost::DaemonExtensionListing { .name = "stats",
+                                                           .state = vtcontrol::ExtensionState::Running,
+                                                           .grantDigest = "77",
+                                                           .pending = {},
+                                                           .problem = {} } };
+    }
+
+    /// @return Every entry the daemon world journalled that records an answer.
+    [[nodiscard]] std::vector<std::string> answers() const
+    {
+        auto recorded = std::vector<std::string> {};
+        std::ranges::copy_if(*journal, std::back_inserter(recorded), [](std::string const& entry) {
+            return entry.starts_with("answer");
+        });
+        return recorded;
+    }
+
+    /// Opens an agent pane of the example extension's, and turns the loop until it exists.
+    /// @return Its session.
+    [[nodiscard]] vtworkspace::SessionId openAgentPane()
+    {
+        std::ignore = loop.runUntilIdle(); // The registry's reconciliation, which the host posted.
+        auto const directory = std::filesystem::temp_directory_path().string();
+        auto const pane = host.ownedPanes().open(vthost::OwnedPaneSpawn {
+            .extension = "example",
+            .argv = { "claude" },
+            .directory =
+                std::make_shared<vtpty::DirectoryHandle const>(vtpty::DirectoryHandle::unbacked(directory)),
+            .cwd = directory,
+            .title = "run-1",
+            .tag = "run-1" });
+        REQUIRE(pane.has_value());
+        std::ignore = loop.runUntilIdle();
+        for (auto const session: host.sessionIds())
+            if (auto const uuid = host.objects().uuidOf(session); uuid && vtcontrol::toString(*uuid) == *pane)
+                return session;
+        FAIL("the agent pane was not created");
+        return {};
+    }
+
+    /// @return @p session's pane as a shell's `$CONTOUR_PANE` names it.
+    [[nodiscard]] std::string paneRef(vtworkspace::SessionId session) const
+    {
+        return vtcontrol::toString(vtcontrol::ObjectRef { .kind = vtcontrol::ObjectKind::Pane,
+                                                          .uuid = *host.objects().uuidOf(session) });
+    }
+
+    core::net::testing::ScriptedBackend source;
+    core::platform::ManualClock
+        steady {}; ///< The host's loop clock, which the re-ask interval is measured on.
+    core::net::EventLoop loop { source, steady };
+    core::platform::ManualWallClock wall {};
+    std::shared_ptr<std::vector<std::string>> journal = std::make_shared<std::vector<std::string>>();
+    std::shared_ptr<vthost::testing::FakeDaemonWorldHosting> world =
+        std::make_shared<vthost::testing::FakeDaemonWorldHosting>(
+            journal, [](std::function<void()> const& /*job*/) {});
+    vthost::SessionHost host {
+        loop,
+        [](vtbackend::PageSize size, std::optional<vtpty::Process::ExecInfo> const&) {
+            return std::make_unique<vtpty::MockPty>(size);
+        },
+        vtbackend::Settings {},
+        core::defaultEnvironment(),
+        vthost::SessionHostConfig {
+            .pumping = vthost::SessionPumping::Manual,
+            .daemonWorld = [world = world](vthost::DaemonWorldEvents const& /*events*/,
+                                           vthost::OwnerPost const& /*post*/,
+                                           vthost::DaemonWorldWiring const& /*wiring*/) { return world; } }
+    };
+    ControlService service { host,
+                             vthost::control::ControlServiceConfig { .version = "9.8.7",
+                                                                     .socketPath = "/run/test.sock",
+                                                                     .clock = wall,
+                                                                     .extensions =
+                                                                         host.daemonExtensionControl() } };
+    FakeCallContext context;
+};
+} // namespace
+
+TEST_CASE("extension.list shows each extension, and the pending one's question", "[vthost][control][consent]")
+{
+    auto h = ExtensionControlHarness {};
+    auto const listed =
+        callSync<vtcontrol::ExtensionListReply>(h.service, h.context, vtcontrol::ExtensionListRequest {});
+    REQUIRE(listed.has_value());
+    REQUIRE(listed->extensions.size() == 2);
+    auto const& pending = listed->extensions[0];
+    CHECK(pending.name == "example");
+    CHECK(pending.state == "pending");
+    CHECK(pending.grantDigest == "9a1b");
+    REQUIRE(pending.question.has_value());
+    CHECK(pending.question->title == "“example” wants to run in the background");
+    REQUIRE(pending.question->lines.size() == 2);
+    CHECK(pending.question->lines[1].text == "gh-auth (short, in repos): gh auth status");
+    CHECK(pending.question->lines[1].weight == 1);
+    CHECK(listed->extensions[1].name == "stats");
+    CHECK(listed->extensions[1].state == "running");
+    CHECK_FALSE(listed->extensions[1].question.has_value());
+}
+
+TEST_CASE("extension.grant asks the windows again and grants nothing", "[vthost][control][consent]")
+{
+    auto h = ExtensionControlHarness {};
+    SECTION("a pending extension is asked of every window; none is attached here")
+    {
+        auto const granted = callSync<vtcontrol::ExtensionGrantReply>(
+            h.service, h.context, vtcontrol::ExtensionGrantRequest { .name = "example" });
+        REQUIRE(granted.has_value());
+        CHECK(granted->asked);
+        CHECK(granted->windows == 0);
+        CHECK(h.world->pending.size() == 1);
+    }
+    SECTION("nothing pending is notPending")
+    {
+        auto const granted = callSync<vtcontrol::ExtensionGrantReply>(
+            h.service, h.context, vtcontrol::ExtensionGrantRequest { .name = "stats" });
+        REQUIRE_FALSE(granted.has_value());
+        CHECK(granted.error().code == ControlErrorCode::NotPending);
+        CHECK(granted.error().message.contains("stats"));
+    }
+}
+
+TEST_CASE("extension.grant on a name that does not compose is notFound, as revoke and status are",
+          "[vthost][control][consent]")
+{
+    auto h = ExtensionControlHarness {};
+    auto const granted = callSync<vtcontrol::ExtensionGrantReply>(
+        h.service, h.context, vtcontrol::ExtensionGrantRequest { .name = "nope" });
+    REQUIRE_FALSE(granted.has_value());
+    CHECK(granted.error().code == ControlErrorCode::NotFound);
+    CHECK(granted.error().message.contains("nope"));
+}
+
+namespace
+{
+/// A window that proved the consent key: it shows every daemon extension's question it is sent.
+class ConsentWindow final: public vthost::SessionStreamEvents
+{
+  public:
+    [[nodiscard]] vthost::ConnectionId connectionId() const override
+    {
+        return { .endpoint = "native", .index = 7 };
+    }
+
+    [[nodiscard]] vthost::ConsentDelivery daemonExtensionRequested(
+        vthost::proto::ExtensionPermissionRequest const& request, vthost::ConsentOffer /*offer*/) override
+    {
+        shown.push_back(request.name);
+        return vthost::ConsentDelivery::Sent;
+    }
+
+    std::vector<std::string> shown; ///< The questions it was sent, in order.
+};
+} // namespace
+
+TEST_CASE("extension.grant while the windows still show the question is limitReached",
+          "[vthost][control][consent]")
+{
+    using namespace std::chrono_literals;
+    auto h = ExtensionControlHarness {};
+    auto window = ConsentWindow {};
+    h.host.subscribeStream(&window);
+    auto const grant = [&](std::string name) {
+        return callSync<vtcontrol::ExtensionGrantReply>(
+            h.service, h.context, vtcontrol::ExtensionGrantRequest { .name = std::move(name) });
+    };
+    auto const asked = grant("example");
+    REQUIRE(asked.has_value());
+    CHECK(asked->windows == 1);
+
+    // Again before the host's re-ask interval passed: refused, saying when, and no dialog pops.
+    h.steady.advance(vthost::DefaultConsentReaskInterval - 1s);
+    auto const early = grant("example");
+    REQUIRE_FALSE(early.has_value());
+    CHECK(early.error().code == ControlErrorCode::LimitReached);
+    CHECK(early.error().message.contains("example"));
+    CHECK(early.error().message.contains("1s"));
+    CHECK(window.shown.size() == 1U);
+
+    // A wall clock set back changes nothing: the interval is on the steady clock.
+    h.wall.setNow(h.wall.now() - 1h);
+    h.steady.advance(1s);
+    REQUIRE(grant("example").has_value());
+    CHECK(window.shown.size() == 2U);
+    h.host.unsubscribeStream(&window);
+}
+
+TEST_CASE("a pane a daemon extension opened cannot grant or revoke any daemon extension",
+          "[vthost][control][consent]")
+{
+    auto h = ExtensionControlHarness {};
+    auto const agent = h.openAgentPane();
+    auto* const shell = h.host.createTab();
+    REQUIRE(shell != nullptr);
+    auto const grant = [&] {
+        return callSync<vtcontrol::ExtensionGrantReply>(
+            h.service, h.context, vtcontrol::ExtensionGrantRequest { .name = "example" });
+    };
+    auto const revoke = [&] {
+        return callSync<vtcontrol::ExtensionRevokeReply>(
+            h.service, h.context, vtcontrol::ExtensionRevokeRequest { .name = "stats" });
+    };
+
+    SECTION("refused from the agent's pane, as its `$CONTOUR_PANE` names it")
+    {
+        h.context.callerPane = h.paneRef(agent);
+        auto const granted = grant();
+        REQUIRE_FALSE(granted.has_value());
+        CHECK(granted.error().code == ControlErrorCode::Forbidden);
+        auto const revoked = revoke();
+        REQUIRE_FALSE(revoked.has_value());
+        CHECK(revoked.error().code == ControlErrorCode::Forbidden);
+        CHECK(std::ranges::find(*h.journal, std::string { "revoke stats" }) == h.journal->end());
+    }
+    SECTION("allowed from a pane no extension opened")
+    {
+        h.context.callerPane = h.paneRef(shell->rootPane()->session());
+        CHECK(grant().has_value());
+        CHECK(revoke().has_value());
+    }
+    SECTION("allowed with no caller pane")
+    {
+        h.context.callerPane.clear();
+        CHECK(grant().has_value());
+        CHECK(revoke().has_value());
+    }
+}
+
+TEST_CASE("extension.revoke forgets the grant of a named extension", "[vthost][control][consent]")
+{
+    auto h = ExtensionControlHarness {};
+    auto const revoked = callSync<vtcontrol::ExtensionRevokeReply>(
+        h.service, h.context, vtcontrol::ExtensionRevokeRequest { .name = "stats" });
+    REQUIRE(revoked.has_value());
+    CHECK(revoked->revoked);
+    CHECK(std::ranges::find(*h.journal, std::string { "revoke stats" }) != h.journal->end());
+
+    auto const unknown = callSync<vtcontrol::ExtensionRevokeReply>(
+        h.service, h.context, vtcontrol::ExtensionRevokeRequest { .name = "nope" });
+    REQUIRE_FALSE(unknown.has_value());
+    CHECK(unknown.error().code == ControlErrorCode::NotFound);
+}
+
+TEST_CASE("no extension.* verb records an answer", "[vthost][control][consent]")
+{
+    // The control socket is reachable from every pane: an answer is recorded only with a ConsentTicket, which
+    // only a window's connection is given.
+    auto h = ExtensionControlHarness {};
+    std::ignore =
+        callSync<vtcontrol::ExtensionListReply>(h.service, h.context, vtcontrol::ExtensionListRequest {});
+    std::ignore = callSync<vtcontrol::ExtensionGrantReply>(
+        h.service, h.context, vtcontrol::ExtensionGrantRequest { .name = "example" });
+    std::ignore = callSync<vtcontrol::ExtensionGrantReply>(
+        h.service, h.context, vtcontrol::ExtensionGrantRequest { .name = "stats" });
+    std::ignore = callSync<vtcontrol::ExtensionRevokeReply>(
+        h.service, h.context, vtcontrol::ExtensionRevokeRequest { .name = "example" });
+    CHECK(h.answers().empty());
+    CHECK(h.world->pending.size() == 1);
+}
+
+TEST_CASE("extension.status shows what an extension published of itself", "[vthost][control][summary]")
+{
+    auto h = ExtensionControlHarness {};
+    auto const statusOf = [&](std::string name) {
+        return callSync<vtcontrol::ExtensionStatusReply>(
+            h.service, h.context, vtcontrol::ExtensionStatusRequest { .name = std::move(name) });
+    };
+
+    SECTION("a running one: its summary, and its detail whole at its largest as shown (128 KiB)")
+    {
+        // 16 KiB published, each byte a control character shown as `<U+XXXX>`: well within a reply.
+        auto detail = std::string(std::size_t { 16 << 10 } * 8, 'x');
+        detail[100] = '\n';
+        h.world->statuses.emplace("stats",
+                                  vthost::DaemonExtensionStatus { .state = vtcontrol::ExtensionState::Running,
+                                                                  .summary = "agents 1/4",
+                                                                  .detail = detail,
+                                                                  .problem = {} });
+        auto const status = statusOf("stats");
+        REQUIRE(status.has_value());
+        CHECK(status->name == "stats");
+        CHECK(status->state == "running");
+        CHECK(status->summary == "agents 1/4");
+        CHECK(status->detail == detail);
+        CHECK(status->problem.empty());
+    }
+
+    SECTION("one not running is stopped, its detail empty")
+    {
+        h.world->statuses.emplace("stats", vthost::DaemonExtensionStatus {});
+        auto const status = statusOf("stats");
+        REQUIRE(status.has_value());
+        CHECK(status->state == "stopped");
+        CHECK(status->summary.empty());
+        CHECK(status->detail.empty());
+    }
+
+    SECTION("one that could not run is failed, and says why")
+    {
+        h.world->statuses.emplace(
+            "stats",
+            vthost::DaemonExtensionStatus { .state = vtcontrol::ExtensionState::Failed,
+                                            .summary = {},
+                                            .detail = {},
+                                            .problem = "daemon.extensions.stats: its module does not load" });
+        auto const status = statusOf("stats");
+        REQUIRE(status.has_value());
+        CHECK(status->state == "failed");
+        CHECK(status->problem == "daemon.extensions.stats: its module does not load");
+    }
+
+    SECTION("one disabled after repeated faults names its last fault")
+    {
+        h.world->statuses.emplace(
+            "stats",
+            vthost::DaemonExtensionStatus { .state = vtcontrol::ExtensionState::Disabled,
+                                            .summary = {},
+                                            .detail = {},
+                                            .problem = {},
+                                            .lastFault = "extension trapped" });
+        auto const status = statusOf("stats");
+        REQUIRE(status.has_value());
+        CHECK(status->state == "disabled");
+        CHECK(status->lastFault == "extension trapped");
+        CHECK(status->problem.empty());
+    }
+
+    SECTION("an unknown name is not found")
+    {
+        auto const status = statusOf("nope");
+        REQUIRE_FALSE(status.has_value());
+        CHECK(status.error().code == ControlErrorCode::NotFound);
+    }
+}
+
+TEST_CASE("without daemon-world hosting every extension.* verb is unsupported", "[vthost][control][consent]")
+{
+    auto h = ControlHarness {};
+    CHECK(h.host.daemonExtensionControl() == nullptr);
+    CHECK(callSync<vtcontrol::ExtensionListReply>(h.service, h.context, vtcontrol::ExtensionListRequest {})
+              .error()
+              .code
+          == ControlErrorCode::Unsupported);
+    CHECK(callSync<vtcontrol::ExtensionGrantReply>(
+              h.service, h.context, vtcontrol::ExtensionGrantRequest { .name = "example" })
+              .error()
+              .code
+          == ControlErrorCode::Unsupported);
+    CHECK(callSync<vtcontrol::ExtensionRevokeReply>(
+              h.service, h.context, vtcontrol::ExtensionRevokeRequest { .name = "example" })
+              .error()
+              .code
+          == ControlErrorCode::Unsupported);
+    CHECK(callSync<vtcontrol::ExtensionStatusReply>(
+              h.service, h.context, vtcontrol::ExtensionStatusRequest { .name = "example" })
+              .error()
+              .code
+          == ControlErrorCode::Unsupported);
+}
+
+// {{{ Served panes
+
+static_assert(vthost::control::paneUseOf<vtcontrol::SendRequest>() == vthost::control::PaneUse::Content);
+static_assert(vthost::control::paneUseOf<vtcontrol::CaptureRequest>() == vthost::control::PaneUse::Content);
+static_assert(vthost::control::paneUseOf<vtcontrol::BlockListRequest>() == vthost::control::PaneUse::Content);
+static_assert(vthost::control::paneUseOf<vtcontrol::BlockReadRequest>() == vthost::control::PaneUse::Content);
+static_assert(vthost::control::paneUseOf<vtcontrol::WaitRequest>() == vthost::control::PaneUse::Content);
+static_assert(vthost::control::paneUseOf<vtcontrol::ReportStatusRequest>()
+              == vthost::control::PaneUse::Content);
+static_assert(vthost::control::paneUseOf<vtcontrol::ClearStatusRequest>()
+              == vthost::control::PaneUse::Content);
+static_assert(vthost::control::paneUseOf<vtcontrol::ClosePaneRequest>() == vthost::control::PaneUse::Address);
+static_assert(vthost::control::paneUseOf<vtcontrol::MovePaneRequest>() == vthost::control::PaneUse::Address);
+
+namespace
+{
+
+/// The error a call answered with, which it must answer at once with one.
+template <typename Reply, typename Request>
+[[nodiscard]] ControlError refusalOf(ControlHarness& h, Request const& request)
+{
+    auto const reply = callSync<Reply>(h.service, h.context, request);
+    REQUIRE_FALSE(reply.has_value());
+    return reply.error();
+}
+
+/// @return Whether @p error is the refusal of a served pane, naming the fake extension.
+[[nodiscard]] bool refusesServed(ControlError const& error)
+{
+    return error.code == ControlErrorCode::Forbidden && error.message.contains("extension 'stub'");
+}
+
+} // namespace
+
+TEST_CASE("the control API cannot read or drive a served pane", "[vthost][control][served]")
+{
+    auto h = ControlHarness {};
+    auto const shell = h.openTab();
+    auto const opened = vthost::testing::openServedTab(h.host);
+    REQUIRE(opened.has_value());
+    auto const served = h.paneId(*opened);
+
+    CHECK(refusesServed(
+        refusalOf<vtcontrol::SendReply>(h, vtcontrol::SendRequest { .pane = served, .text = "x" })));
+    CHECK(refusesServed(refusalOf<vtcontrol::SendReply>(
+        h,
+        vtcontrol::SendRequest {
+            .pane = served, .text = "x\r", .wait = vtcontrol::SendWait::CommandFinished })));
+    CHECK(refusesServed(refusalOf<vtcontrol::CaptureReply>(h, vtcontrol::CaptureRequest { .pane = served })));
+    CHECK(refusesServed(
+        refusalOf<vtcontrol::BlockListReply>(h, vtcontrol::BlockListRequest { .pane = served })));
+    CHECK(refusesServed(
+        refusalOf<vtcontrol::BlockReadReply>(h, vtcontrol::BlockReadRequest { .pane = served })));
+    CHECK(refusesServed(refusalOf<vtcontrol::WaitReply>(h, vtcontrol::WaitRequest { .pane = served })));
+
+    // A shell pane beside it is read and driven as ever.
+    CHECK(callSync<vtcontrol::CaptureReply>(
+              h.service, h.context, vtcontrol::CaptureRequest { .pane = h.paneId(shell) })
+              .has_value());
+    CHECK(callSync<vtcontrol::SendReply>(
+              h.service, h.context, vtcontrol::SendRequest { .pane = h.paneId(shell), .text = "ls\r" })
+              .has_value());
+}
+
+TEST_CASE("every name of the served-content table is a method of the catalog", "[vthost][control][served]")
+{
+    // The table is the one source: a name that matches no method would protect nothing, silently.
+    auto const content = std::apply(
+        [](auto const&... method) {
+            return (0 + ...
+                    + (vthost::control::paneUseOf<typename std::remove_cvref_t<decltype(method)>::Request>()
+                               == vthost::control::PaneUse::Content
+                           ? 1
+                           : 0));
+        },
+        vtcontrol::Methods);
+    CHECK(std::cmp_equal(content, vthost::control::ServedPaneContentMethods.size()));
+}
+
+TEST_CASE("pane status cannot be reported on a served pane", "[vthost][control][served]")
+{
+    auto h = ControlHarness {};
+    auto const opened = vthost::testing::openServedTab(h.host);
+    REQUIRE(opened.has_value());
+    auto const served = h.paneId(*opened);
+    CHECK(refusesServed(refusalOf<vtcontrol::EmptyReply>(
+        h, vtcontrol::ReportStatusRequest { .pane = served, .integration = "agent", .state = "working" })));
+    CHECK(refusesServed(refusalOf<vtcontrol::EmptyReply>(
+        h, vtcontrol::ClearStatusRequest { .pane = served, .integration = "agent" })));
+}
+
+TEST_CASE("the control API cannot restructure a served tab, but lists and closes it",
+          "[vthost][control][served]")
+{
+    auto h = ControlHarness {};
+    auto const shell = h.openTab();
+    auto const opened = vthost::testing::openServedTab(h.host);
+    REQUIRE(opened.has_value());
+    auto const served = h.paneId(*opened);
+    auto const servedTab = std::get<1>(h.host.model().findSessionLeaf(*opened));
+    REQUIRE(servedTab != nullptr);
+    auto const servedTabId = vtcontrol::toString(vtcontrol::ObjectRef {
+        .kind = vtcontrol::ObjectKind::Tab, .uuid = *h.host.objects().uuidOf(servedTab->id()) });
+    auto const sessions = h.host.sessionCount();
+
+    auto const shellTab = std::get<1>(h.host.model().findSessionLeaf(shell));
+    REQUIRE(shellTab != nullptr);
+    auto const shellTabId = vtcontrol::toString(vtcontrol::ObjectRef {
+        .kind = vtcontrol::ObjectKind::Tab, .uuid = *h.host.objects().uuidOf(shellTab->id()) });
+
+    auto const split = refusalOf<vtcontrol::SplitReply>(h, vtcontrol::SplitRequest { .pane = served });
+    CHECK(refusesServed(split));
+    CHECK(split.message.contains("cannot be split"));
+    // Each refusal names the pane that is served: the moved one, or the tab it would enter.
+    auto const out = refusalOf<vtcontrol::MovePaneReply>(
+        h,
+        vtcontrol::MovePaneRequest {
+            .pane = served, .to = vtcontrol::PaneDestination::Tab, .toTab = shellTabId });
+    CHECK(refusesServed(out));
+    CHECK(out.message.contains(std::format("pane '{}' is served", served)));
+    auto const into = refusalOf<vtcontrol::MovePaneReply>(
+        h,
+        vtcontrol::MovePaneRequest {
+            .pane = h.paneId(shell), .to = vtcontrol::PaneDestination::Tab, .toTab = servedTabId });
+    CHECK(refusesServed(into));
+    CHECK(into.message.contains("the target tab is served"));
+    CHECK(h.host.sessionCount() == sessions);
+    CHECK(servedTab->paneCount() == 1);
+    CHECK(std::get<1>(h.host.model().findSessionLeaf(*opened)) == servedTab);
+
+    // Listed like any pane.
+    auto const listed = callSync<vtcontrol::ListReply>(h.service, h.context, vtcontrol::ListRequest {});
+    REQUIRE(listed.has_value());
+    auto const lists = [&](std::string const& pane) {
+        return std::ranges::any_of(listed->workspaces, [&](auto const& workspace) {
+            return std::ranges::any_of(workspace.tabs, [&](auto const& tab) {
+                return std::ranges::any_of(tab.panes,
+                                           [&](auto const& listedPane) { return listedPane.id == pane; });
+            });
+        });
+    };
+    CHECK(lists(served));
+
+    // Its one pane moved to a new workspace takes the whole tab along: it stays whole.
+    auto const moved = callSync<vtcontrol::MovePaneReply>(
+        h.service,
+        h.context,
+        vtcontrol::MovePaneRequest { .pane = served, .to = vtcontrol::PaneDestination::NewWorkspace });
+    REQUIRE(moved.has_value());
+    CHECK(std::get<1>(h.host.model().findSessionLeaf(*opened)) == servedTab);
+    CHECK(h.host.servedBy(*opened) != nullptr);
+
+    // And closed like any pane.
+    REQUIRE(
+        callSync<vtcontrol::EmptyReply>(h.service, h.context, vtcontrol::ClosePaneRequest { .pane = served })
+            .has_value());
+    CHECK(h.host.servedBy(*opened) == nullptr);
+    CHECK(h.host.sessionCount() == sessions - 1);
+}
+
+TEST_CASE("an extension's control call cannot drive a served pane either",
+          "[vthost][control][served][extension][threading]")
+{
+    using namespace std::chrono_literals;
+    auto source = core::net::testing::ScriptedBackend {};
+    auto loop = core::net::EventLoop { source };
+    auto wall = core::platform::ManualWallClock {};
+    auto const extensions = std::make_shared<vthost::testing::FakeExtensionHosting>();
+    auto host = vthost::SessionHost {
+        loop,
+        [](vtbackend::PageSize size, std::optional<vtpty::Process::ExecInfo> const& /*spawn*/) {
+            return std::make_unique<vtpty::MockPty>(size);
+        },
+        vtbackend::Settings {},
+        core::defaultEnvironment(),
+        vthost::SessionHostConfig { .pumping = vthost::SessionPumping::Manual,
+                                    .extensions = extensions,
+                                    .uuids = std::make_shared<vtcontrol::testing::SequentialUuidSource>() }
+    };
+    auto const service = ControlService {
+        host, vthost::control::ControlServiceConfig { .version = "1", .socketPath = "", .clock = wall }
+    };
+    REQUIRE(host.createTab() != nullptr);
+    REQUIRE_FALSE(extensions->sessions.empty());
+    // The status-line extensions of the shell pane, which the host hands a callControl hook.
+    auto const& statusLine = *extensions->sessions.front();
+    auto const opened = vthost::testing::openServedTab(host);
+    REQUIRE(opened.has_value());
+    auto const served = vtcontrol::toString(vtcontrol::ObjectRef { .kind = vtcontrol::ObjectKind::Pane,
+                                                                   .uuid = *host.objects().uuidOf(*opened) });
+
+    auto reply = std::optional<std::expected<std::string, ControlError>> {};
+    auto done = std::atomic<bool> { false };
+    auto worker = std::thread { [&] {
+        reply = statusLine.callControl("pane.send",
+                                       std::format(R"({{"pane":"{}","text":"x"}})", served),
+                                       vtcontrol::ControlGrants::all(),
+                                       10s);
+        done.store(true, std::memory_order_release);
+    } };
+    while (!done.load(std::memory_order_acquire))
+        std::ignore = loop.runOnce(1ms);
+    worker.join();
+
+    REQUIRE(reply.has_value());
+    REQUIRE_FALSE(reply->has_value());
+    CHECK(refusesServed(reply->error()));
+}
+
+// }}}

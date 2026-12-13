@@ -35,7 +35,7 @@ namespace
     constexpr auto GlobalShortcutsSource = DBusSignalSource {
         .service = PortalService,
         .path = PortalPath,
-        .interface = GlobalShortcutsInterface,
+        .interfaceName = GlobalShortcutsInterface,
     };
 
     // A function rather than a constant because SLOT() is not constexpr.
@@ -96,7 +96,7 @@ PortalRequestWatcher::PortalRequestWatcher(QString const& requestPath,
     _onAnswer { std::move(onAnswer) },
     _subscription { subscriber(DBusSignalSource { .service = PortalService,
                                                   .path = QLatin1StringView(_path),
-                                                  .interface = RequestInterface },
+                                                  .interfaceName = RequestInterface },
                                this,
                                responseSubscriptions()) }
 {

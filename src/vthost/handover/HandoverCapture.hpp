@@ -38,9 +38,12 @@ namespace vthost::handover
 ///         lease: the caller does. Locks no terminal. Loop thread.
 [[nodiscard]] HandoverImage hostStructureOf(SessionHost const& host);
 
-/// Asks, without stopping anything, whether a capture of @p host would be refused as things stand: what a
-/// live upgrade checks before it announces itself, so that a refusal costs no client its connection. A
-/// capture asks again, since a session may change in between. Loop thread.
+/// Asks, without stopping anything, whether a capture of @p host would be refused once its served sessions
+/// are closed (SessionHost::closeServedSessions()): what a live upgrade checks before it announces itself, so
+/// that a refusal costs no client its connection. A served session, which no new image could adopt, is
+/// passed over rather than refused, as the upgrade closes it before it captures; asked before that close, a
+/// refusal on any other session's account leaves every extension's tab open. A capture asks again, since a
+/// session may change in between. Loop thread.
 /// @param host The host to ask about.
 /// @return Nothing; or SessionStarting for a session still starting (SessionHost::isAnySessionStarting()),
 ///         UnsupportedSession for one no new image could adopt, ForeignConsoleHost for one on a pseudoconsole

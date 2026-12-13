@@ -64,15 +64,15 @@ class FakeGlobalShortcutsObject final: public QDBusVirtualObject
     /// Answers the three methods; any other message is not handled.
     bool handleMessage(QDBusMessage const& message, QDBusConnection const& connection) override
     {
-        auto const interface = message.interface();
-        if (interface == QLatin1String("org.freedesktop.portal.Session")
+        auto const interfaceName = message.interface();
+        if (interfaceName == QLatin1String("org.freedesktop.portal.Session")
             && message.member() == QLatin1String("Close"))
         {
             _state.closed.append(message.path());
             connection.send(message.createReply());
             return true;
         }
-        if (interface == QLatin1String("org.freedesktop.host.portal.Registry")
+        if (interfaceName == QLatin1String("org.freedesktop.host.portal.Registry")
             && message.member() == QLatin1String("Register") && _state.hasRegistry)
         {
             _state.calls.append(message.member());
@@ -80,7 +80,7 @@ class FakeGlobalShortcutsObject final: public QDBusVirtualObject
             connection.send(message.createReply());
             return true;
         }
-        if (interface != QLatin1String("org.freedesktop.portal.GlobalShortcuts"))
+        if (interfaceName != QLatin1String("org.freedesktop.portal.GlobalShortcuts"))
             return false;
         _state.calls.append(message.member());
         if (message.member() == QLatin1String("CreateSession"))

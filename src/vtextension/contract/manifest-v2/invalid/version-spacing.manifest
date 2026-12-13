@@ -1,0 +1,3 @@
+# Version 2 spells its version line as every other line: single spaces around the =.
+name = spaced
+version  =  2

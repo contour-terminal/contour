@@ -2,6 +2,8 @@
 #include <contour/config/AtomicFileWrite.hpp>
 #include <contour/config/GuiStateStore.hpp>
 
+#include <vtpty/DurableWrite.hpp>
+
 #include <core/Utf8Path.hpp>
 #include <core/log/LogStore.hpp>
 
@@ -331,7 +333,7 @@ std::expected<void, GuiStateError> FileGuiStateStore::save(GuiState const& state
             }
         }
     }
-    return writeFileDurably(_fileSystem, _file, emitGuiState(state, previous))
+    return vtpty::writeFileDurably(_fileSystem, _file, emitGuiState(state, previous))
         .transform_error([this](std::string const& error) {
             errorLog()("Could not write {}: {}", core::pathToUtf8(_file), error);
             return GuiStateError::Unwritable;

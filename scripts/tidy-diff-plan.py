@@ -50,10 +50,12 @@ MAX_VERIFIED_CANDIDATES = 12
 # C-family files this planner does not lint; a change to one is reported rather than ignored.
 UNHANDLED_CODE_SUFFIXES = (".mm", ".m", ".c", ".inl", ".ipp", ".tpp")
 # Path fragments that mark a file as belonging to another OS (derived from the files under src/ that
-# the Linux compile database leaves out: Cocoa*, CoreText*, DirectWrite*, Win32*, ConPty*, *_win32.*).
+# the Linux compile database leaves out: Cocoa*, CoreText*, DirectWrite*, Win32*, ConPty*, OverlappedPipe*,
+# UniqueHandle*, vtpty/testing/*, *_win32.*).
 # A header matching one and reached by no TU is not an error, because no Linux TU can include it.
 PLATFORM_MARKERS = (
-    re.compile(r"Cocoa|CoreText|DirectWrite|Win32|ConPty", re.IGNORECASE),
+    re.compile(r"Cocoa|CoreText|DirectWrite|Win32|ConPty|OverlappedPipe|UniqueHandle", re.IGNORECASE),
+    re.compile(r"/vtpty/testing/"),  # Junction, LegacyRemove, LongDirectory, ShortPath: the Windows path tests
     re.compile(r"_(win32|windows|macos|darwin)\b", re.IGNORECASE),
     re.compile(r"/(win32|windows|macos|darwin)/", re.IGNORECASE),
 )
@@ -437,6 +439,8 @@ def self_test() -> int:
         check("h/other-os", result == [] and any("not linted on this platform" in n for n in notes))
         check("h/markers", is_other_platform(Path("/r/src/x/Foo_win32.hpp"), Path("/r"))
               and is_other_platform(Path("/r/src/x/win32/Foo.hpp"), Path("/r"))
+              and is_other_platform(Path("/r/src/vtpty/OverlappedPipe.hpp"), Path("/r"))
+              and is_other_platform(Path("/r/src/vtpty/testing/Junction.hpp"), Path("/r"))
               and not is_other_platform(Path("/r/src/a/Orphan.hpp"), Path("/r")))
         # Minor: a C-family file this tool cannot lint is reported.
         result, notes = run(diff("src/a/Thing.mm", "@@ -1 +1 @@"), None)

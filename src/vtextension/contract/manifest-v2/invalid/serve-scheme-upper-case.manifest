@@ -1,0 +1,4 @@
+# A served scheme is spelled in lower case, as a URI scheme is compared.
+name = server
+version = 2
+serve Example

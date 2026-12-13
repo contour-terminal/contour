@@ -47,3 +47,32 @@ charset = unset
 
 [src/vtbackend/screen/ScreenTestFixtures.hpp]
 charset = unset
+
+# The manifest-v2 conformance corpus pins how a parser reads a manifest's bytes, line ends and blanks
+# included: each of these files is evidence of the rule it is named after, and tidying it would
+# remove what it tests: a manifest written with CRLF line ends, a carriage return in mid-line, a line that
+# begins with a blank, and one that ends with one.
+[src/vtextension/contract/manifest-v2/valid/crlf.manifest]
+end_of_line = crlf
+
+[src/vtextension/contract/manifest-v2/invalid/stray-cr.manifest]
+end_of_line = unset
+
+[src/vtextension/contract/manifest-v2/invalid/indented-line.manifest]
+indent_style = unset
+indent_size = unset
+
+[src/vtextension/contract/manifest-v2/invalid/trailing-blank.manifest]
+trim_trailing_whitespace = false
+
+# `git worktree list -z` output the daemon probe's parsers are tested against: NUL-separated records,
+# replayed byte for byte. The NULs make the checker read it as binary, and the last record ends in a NUL,
+# not a newline; both are the format, not a typo.
+[extensions/testing/daemon-probe/testdata/git/*.porcelain-z]
+charset = unset
+end_of_line = unset
+insert_final_newline = unset
+
+# TAB-separated data read by both sides of the contract (see each file's header): the tabs are the format.
+[src/vtextension/contract/windows-paths/{names,paths}.txt]
+indent_style = unset

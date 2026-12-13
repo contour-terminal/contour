@@ -8,6 +8,7 @@
 #include <type_traits>
 
 #include <vtextension/ExtensionError.hpp>
+#include <vtextension/ThreadCpuClock.hpp>
 
 namespace vtextension
 {
@@ -36,6 +37,16 @@ struct WatchToken
     [[nodiscard]] constexpr bool operator==(WatchToken const&) const noexcept = default;
 };
 
+/// What is left of an armed deadline: the CPU time its call may still spend, and the real time that may still
+/// pass before it is interrupted however little CPU time it spent.
+struct DeadlineLeft
+{
+    std::chrono::nanoseconds cpu {};      ///< What is left of its CPU budget.
+    std::chrono::nanoseconds realTime {}; ///< What is left of its real-time bound.
+
+    [[nodiscard]] constexpr bool operator==(DeadlineLeft const&) const noexcept = default;
+};
+
 /// What arms and disarms call deadlines: the Engine's watchdog, or a test's recorder.
 class IDeadlineWatchdog
 {
@@ -47,12 +58,28 @@ class IDeadlineWatchdog
     IDeadlineWatchdog& operator=(IDeadlineWatchdog&&) = delete;
     virtual ~IDeadlineWatchdog() = default;
 
-    /// Arms a deadline: unless disarmed first, the token's deadline is marked expired after
-    /// @p timeout, and its instance interrupted. Arming a token that is already armed replaces its
-    /// deadline.
+    /// Arms a deadline: unless disarmed first, the token's deadline is marked expired once @p timeout is
+    /// spent, and its instance interrupted. Arming a token that is already armed replaces its deadline.
+    /// Called on the thread the guarded call runs on.
     /// @param token The instance to guard; neither its instance nor its state may be null.
-    /// @param timeout How long from now the instance may keep running.
+    /// @param timeout How much the instance may spend from now on.
     virtual void armDeadline(WatchToken token, std::chrono::milliseconds timeout) = 0;
+
+    /// @param token An instance.
+    /// @return How much of the token's armed deadline is left unspent; zero if it is not armed.
+    [[nodiscard]] virtual std::chrono::nanoseconds unspent(WatchToken token) = 0;
+
+    /// @param token An instance.
+    /// @return What is left of the token's armed deadline, its CPU budget and its real-time bound apart, so
+    ///         that resumeDeadline() can carry both across a pause; zero for both if it is not armed.
+    [[nodiscard]] virtual DeadlineLeft left(WatchToken token) = 0;
+
+    /// Arms a deadline again with what was @ref left of it when it was paused: neither its CPU budget nor its
+    /// real-time bound grows by being paused. Arming a token that is already armed replaces its deadline.
+    /// Called on the thread the guarded call runs on.
+    /// @param token The instance to guard; neither its instance nor its state may be null.
+    /// @param left What the deadline had left.
+    virtual void resumeDeadline(WatchToken token, DeadlineLeft left) = 0;
 
     /// Disarms the token's deadline. Once this returns, neither the instance nor the state is touched
     /// on that deadline's account.

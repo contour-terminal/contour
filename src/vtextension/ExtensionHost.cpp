@@ -65,7 +65,7 @@ std::expected<std::shared_ptr<Engine>, ExtensionError> EngineProvider::acquire()
         auto const lock = std::scoped_lock { _mutex };
         if (auto cached = _engine.lock())
             return std::expected<std::shared_ptr<Engine>, ExtensionError> { std::move(cached) };
-        return Engine::create(_backend, _limits).transform([&](std::shared_ptr<Engine> created) {
+        return Engine::create(_backend, _world, _limits).transform([&](std::shared_ptr<Engine> created) {
             _engine = created;
             return created;
         });
@@ -100,7 +100,7 @@ PreparedExtensions prepareExtensions(ExtensionHostConfig config,
             if (registry)
             {
                 // Keyed before the bytes move: the key digests them.
-                auto const key = registryKeyOf(spec, ExtensionWorld::StatusLine);
+                auto const key = registryKeyOf(spec, World::StatusLine);
                 return registry->acquire(**engine, key, std::move(spec.module));
             }
             return CompiledExtension::load(

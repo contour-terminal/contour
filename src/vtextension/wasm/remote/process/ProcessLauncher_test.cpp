@@ -328,6 +328,31 @@ TEST_CASE("ProcessLauncher.killThenReap", "[vtextension]")
     CHECK(probe->process->tryReap() == killed);
 }
 
+TEST_CASE("ProcessLauncher.cpuTimeIsWhatTheProcessSpent", "[vtextension]")
+{
+    auto probe = launchProbe(process::makeSystemProcessLauncher());
+    REQUIRE(probe.has_value());
+    REQUIRE(readReport(probe->control).has_value());
+
+    // It started, ran its way to its report, and so spent some of its own time -- far less than the wall
+    // time this test's own run took, and never more than a minute.
+    auto const spent = probe->process->cpuTime();
+    REQUIRE(spent.has_value());
+#ifdef _WIN32
+    // GetProcessTimes counts in clock ticks, about 15.6 ms: a probe that ran for a few milliseconds reads
+    // none.
+    CHECK(*spent >= std::chrono::nanoseconds::zero());
+#else
+    CHECK(*spent > std::chrono::nanoseconds::zero());
+#endif
+    CHECK(*spent < std::chrono::minutes { 1 });
+
+    probe->closeControl();
+    REQUIRE(awaitReap(*probe->launcher, *probe->process).has_value());
+    // Reaped: the id may name another process by now.
+    CHECK_FALSE(probe->process->cpuTime().has_value());
+}
+
 TEST_CASE("ProcessLauncher.killAfterReapDoesNothing", "[vtextension]")
 {
     auto probe = launchProbe(process::makeSystemProcessLauncher());
@@ -487,6 +512,10 @@ class CopiedWaitable final: public IProcessHandle
     [[nodiscard]] std::expected<std::optional<ExitStatus>, LaunchError> tryReap() noexcept override
     {
         return _process.tryReap();
+    }
+    [[nodiscard]] std::optional<std::chrono::nanoseconds> cpuTime() const noexcept override
+    {
+        return _process.cpuTime();
     }
     [[nodiscard]] process::Waitable waitable() const noexcept override { return _copy; }
 

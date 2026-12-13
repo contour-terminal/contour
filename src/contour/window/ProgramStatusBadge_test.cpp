@@ -273,16 +273,15 @@ struct DaemonMirror
         std::move(pair.second),
         vthost::client::NativeClient::HandshakeOptions { .capabilities = offered },
         vtbackend::CommandBlockStoreLimits {},
-        [this](vthost::client::RemoteScreen const& screen, vthost::proto::Delta const& delta) {
-            populator.apply(screen, delta);
-        },
-        [this](vthost::client::RemoteScreen const& screen, uint32_t imageId) {
-            populator.applyImage(screen, imageId);
-        },
-        [this](vthost::client::RemoteScreen const&, vthost::proto::SessionEventPdu const& event) {
-            populator.applyEvent(event);
-        },
-        {}
+        vthost::client::NativeClient::Handlers {
+            .onUpdate = [this](vthost::client::RemoteScreen const& screen,
+                               vthost::proto::Delta const& delta) { populator.apply(screen, delta); },
+            .onImage = [this](vthost::client::RemoteScreen const& screen,
+                              uint32_t imageId) { populator.applyImage(screen, imageId); },
+            .onSessionEvent =
+                [this](vthost::client::RemoteScreen const&, vthost::proto::SessionEventPdu const& event) {
+                    populator.applyEvent(event);
+                } }
     };
 
     /// The badge the mirror's records earn in a background tab.

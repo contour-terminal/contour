@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include <vtpty/NameGrammar.hpp>
+#include <vtpty/PathStyle.hpp>
+
+#include <crispy/ASCII.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <ranges>
+#include <string_view>
+
+#include <vtcontrol/Uuid.hpp>
+#include <vtextension/RootPathSyntax.hpp>
+
+namespace vtextension
+{
+
+/// The kind of a declared argument (`arg <name> = <kind>` in a version-2 manifest): what a value passed for
+/// its placeholder must look like before the host starts anything with it.
+enum class ArgumentKind : uint8_t
+{
+    Number, ///< 1–10 decimal digits.
+    Uuid,   ///< A canonical, lower-case UUID.
+    Name,   ///< `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`.
+    Ref,    ///< `[A-Za-z0-9][A-Za-z0-9._/@#+-]{0,199}`, without `..`, `//` or `@{`.
+    Path,   ///< An absolute, normalised path inside its root (`path:<root>`).
+    Text,   ///< Up to MaxTextArgumentBytes, without NUL, not starting with `-`.
+};
+
+/// The longest value a Text argument may have, in bytes.
+inline constexpr std::size_t MaxTextArgumentBytes = std::size_t { 8 } * 1024;
+
+/// `0`-`9` or `a`-`f`, as a git object name is spelled; crispy's, named here for vtextension's callers.
+using crispy::ascii::isLowerHexDigit;
+
+namespace detail
+{
+    /// The most digits a Number argument has.
+    inline constexpr std::size_t MaxNumberDigits = 10;
+
+    /// The longest value a Ref argument may have, in bytes.
+    inline constexpr std::size_t MaxRefBytes = 200;
+} // namespace detail
+
+/// Judges a value passed for an argument of @p kind, syntactically. A Path also needs resolving against
+/// its root, which this cannot do: it only accepts the paths that can lie inside one.
+/// @param kind The argument's declared kind.
+/// @param value The value passed for it.
+/// @param style The grammar a Path is judged by; the opener's. The other kinds ignore it.
+/// @return Whether @p value is one of @p kind. Constant-evaluable for every kind but Path.
+[[nodiscard]] constexpr bool argumentAccepts(ArgumentKind kind,
+                                             std::string_view value,
+                                             vtpty::PathStyle style) noexcept
+{
+    switch (kind)
+    {
+        case ArgumentKind::Number:
+            return !value.empty() && value.size() <= detail::MaxNumberDigits
+                   && std::ranges::all_of(value, crispy::ascii::isDigit);
+        case ArgumentKind::Uuid: return vtcontrol::isCanonicalUuid(value);
+        case ArgumentKind::Name: return vtpty::isName(value);
+        case ArgumentKind::Ref:
+            return vtpty::isWord(value, detail::MaxRefBytes, "._/@#+-") && !value.contains("..")
+                   && !value.contains("//") && !value.contains("@{");
+        case ArgumentKind::Path: return isNormalisedAbsolutePath(value, style);
+        case ArgumentKind::Text:
+            return value.size() <= MaxTextArgumentBytes && !value.contains('\0') && !value.starts_with('-');
+    }
+    return false;
+}
+
+/// The prefix of the manifest word of a Path argument, which the root's label follows.
+inline constexpr std::string_view PathKindPrefix = "path:";
+
+/// One row of the table of the manifest words that name a kind without a root.
+struct ArgumentKindName
+{
+    std::string_view word; ///< What a manifest's `arg` line says.
+    ArgumentKind kind;     ///< The kind it names.
+};
+
+/// The kinds a manifest names by a single word; Path is `path:<root>` instead.
+inline constexpr auto ArgumentKindNames = std::array {
+    ArgumentKindName { .word = "number", .kind = ArgumentKind::Number },
+    ArgumentKindName { .word = "uuid", .kind = ArgumentKind::Uuid },
+    ArgumentKindName { .word = "name", .kind = ArgumentKind::Name },
+    ArgumentKindName { .word = "ref", .kind = ArgumentKind::Ref },
+    ArgumentKindName { .word = "text", .kind = ArgumentKind::Text },
+};
+
+/// Reads the kind a manifest's `arg` line names.
+/// @param manifestWord The value of the `arg` line: `number`, `uuid`, `name`, `ref`, `text` or `path:<root>`.
+/// @return The kind; Path for `path:` followed by a non-empty root label; std::nullopt for anything else.
+[[nodiscard]] inline std::optional<ArgumentKind> argumentKindOf(std::string_view manifestWord) noexcept
+{
+    if (manifestWord.starts_with(PathKindPrefix))
+        return manifestWord.size() > PathKindPrefix.size() ? std::optional { ArgumentKind::Path }
+                                                           : std::nullopt;
+    auto const known = std::ranges::find(ArgumentKindNames, manifestWord, &ArgumentKindName::word);
+    return known != ArgumentKindNames.end() ? std::optional { known->kind } : std::nullopt;
+}
+
+} // namespace vtextension

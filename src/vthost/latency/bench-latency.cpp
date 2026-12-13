@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include <vtpty/ExecutablePath.hpp>
+#include <vtpty/ProcessEnvironment.hpp>
 #include <vtpty/SpawnTrampoline.hpp>
 
 #include <core/Environment.hpp>
@@ -286,7 +287,7 @@ class BenchLatency final: public core::cli::App
         auto const kept = vthost::keeper::runKeeperProcess(vthost::keeper::KeeperProcessConfig {
             .daemonImage = self,
             .daemonArguments = serveArgumentsFor("behind-keeper"),
-            .environment = vthost::keeper::processEnvironmentEntries(),
+            .environment = vtpty::processEnvironmentEntries(),
             .socketPath = parameters().str("bench-latency.serve.socket"),
             .launchOptions = {},
             .policy = {},

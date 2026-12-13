@@ -1,0 +1,4 @@
+# An argument's name is what a {name} placeholder can spell: letters, digits, _ and -.
+name = arguments
+version = 2
+arg base.ref = ref

@@ -1,0 +1,4 @@
+# A set variable of a shape the host does not know.
+name = sets
+version = 2
+env-set-var CLAUDE_CONFIG_DIR = directory

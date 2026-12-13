@@ -184,7 +184,7 @@ void measureInstantiate([[maybe_unused]] HelperBackendConfig const& config,
     auto limits = vtextension::ExtensionLimits {};
     limits.callDeadline = std::chrono::seconds { 10 };
     limits.loadDeadline = std::chrono::seconds { 60 };
-    auto engine = vtextension::Engine::create(*backend, limits);
+    auto engine = vtextension::Engine::create(*backend, vtextension::World::StatusLine, limits);
     REQUIRE(engine.has_value());
     auto const guard = backend->enterThread();
     REQUIRE(guard.has_value());
@@ -193,17 +193,15 @@ void measureInstantiate([[maybe_unused]] HelperBackendConfig const& config,
     REQUIRE(compiled.has_value());
 
     auto services = vtextension::testing::FakeHostServices {};
-    auto guestClock = core::ManualClock {};
     auto& clock = core::defaultSteadyClock();
     // One untimed instance first: the helper's first instantiation pays for what later ones reuse.
-    REQUIRE(vtextension::Instance::create(**engine, **compiled, services, guestClock, limits).has_value());
+    REQUIRE(vtextension::Instance::create(**engine, **compiled, services, limits).has_value());
     auto durations = std::vector<std::chrono::nanoseconds> {};
     durations.reserve(MeasuredInstantiations);
     for ([[maybe_unused]] auto const index: std::views::iota(0, MeasuredInstantiations))
     {
         auto const start = clock.now();
-        auto const instance =
-            vtextension::Instance::create(**engine, **compiled, services, guestClock, limits);
+        auto const instance = vtextension::Instance::create(**engine, **compiled, services, limits);
         durations.emplace_back(clock.now() - start);
         REQUIRE(instance.has_value());
     }
@@ -253,7 +251,7 @@ void measureLoad(vtextension::testing::BundledExtension const& extension)
     auto const backend = process::testing::binaryComposition().backend(config);
     auto limits = vtextension::ExtensionLimits {};
     limits.loadDeadline = std::chrono::seconds { 60 };
-    auto engine = vtextension::Engine::create(*backend, limits);
+    auto engine = vtextension::Engine::create(*backend, vtextension::World::StatusLine, limits);
     REQUIRE(engine.has_value());
     auto const guard = backend->enterThread();
     REQUIRE(guard.has_value());
@@ -403,7 +401,7 @@ TEST_CASE("Process.measureFootprint", "[.measure]")
     auto limits = vtextension::ExtensionLimits {};
     limits.callDeadline = std::chrono::seconds { 10 };
     limits.loadDeadline = std::chrono::seconds { 60 };
-    auto engine = vtextension::Engine::create(*backend, limits);
+    auto engine = vtextension::Engine::create(*backend, vtextension::World::StatusLine, limits);
     REQUIRE(engine.has_value());
     auto const guard = backend->enterThread();
     REQUIRE(guard.has_value());
@@ -416,11 +414,10 @@ TEST_CASE("Process.measureFootprint", "[.measure]")
 
     auto services = vtextension::testing::FakeHostServices {};
     services.snapshot.focus = vtextension::FocusState::Focused;
-    auto guestClock = core::ManualClock {};
     auto instances = std::vector<std::unique_ptr<vtextension::Instance>> {};
     for ([[maybe_unused]] auto const index: std::views::iota(0, Instances))
     {
-        auto instance = vtextension::Instance::create(**engine, **compiled, services, guestClock, limits);
+        auto instance = vtextension::Instance::create(**engine, **compiled, services, limits);
         REQUIRE(instance.has_value());
         REQUIRE((*instance)->load({}).has_value());
         REQUIRE((*instance)->render(vtextension::testing::surface(120, 1)).has_value());

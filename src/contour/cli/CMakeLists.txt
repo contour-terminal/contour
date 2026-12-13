@@ -42,6 +42,11 @@ add_library(contour_cli STATIC
     AgentIntegrations.cpp AgentIntegrations.hpp
     AgentReport.cpp AgentReport.hpp
     AgentSkill.cpp AgentSkill.hpp
+    AgentSessionLog.cpp AgentSessionLog.hpp AgentSessionLogJson.hpp
+    ByteSourceStream.hpp
+    AgentRecord.cpp AgentRecord.hpp RecordAppender.cpp
+    AgentStats.cpp AgentStats.hpp AgentStatsJson.hpp
+    AgentTranscript.cpp AgentTranscript.hpp AgentTranscriptJson.hpp
     BackgroundExecutor.cpp BackgroundExecutor.hpp
     CaptureScreen.cpp CaptureScreen.hpp
     CatImageArgs.hpp
@@ -73,6 +78,14 @@ add_library(contour_cli STATIC
     "${_shell_integration_data}"
 )
 
+# How `contour agent transcript` opens a session log, and `contour agent record` its ledger, without following
+# a link or blocking on a FIFO.
+if(WIN32)
+    target_sources(contour_cli PRIVATE SessionLogOpener_win32.cpp RecordAppender_win32.cpp RegularFile_win32.hpp)
+else()
+    target_sources(contour_cli PRIVATE SessionLogOpener_unix.cpp RecordAppender_unix.cpp)
+endif()
+
 target_link_libraries(contour_cli
     PUBLIC contour_config core::cli
     PRIVATE vthost vtcontrol glaze::glaze
@@ -81,6 +94,7 @@ target_link_libraries(contour_cli
 # composition root it creates their backend (makeDefaultBackend()), which the program that links it defines:
 # the contour executable links vtextension_runtime (../CMakeLists.txt), and a test names its own.
 if(CONTOUR_EXTENSIONS)
+    target_sources(contour_cli PRIVATE DaemonExtensionWiring.cpp DaemonExtensionWiring.hpp)
     target_link_libraries(contour_cli PRIVATE contour_extensions)
 endif()
 

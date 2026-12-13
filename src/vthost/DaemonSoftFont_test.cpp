@@ -97,16 +97,15 @@ struct SoftFontHarness
             std::move(pair.second),
             NativeClient::HandshakeOptions { .capabilities = std::move(capabilities) },
             vtbackend::CommandBlockStoreLimits {},
-            NativeClient::UpdateHandler {
-                [this](vthost::client::RemoteScreen const& screen, proto::Delta const& delta) {
+            NativeClient::Handlers {
+                .onUpdate = NativeClient::UpdateHandler { [this](vthost::client::RemoteScreen const& screen,
+                                                                 proto::Delta const& delta) {
                     populator->apply(screen, delta);
                 } },
-            NativeClient::ImageHandler {},
-            NativeClient::SessionEventHandler {
-                [this](vthost::client::RemoteScreen const&, proto::SessionEventPdu const& event) {
-                    populator->applyEvent(event);
-                } },
-            NativeClient::LayoutHandler {});
+                .onSessionEvent = NativeClient::SessionEventHandler {
+                    [this](vthost::client::RemoteScreen const&, proto::SessionEventPdu const& event) {
+                        populator->applyEvent(event);
+                    } } });
     }
 
     [[nodiscard]] vtbackend::Terminal* serverTerminal(vtworkspace::SessionId session)

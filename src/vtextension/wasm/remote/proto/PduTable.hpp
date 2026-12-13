@@ -66,8 +66,8 @@ enum class ChannelSet : uint8_t
 ///         deferred host calls at their largest.
 [[nodiscard]] constexpr uint64_t callResultBytesCap() noexcept
 {
-    constexpr auto PerHostCall = uint64_t { MaxVarint32Bytes * (2 + MaxHostParameters) };
-    return 64 + (MaxVarint32Bytes * MaxCallValues) + (MaxDeferredHostCalls * PerHostCall);
+    constexpr auto PerHostCall = uint64_t { (MaxVarint32Bytes * (2 + MaxHostParameters)) + MaxVarint64Bytes };
+    return 64 + MaxVarint64Bytes + (MaxVarint32Bytes * MaxCallValues) + (MaxDeferredHostCalls * PerHostCall);
 }
 
 /// @return How many bytes the blocks of @p call's prepared results hold together.
@@ -178,7 +178,9 @@ inline constexpr auto PduTable = std::array {
     PduRow { .kind = PduKind::CallHost,
              .channels = ChannelSet::Lane,
              .direction = Direction::ToParent,
-             .sizeCap = [](PduLimits const&) -> uint64_t { return 16 + (5 * MaxHostParameters); },
+             .sizeCap = [](PduLimits const&) -> uint64_t {
+                 return 16 + (5 * MaxHostParameters) + MaxVarint64Bytes;
+             },
              .decode = &decodeBody<CallHost> },
     PduRow { .kind = PduKind::HostResult,
              .channels = ChannelSet::Lane,

@@ -20,6 +20,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -132,10 +133,7 @@ struct EndToEndHarness
                                        std::move(pair.second),
                                        options,
                                        vtbackend::CommandBlockStoreLimits {},
-                                       NativeClient::UpdateHandler {},
-                                       NativeClient::ImageHandler {},
-                                       NativeClient::SessionEventHandler {},
-                                       NativeClient::LayoutHandler {});
+                                       NativeClient::Handlers {});
 };
 
 Task<void> scenario(EndToEndHarness* h, vtworkspace::SessionId sessionId)
@@ -694,13 +692,11 @@ TEST_CASE("attach fetches image pixels on demand and caches them", "[vthost][att
                                  std::move(pair.second),
                                  NativeClient::HandshakeOptions {},
                                  vtbackend::CommandBlockStoreLimits {},
-                                 NativeClient::UpdateHandler {},
-                                 NativeClient::ImageHandler { [&](RemoteScreen const&, uint32_t id) {
-                                     if (id == 7)
-                                         imageEvent = true;
-                                 } },
-                                 NativeClient::SessionEventHandler {},
-                                 NativeClient::LayoutHandler {} };
+                                 NativeClient::Handlers { .onImage = NativeClient::ImageHandler {
+                                                              [&](RemoteScreen const&, uint32_t id) {
+                                                                  if (id == 7)
+                                                                      imageEvent = true;
+                                                              } } } };
 
     auto reply = proto::ImageData { .imageId = 0,
                                     .format = std::to_underlying(vtbackend::ImageFormat::RGBA),
@@ -731,13 +727,11 @@ TEST_CASE("attach drops image pixels that do not fit their declared size", "[vth
                                  std::move(pair.second),
                                  NativeClient::HandshakeOptions {},
                                  vtbackend::CommandBlockStoreLimits {},
-                                 NativeClient::UpdateHandler {},
-                                 NativeClient::ImageHandler { [&](RemoteScreen const&, uint32_t id) {
-                                     if (id == 7)
-                                         handled = true;
-                                 } },
-                                 NativeClient::SessionEventHandler {},
-                                 NativeClient::LayoutHandler {} };
+                                 NativeClient::Handlers { .onImage = NativeClient::ImageHandler {
+                                                              [&](RemoteScreen const&, uint32_t id) {
+                                                                  if (id == 7)
+                                                                      handled = true;
+                                                              } } } };
 
     auto const rgba = std::to_underlying(vtbackend::ImageFormat::RGBA);
     auto reply = GENERATE_COPY(
@@ -788,10 +782,7 @@ void tokenAttach(std::string serverToken, std::string clientToken, bool* gotSnap
                                  std::move(pair.second),
                                  NativeClient::HandshakeOptions { .token = std::move(clientToken) },
                                  vtbackend::CommandBlockStoreLimits {},
-                                 NativeClient::UpdateHandler {},
-                                 NativeClient::ImageHandler {},
-                                 NativeClient::SessionEventHandler {},
-                                 NativeClient::LayoutHandler {} };
+                                 NativeClient::Handlers {} };
 
     auto scenario = [](core::net::EventLoop* loop, NativeClient* client, bool* got) -> Task<void> {
         // On accept a snapshot arrives quickly; on reject the server drops us and
@@ -888,10 +879,7 @@ TEST_CASE("NativeClient states HandshakeOptions::clientArea in its hello", "[vth
                                  NativeClient::HandshakeOptions {
                                      .clientArea = proto::WireClientArea { .columns = 100, .lines = 30 } },
                                  vtbackend::CommandBlockStoreLimits {},
-                                 NativeClient::UpdateHandler {},
-                                 NativeClient::ImageHandler {},
-                                 NativeClient::SessionEventHandler {},
-                                 NativeClient::LayoutHandler {} };
+                                 NativeClient::Handlers {} };
 
     auto hello = std::optional<proto::ClientHello> {};
     loop.blockOn(core::net::testing::allOf(client.run(), helloCapture(daemonSocket, &hello)));
@@ -917,10 +905,7 @@ TEST_CASE("a client meets a daemon of contour 0.7.0 with the version message", "
         NativeClient::HandshakeOptions {
             .token = "s3cr3t", .sessionSettings = proto::WireSessionSettings { .sixelScrolling = 0 } },
         vtbackend::CommandBlockStoreLimits {},
-        NativeClient::UpdateHandler {},
-        NativeClient::ImageHandler {},
-        NativeClient::SessionEventHandler {},
-        NativeClient::LayoutHandler {}
+        NativeClient::Handlers {}
     };
 
     auto helloVersion = std::optional<uint32_t> {};
@@ -996,10 +981,7 @@ Task<void> tcpAttachDriver(core::net::EventLoop* loop,
                                      std::move(*connected),
                                      NativeClient::HandshakeOptions { .token = "tok" },
                                      vtbackend::CommandBlockStoreLimits {},
-                                     NativeClient::UpdateHandler {},
-                                     NativeClient::ImageHandler {},
-                                     NativeClient::SessionEventHandler {},
-                                     NativeClient::LayoutHandler {} };
+                                     NativeClient::Handlers {} };
         auto scenario = [](core::net::EventLoop* loop, NativeClient* client, bool* saw) -> Task<void> {
             for (auto i = 0; i < 300 && client->screens().empty(); ++i)
                 co_await loop->delay(1ms);
@@ -1059,10 +1041,7 @@ Task<void> tlsTcpAttachDriver(core::net::EventLoop* loop,
                                      clientTls->wrap(std::move(*connected), *loop),
                                      NativeClient::HandshakeOptions { .token = "tok" },
                                      vtbackend::CommandBlockStoreLimits {},
-                                     NativeClient::UpdateHandler {},
-                                     NativeClient::ImageHandler {},
-                                     NativeClient::SessionEventHandler {},
-                                     NativeClient::LayoutHandler {} };
+                                     NativeClient::Handlers {} };
         auto scenario = [](core::net::EventLoop* loop, NativeClient* client, bool* saw) -> Task<void> {
             for (auto i = 0; i < 500 && client->screens().empty(); ++i)
                 co_await loop->delay(1ms);
@@ -1255,7 +1234,7 @@ TEST_CASE("attach receives the daemon's tab and pane layout", "[vthost][attach]"
                               vthost::SessionHostConfig { .pumping = vthost::SessionPumping::Manual } };
     auto* tab = host.createTab();
     // Split the tab into two panes (a vertical divider at 60/40).
-    host.splitActivePane(tab->id(), vtworkspace::SplitState::Vertical, 0.6);
+    std::ignore = host.splitActivePane(tab->id(), vtworkspace::SplitState::Vertical, 0.6);
 
     auto pair = *core::net::testing::makeSocketPair(loop);
     auto server = NativeSession {
@@ -1266,11 +1245,10 @@ TEST_CASE("attach receives the daemon's tab and pane layout", "[vthost][attach]"
                                  std::move(pair.second),
                                  NativeClient::HandshakeOptions {},
                                  vtbackend::CommandBlockStoreLimits {},
-                                 NativeClient::UpdateHandler {},
-                                 NativeClient::ImageHandler {},
-                                 NativeClient::SessionEventHandler {},
-                                 NativeClient::LayoutHandler {
-                                     [&layout](proto::LayoutState const& received) { layout = received; } } };
+                                 NativeClient::Handlers { .onLayout = NativeClient::LayoutHandler {
+                                                              [&layout](proto::LayoutState const& received) {
+                                                                  layout = received;
+                                                              } } } };
 
     loop.blockOn(core::net::testing::allOf(server.run(), client.run(), awaitLayout(&loop, &client, &layout)));
 
@@ -1312,12 +1290,10 @@ TEST_CASE("a client authors a tab, honored by the daemon and mirrored back", "[v
                        std::move(pair.second),
                        NativeClient::HandshakeOptions {},
                        vtbackend::CommandBlockStoreLimits {},
-                       NativeClient::UpdateHandler {},
-                       NativeClient::ImageHandler {},
-                       NativeClient::SessionEventHandler {},
-                       NativeClient::LayoutHandler { [&mirroredTabs](proto::LayoutState const& received) {
-                           mirroredTabs = static_cast<int>(received.tabs.size());
-                       } } };
+                       NativeClient::Handlers { .onLayout = NativeClient::LayoutHandler {
+                                                    [&mirroredTabs](proto::LayoutState const& received) {
+                                                        mirroredTabs = static_cast<int>(received.tabs.size());
+                                                    } } } };
 
     loop.blockOn(
         core::net::testing::allOf(server.run(), client.run(), driveCreateTab(&loop, &client, &mirroredTabs)));
@@ -1426,14 +1402,12 @@ TEST_CASE("a dark client's sessions keep the dark palette across new tabs and ta
                        std::move(pair.second),
                        NativeClient::HandshakeOptions {},
                        vtbackend::CommandBlockStoreLimits {},
-                       NativeClient::UpdateHandler {},
-                       NativeClient::ImageHandler {},
-                       NativeClient::SessionEventHandler {},
-                       NativeClient::LayoutHandler { [&tabSessions](proto::LayoutState const& layout) {
-                           tabSessions.clear();
-                           for (auto const& tab: layout.tabs)
-                               tabSessions.push_back(tab.root.session);
-                       } } };
+                       NativeClient::Handlers { .onLayout = NativeClient::LayoutHandler {
+                                                    [&tabSessions](proto::LayoutState const& layout) {
+                                                        tabSessions.clear();
+                                                        for (auto const& tab: layout.tabs)
+                                                            tabSessions.push_back(tab.root.session);
+                                                    } } } };
 
     auto seenByTab = std::vector<vtbackend::RGBColor> {};
     loop.blockOn(core::net::testing::allOf(
@@ -1506,17 +1480,15 @@ AttachObservation attachDarkClient(bool seeded, proto::WireColorPreference prefe
         loop, host, vthost::ConnectionId { .endpoint = "test", .index = 1 }, std::move(pair.first)
     };
     auto observation = AttachObservation {};
-    auto client =
-        NativeClient { loop,
-                       std::move(pair.second),
-                       NativeClient::HandshakeOptions { .colorPreference = preference },
-                       vtbackend::CommandBlockStoreLimits {},
-                       NativeClient::UpdateHandler { [&](RemoteScreen const& screen, proto::Delta const&) {
-                           observation.seen.emplace_back(screen.defaultBackground);
-                       } },
-                       NativeClient::ImageHandler {},
-                       NativeClient::SessionEventHandler {},
-                       NativeClient::LayoutHandler {} };
+    auto client = NativeClient { loop,
+                                 std::move(pair.second),
+                                 NativeClient::HandshakeOptions { .colorPreference = preference },
+                                 vtbackend::CommandBlockStoreLimits {},
+                                 NativeClient::Handlers {
+                                     .onUpdate = NativeClient::UpdateHandler {
+                                         [&](RemoteScreen const& screen, proto::Delta const&) {
+                                             observation.seen.emplace_back(screen.defaultBackground);
+                                         } } } };
     loop.blockOn(core::net::testing::allOf(
         server.run(),
         client.run(),
@@ -1839,13 +1811,12 @@ TEST_CASE("an attached client knows the daemon's machine before it mirrors a ses
                                  std::move(pair.second),
                                  NativeClient::HandshakeOptions {},
                                  vtbackend::CommandBlockStoreLimits {},
-                                 NativeClient::UpdateHandler { [&](RemoteScreen const&, proto::Delta const&) {
-                                     if (!seenAtFirstUpdate)
-                                         seenAtFirstUpdate = attached->daemonIdentity();
-                                 } },
-                                 NativeClient::ImageHandler {},
-                                 NativeClient::SessionEventHandler {},
-                                 NativeClient::LayoutHandler {} };
+                                 NativeClient::Handlers { .onUpdate = NativeClient::UpdateHandler {
+                                                              [&](RemoteScreen const&, proto::Delta const&) {
+                                                                  if (!seenAtFirstUpdate)
+                                                                      seenAtFirstUpdate =
+                                                                          attached->daemonIdentity();
+                                                              } } } };
     attached = &client;
 
     loop.blockOn(core::net::testing::allOf(
@@ -1890,14 +1861,12 @@ TEST_CASE("NativeClient.extension.permission", "[vthost][attach][extensions]")
         NativeClient::HandshakeOptions {
             .capabilities = proto::CapabilitySet::of({ proto::Capability::ExtensionPermissions }) },
         vtbackend::CommandBlockStoreLimits {},
-        NativeClient::UpdateHandler {},
-        NativeClient::ImageHandler {},
-        NativeClient::SessionEventHandler {},
-        NativeClient::LayoutHandler {},
-        NativeClient::PermissionHandler { [&](proto::PermissionRequest const& request) {
-            asked.push_back(request);
-            client->answerPermission(request.hostId, request.digest, vthost::GrantState::Denied);
-        } });
+        NativeClient::Handlers {
+            .onPermissionRequest =
+                NativeClient::PermissionHandler { [&](proto::PermissionRequest const& request) {
+                    asked.push_back(request);
+                    client->answerPermission(request.hostId, request.digest, vthost::GrantState::Denied);
+                } } });
 
     auto scenario = [](core::net::EventLoop* loop,
                        NativeClient* client,
@@ -2009,10 +1978,7 @@ Task<void> scriptedDaemon(core::net::EventLoop* loop,
                                           std::move(socket),
                                           NativeClient::HandshakeOptions {},
                                           vtbackend::CommandBlockStoreLimits {},
-                                          NativeClient::UpdateHandler {},
-                                          NativeClient::ImageHandler {},
-                                          NativeClient::SessionEventHandler {},
-                                          NativeClient::LayoutHandler {});
+                                          NativeClient::Handlers {});
 }
 
 /// @return Whether @p frame carries a PDU of type @p T.
@@ -2109,10 +2075,8 @@ TEST_CASE("a client applies no session PDU sent before the ServerHello", "[vthos
                        std::move(pair.second),
                        NativeClient::HandshakeOptions {},
                        vtbackend::CommandBlockStoreLimits {},
-                       NativeClient::UpdateHandler {},
-                       NativeClient::ImageHandler {},
-                       NativeClient::SessionEventHandler {},
-                       NativeClient::LayoutHandler { [&](proto::LayoutState const&) { ++layouts; } } };
+                       NativeClient::Handlers { .onLayout = NativeClient::LayoutHandler {
+                                                    [&](proto::LayoutState const&) { ++layouts; } } } };
 
     // Session 5's PDUs come before the ServerHello and must not be applied; session 6's come after it, and
     // once it is mirrored, the earlier ones would have been.
@@ -2250,10 +2214,7 @@ TEST_CASE("the client takes any agreed version both ends speak, and no other", "
                                      std::move(pair.second),
                                      NativeClient::HandshakeOptions { .versions = { .min = 4, .max = 6 } },
                                      vtbackend::CommandBlockStoreLimits {},
-                                     NativeClient::UpdateHandler {},
-                                     NativeClient::ImageHandler {},
-                                     NativeClient::SessionEventHandler {},
-                                     NativeClient::LayoutHandler {} };
+                                     NativeClient::Handlers {} };
 
         auto script = Script {
             { std::nullopt,
@@ -2309,18 +2270,14 @@ TEST_CASE("a live client and daemon agree on the highest common version", "[vtho
         NativeSession::DefaultWriteQueueBytes,
         vthost::NativeSessionServices { .handshake = { .versions = { .min = 4, .max = 6 } } },
     };
-    auto client = NativeClient {
-        loop,
-        std::move(pair.second),
-        NativeClient::HandshakeOptions { .versions = { .min = 5, .max = 7 },
-                                         .capabilities = answeringPermissions() },
-        vtbackend::CommandBlockStoreLimits {},
-        NativeClient::UpdateHandler {},
-        NativeClient::ImageHandler {},
-        NativeClient::SessionEventHandler {},
-        NativeClient::LayoutHandler {},
-        NativeClient::PermissionHandler { [](proto::PermissionRequest const&) {} },
-    };
+    auto client =
+        NativeClient { loop,
+                       std::move(pair.second),
+                       NativeClient::HandshakeOptions { .versions = { .min = 5, .max = 7 },
+                                                        .capabilities = answeringPermissions() },
+                       vtbackend::CommandBlockStoreLimits {},
+                       NativeClient::Handlers { .onPermissionRequest = NativeClient::PermissionHandler {
+                                                    [](proto::PermissionRequest const&) {} } } };
 
     auto scenario = [](core::net::EventLoop* loop, NativeClient* client) -> Task<void> {
         co_await core::net::testing::waitUntil(loop, [&] { return client->connected(); });
@@ -2361,17 +2318,13 @@ TEST_CASE("a permission answer is sent only to a daemon that offered to ask", "[
         auto loop = core::net::EventLoop { *source };
         auto pair = *core::net::testing::makeSocketPair(loop);
         auto* daemonSocket = pair.first.get();
-        auto client = NativeClient {
-            loop,
-            std::move(pair.second),
-            NativeClient::HandshakeOptions { .capabilities = answeringPermissions() },
-            vtbackend::CommandBlockStoreLimits {},
-            NativeClient::UpdateHandler {},
-            NativeClient::ImageHandler {},
-            NativeClient::SessionEventHandler {},
-            NativeClient::LayoutHandler {},
-            NativeClient::PermissionHandler { [](proto::PermissionRequest const&) {} },
-        };
+        auto client =
+            NativeClient { loop,
+                           std::move(pair.second),
+                           NativeClient::HandshakeOptions { .capabilities = answeringPermissions() },
+                           vtbackend::CommandBlockStoreLimits {},
+                           NativeClient::Handlers { .onPermissionRequest = NativeClient::PermissionHandler {
+                                                        [](proto::PermissionRequest const&) {} } } };
         auto seen = std::vector<proto::DecodedFrame> {};
         auto scenario = [](core::net::EventLoop* loop,
                            NativeClient* client,
@@ -2447,10 +2400,7 @@ TEST_CASE("a client reports the release its daemon stated", "[vthost][negotiatio
                                  std::move(pair.second),
                                  NativeClient::HandshakeOptions {},
                                  vtbackend::CommandBlockStoreLimits {},
-                                 NativeClient::UpdateHandler {},
-                                 NativeClient::ImageHandler {},
-                                 NativeClient::SessionEventHandler {},
-                                 NativeClient::LayoutHandler {} };
+                                 NativeClient::Handlers {} };
     CHECK(client.daemonRelease().empty()); // nothing is known before the ServerHello
 
     auto hello = acceptingHello();
@@ -2514,10 +2464,8 @@ struct IntentHarness
             std::move(pair.second),
             std::move(handshake),
             vtbackend::CommandBlockStoreLimits {},
-            NativeClient::UpdateHandler {},
-            NativeClient::ImageHandler {},
-            NativeClient::SessionEventHandler {},
-            [this](proto::LayoutState const& layout) { layouts.push_back(layout); }) }
+            NativeClient::Handlers {
+                .onLayout = [this](proto::LayoutState const& layout) { layouts.push_back(layout); } }) }
     {
     }
 
@@ -2825,10 +2773,7 @@ TEST_CASE("against a daemon without DaemonFollow no select is written", "[vthost
                                  std::move(pair.second),
                                  NativeClient::HandshakeOptions { .capabilities = thinClientCapabilities() },
                                  vtbackend::CommandBlockStoreLimits {},
-                                 NativeClient::UpdateHandler {},
-                                 NativeClient::ImageHandler {},
-                                 NativeClient::SessionEventHandler {},
-                                 NativeClient::LayoutHandler {} };
+                                 NativeClient::Handlers {} };
     auto seen = std::vector<proto::DecodedFrame> {};
     auto delivery = std::optional<uint64_t> { 0 };
     auto scenario = [](core::net::EventLoop* loop,
@@ -2867,10 +2812,7 @@ TEST_CASE("against a daemon without the capabilities nothing new is written", "[
                                      NativeClient::HandshakeOptions {
                                          .capabilities = thinClientCapabilities(), .profileName = "main" },
                                      vtbackend::CommandBlockStoreLimits {},
-                                     NativeClient::UpdateHandler {},
-                                     NativeClient::ImageHandler {},
-                                     NativeClient::SessionEventHandler {},
-                                     NativeClient::LayoutHandler {} };
+                                     NativeClient::Handlers {} };
         auto seen = std::vector<proto::DecodedFrame> {};
         auto delivery = vthost::client::Delivery::Sent;
         auto scenario = [](core::net::EventLoop* loop,
@@ -2972,15 +2914,10 @@ TEST_CASE("a daemon's TabMergeRefused reaches the client's handler once per refu
                        NativeClient::HandshakeOptions {
                            .capabilities = proto::CapabilitySet::of({ proto::Capability::TabMerge }) },
                        vtbackend::CommandBlockStoreLimits {},
-                       NativeClient::UpdateHandler {},
-                       NativeClient::ImageHandler {},
-                       NativeClient::SessionEventHandler {},
-                       NativeClient::LayoutHandler {},
-                       NativeClient::PermissionHandler {},
-                       vthost::client::LivenessPolicy {},
-                       NativeClient::TabMergeRefusedHandler { [&](proto::TabMergeRefused const& refused) {
-                           refusals.push_back(refused.reason);
-                       } } };
+                       NativeClient::Handlers { .onTabMergeRefused = NativeClient::TabMergeRefusedHandler {
+                                                    [&](proto::TabMergeRefused const& refused) {
+                                                        refusals.push_back(refused.reason);
+                                                    } } } };
     // Refuses every merge (as a daemon that finds the tab stale does), accepts the hello.
     auto const refusing = ScriptFor { [](proto::DecodedFrame const& frame) {
         if (std::holds_alternative<proto::ClientHello>(frame.pdu))
@@ -3020,10 +2957,7 @@ TEST_CASE("against a daemon without TabMerge no MergeTabIntoSplit is written",
                                  NativeClient::HandshakeOptions { .capabilities = proto::CapabilitySet::of(
                                                                       { proto::Capability::TabMerge }) },
                                  vtbackend::CommandBlockStoreLimits {},
-                                 NativeClient::UpdateHandler {},
-                                 NativeClient::ImageHandler {},
-                                 NativeClient::SessionEventHandler {},
-                                 NativeClient::LayoutHandler {} };
+                                 NativeClient::Handlers {} };
     auto seen = std::vector<proto::DecodedFrame> {};
     auto delivery = vthost::client::Delivery::Sent;
     auto scenario = [](core::net::EventLoop* loop,
@@ -3058,7 +2992,7 @@ TEST_CASE("moveNode is sent to a daemon that shares MoveNode, and the pane moves
                                                                   { proto::Capability::MoveNode }) } };
     auto const* tab = h.host.createTab();
     REQUIRE(tab != nullptr);
-    h.host.splitActivePane(tab->id(), vtworkspace::SplitState::Vertical);
+    std::ignore = h.host.splitActivePane(tab->id(), vtworkspace::SplitState::Vertical);
     REQUIRE(tab->paneCount() == 2);
     // The split's new leaf is the tab's active pane.
     auto const moved = tab->activePane()->session();
@@ -3096,23 +3030,16 @@ TEST_CASE("a daemon's MoveNodeRefused reaches the client's handler once per refu
     auto pair = *core::net::testing::makeSocketPair(loop);
     auto* daemonSocket = pair.first.get();
     auto refusals = std::vector<std::pair<uint8_t, uint64_t>> {};
-    auto client = NativeClient {
-        loop,
-        std::move(pair.second),
-        NativeClient::HandshakeOptions { .capabilities =
-                                             proto::CapabilitySet::of({ proto::Capability::MoveNode }) },
-        vtbackend::CommandBlockStoreLimits {},
-        NativeClient::UpdateHandler {},
-        NativeClient::ImageHandler {},
-        NativeClient::SessionEventHandler {},
-        NativeClient::LayoutHandler {},
-        NativeClient::PermissionHandler {},
-        vthost::client::LivenessPolicy {},
-        NativeClient::TabMergeRefusedHandler {},
-        NativeClient::MoveNodeRefusedHandler { [&](proto::MoveNodeRefused const& refused, uint64_t serial) {
-            refusals.emplace_back(refused.reason, serial);
-        } }
-    };
+    auto client = NativeClient { loop,
+                                 std::move(pair.second),
+                                 NativeClient::HandshakeOptions { .capabilities = proto::CapabilitySet::of(
+                                                                      { proto::Capability::MoveNode }) },
+                                 vtbackend::CommandBlockStoreLimits {},
+                                 NativeClient::Handlers {
+                                     .onMoveNodeRefused = NativeClient::MoveNodeRefusedHandler {
+                                         [&](proto::MoveNodeRefused const& refused, uint64_t serial) {
+                                             refusals.emplace_back(refused.reason, serial);
+                                         } } } };
     // Refuses every move (as a daemon that finds the source stale does), accepts the hello.
     auto const refusing = ScriptFor { [](proto::DecodedFrame const& frame) {
         if (std::holds_alternative<proto::ClientHello>(frame.pdu))
@@ -3149,24 +3076,20 @@ TEST_CASE("a daemon's LayoutBatchEnd reaches the client's handler after the layo
     auto pair = *core::net::testing::makeSocketPair(loop);
     auto* daemonSocket = pair.first.get();
     auto heard = std::vector<std::string> {};
-    auto client = NativeClient { loop,
-                                 std::move(pair.second),
-                                 NativeClient::HandshakeOptions { .capabilities = proto::CapabilitySet::of(
-                                                                      { proto::Capability::LayoutBatch }) },
-                                 vtbackend::CommandBlockStoreLimits {},
-                                 NativeClient::UpdateHandler {},
-                                 NativeClient::ImageHandler {},
-                                 NativeClient::SessionEventHandler {},
-                                 NativeClient::LayoutHandler { [&](proto::LayoutState const& layout) {
-                                     heard.push_back(std::format("layout {}", layout.workspace));
-                                 } },
-                                 NativeClient::PermissionHandler {},
-                                 vthost::client::LivenessPolicy {},
-                                 NativeClient::TabMergeRefusedHandler {},
-                                 NativeClient::MoveNodeRefusedHandler {},
-                                 NativeClient::LayoutBatchEndHandler { [&](proto::LayoutBatchEnd const& end) {
-                                     heard.push_back(std::format("end {}", end.causeSerial));
-                                 } } };
+    auto client = NativeClient {
+        loop,
+        std::move(pair.second),
+        NativeClient::HandshakeOptions { .capabilities =
+                                             proto::CapabilitySet::of({ proto::Capability::LayoutBatch }) },
+        vtbackend::CommandBlockStoreLimits {},
+        NativeClient::Handlers {
+            .onLayout = NativeClient::LayoutHandler { [&](proto::LayoutState const& layout) {
+                heard.push_back(std::format("layout {}", layout.workspace));
+            } },
+            .onLayoutBatchEnd = NativeClient::LayoutBatchEndHandler { [&](proto::LayoutBatchEnd const& end) {
+                heard.push_back(std::format("end {}", end.causeSerial));
+            } } }
+    };
     // One push across two workspaces, as a daemon sharing layout-batch ends it.
     auto const pushing = ScriptFor { [](proto::DecodedFrame const& frame) {
         if (std::holds_alternative<proto::ClientHello>(frame.pdu))
@@ -3203,16 +3126,8 @@ TEST_CASE("a daemon's PanesReprojected reaches the client's handler", "[vthost][
                        NativeClient::HandshakeOptions { .capabilities = proto::CapabilitySet::of(
                                                             { proto::Capability::PanesReprojected }) },
                        vtbackend::CommandBlockStoreLimits {},
-                       NativeClient::UpdateHandler {},
-                       NativeClient::ImageHandler {},
-                       NativeClient::SessionEventHandler {},
-                       NativeClient::LayoutHandler {},
-                       NativeClient::PermissionHandler {},
-                       vthost::client::LivenessPolicy {},
-                       NativeClient::TabMergeRefusedHandler {},
-                       NativeClient::MoveNodeRefusedHandler {},
-                       NativeClient::LayoutBatchEndHandler {},
-                       NativeClient::PanesReprojectedHandler { [&told] { ++told; } } };
+                       NativeClient::Handlers { .onPanesReprojected = NativeClient::PanesReprojectedHandler {
+                                                    [&told] { ++told; } } } };
     auto const departing = ScriptFor { [](proto::DecodedFrame const& frame) {
         if (std::holds_alternative<proto::ClientHello>(frame.pdu))
             return Script { { std::nullopt,
@@ -3244,10 +3159,7 @@ TEST_CASE("against a daemon without MoveNode no MoveNode is written", "[vthost][
                                  NativeClient::HandshakeOptions { .capabilities = proto::CapabilitySet::of(
                                                                       { proto::Capability::MoveNode }) },
                                  vtbackend::CommandBlockStoreLimits {},
-                                 NativeClient::UpdateHandler {},
-                                 NativeClient::ImageHandler {},
-                                 NativeClient::SessionEventHandler {},
-                                 NativeClient::LayoutHandler {} };
+                                 NativeClient::Handlers {} };
     auto seen = std::vector<proto::DecodedFrame> {};
     auto delivery = std::optional<uint64_t> { 1 };
     auto scenario = [](core::net::EventLoop* loop,
@@ -3463,11 +3375,7 @@ Task<void> daemonToEnd(Task<void> daemon, bool* ended)
         NativeClient::HandshakeOptions { .capabilities =
                                              proto::CapabilitySet::of({ proto::Capability::Heartbeat }) },
         vtbackend::CommandBlockStoreLimits {},
-        NativeClient::UpdateHandler {},
-        NativeClient::ImageHandler {},
-        NativeClient::SessionEventHandler {},
-        NativeClient::LayoutHandler {},
-        NativeClient::PermissionHandler {},
+        NativeClient::Handlers {},
         vthost::client::LivenessPolicy { .idleBeforeProbe = 5s,
                                          .deadAfter = 15s,
                                          .handshakeDeadline = vthost::proto::HandshakeDeadline,
@@ -3696,7 +3604,7 @@ struct FocusRace
     auto* tab = h.host.createTab();
     REQUIRE(tab != nullptr);
     auto const tabId = tab->id();
-    h.host.splitActivePane(tabId, vtworkspace::SplitState::Vertical);
+    std::ignore = h.host.splitActivePane(tabId, vtworkspace::SplitState::Vertical);
     auto race = FocusRace {};
     auto scenario = [](IntentHarness* h, vtworkspace::TabId tabId, FocusRace* race) -> Task<void> {
         auto const split = co_await core::net::testing::waitUntil(
@@ -3772,10 +3680,9 @@ TEST_CASE("against a daemon without TabEditAcks a push is shown as it came",
                        std::move(pair.second),
                        NativeClient::HandshakeOptions { .capabilities = std::move(capabilities) },
                        vtbackend::CommandBlockStoreLimits {},
-                       NativeClient::UpdateHandler {},
-                       NativeClient::ImageHandler {},
-                       NativeClient::SessionEventHandler {},
-                       [&layouts](proto::LayoutState const& layout) { layouts.push_back(layout); } };
+                       NativeClient::Handlers { .onLayout = [&layouts](proto::LayoutState const& layout) {
+                           layouts.push_back(layout);
+                       } } };
     auto split = proto::WirePane { .paneId = 10, .split = 2 };
     split.children = { proto::WirePane { .paneId = 11, .session = 1 },
                        proto::WirePane { .paneId = 12, .session = 2 } };
@@ -3908,10 +3815,7 @@ Task<void> attachWithKeys(core::net::EventLoop* loop,
                                      clientTls->wrap(std::move(*connected), *loop),
                                      NativeClient::HandshakeOptions { .keySource = std::move(keys) },
                                      vtbackend::CommandBlockStoreLimits {},
-                                     NativeClient::UpdateHandler {},
-                                     NativeClient::ImageHandler {},
-                                     NativeClient::SessionEventHandler {},
-                                     NativeClient::LayoutHandler {} };
+                                     NativeClient::Handlers {} };
         auto scenario = [](core::net::EventLoop* loop, NativeClient* client) -> Task<void> {
             co_await core::net::testing::waitUntil(
                 loop, [client] { return !client->screens().empty() || client->refusal().has_value(); });
@@ -3940,10 +3844,7 @@ Task<void> attachWithTokenAndKeys(core::net::EventLoop* loop,
                            clientTls->wrap(std::move(*connected), *loop),
                            NativeClient::HandshakeOptions { .token = "tok", .keySource = std::move(keys) },
                            vtbackend::CommandBlockStoreLimits {},
-                           NativeClient::UpdateHandler {},
-                           NativeClient::ImageHandler {},
-                           NativeClient::SessionEventHandler {},
-                           NativeClient::LayoutHandler {} };
+                           NativeClient::Handlers {} };
         auto scenario = [](core::net::EventLoop* loop, NativeClient* client) -> Task<void> {
             co_await core::net::testing::waitUntil(
                 loop, [client] { return !client->screens().empty() || client->refusal().has_value(); });
@@ -4103,10 +4004,7 @@ Task<void> attachWithHangingKey(core::net::EventLoop* loop,
                                      clientTls->wrap(std::move(*connected), *loop),
                                      NativeClient::HandshakeOptions { .keySource = hanging },
                                      vtbackend::CommandBlockStoreLimits {},
-                                     NativeClient::UpdateHandler {},
-                                     NativeClient::ImageHandler {},
-                                     NativeClient::SessionEventHandler {},
-                                     NativeClient::LayoutHandler {} };
+                                     NativeClient::Handlers {} };
         auto ended = false;
         auto scenario = [](core::net::EventLoop* loop,
                            NativeClient* client,
@@ -4191,11 +4089,7 @@ Task<void> attachWithSlowKey(core::net::EventLoop* loop,
                                      NativeClient::HandshakeOptions {
                                          .keySource = std::make_shared<SlowKeySource>(*loop, keys, 900ms) },
                                      vtbackend::CommandBlockStoreLimits {},
-                                     NativeClient::UpdateHandler {},
-                                     NativeClient::ImageHandler {},
-                                     NativeClient::SessionEventHandler {},
-                                     NativeClient::LayoutHandler {},
-                                     NativeClient::PermissionHandler {},
+                                     NativeClient::Handlers {},
                                      vthost::client::LivenessPolicy { .idleBeforeProbe = 5s,
                                                                       .deadAfter = 15s,
                                                                       .handshakeDeadline = 300ms,
@@ -4232,4 +4126,74 @@ TEST_CASE("run() ends when the connection does, though a signature is still bein
     auto const keys = std::make_shared<vthost::testing::SoftwareKeySource>(1);
     auto const outcome = againstKeyDaemon(*keys, 0, keys, attachWithHangingKey);
     CHECK(outcome.mirrored); // run() returned, and the signature was abandoned
+}
+
+namespace
+{
+/// A daemon that, between the client's hello and its answer, is replaced by another run with another key, and
+/// records the consent proof the client sends.
+Task<void> replacedDaemon(core::net::EventLoop* loop,
+                          core::net::ISocket* socket,
+                          std::function<void()> replace,
+                          vthost::ConsentNonce nonce,
+                          std::optional<proto::ConsentProof>* proof)
+{
+    auto writer = core::net::WriteQueue { *loop, socket, std::size_t { 1 } * 1024 * 1024 };
+    co_await vthost::pumpPdus(socket, [&](proto::DecodedFrame const& frame) {
+        if (std::holds_alternative<proto::ClientHello>(frame.pdu))
+        {
+            replace();
+            auto hello =
+                acceptingHello(proto::CapabilitySet::of({ proto::Capability::DaemonExtensionConsent }));
+            hello.daemonInstance = 9;
+            hello.consentNonce = nonce;
+            enqueuePdu(writer, frame.serial, proto::DecodedPdu { hello });
+            return true;
+        }
+        if (auto const* sent = std::get_if<proto::ConsentProof>(&frame.pdu))
+        {
+            *proof = *sent;
+            return false;
+        }
+        return true;
+    });
+}
+} // namespace
+
+TEST_CASE("a window proves the key of the run the hello names, read as the hello arrives",
+          "[vthost][attach][consent]")
+{
+    auto const source = core::net::makeDefaultBackend();
+    auto loop = core::net::EventLoop { *source };
+    auto pair = *core::net::testing::makeSocketPair(loop);
+    auto* serverSock = pair.first.get();
+    auto oldKey = vthost::ConsentKey {};
+    oldKey.fill(std::byte { 1 });
+    auto newKey = vthost::ConsentKey {};
+    newKey.fill(std::byte { 2 });
+    auto current = oldKey;
+    auto proved = std::vector<uint64_t> {};
+    auto handshake = NativeClient::HandshakeOptions {};
+    handshake.capabilities = proto::CapabilitySet::of({ proto::Capability::DaemonExtensionConsent });
+    handshake.consentProver = [&](uint64_t instance, vthost::ConsentNonce const& nonce) {
+        proved.push_back(instance);
+        return std::optional { vthost::consentProofOf(
+            current, vthost::ConsentContext { .daemonInstance = instance, .socket = "/s" }, nonce) };
+    };
+    auto client = NativeClient { loop,
+                                 std::move(pair.second),
+                                 std::move(handshake),
+                                 vtbackend::CommandBlockStoreLimits {},
+                                 NativeClient::Handlers {} };
+    auto nonce = vthost::ConsentNonce {};
+    nonce.fill(std::byte { 0x5A });
+    auto proof = std::optional<proto::ConsentProof> {};
+    loop.blockOn(core::net::testing::anyOf(
+        client.run(), replacedDaemon(&loop, serverSock, [&] { current = newKey; }, nonce, &proof)));
+
+    REQUIRE(proof.has_value());
+    CHECK(proved == std::vector<uint64_t> { 9 });
+    CHECK(proof->mac
+          == vthost::consentProofOf(
+              newKey, vthost::ConsentContext { .daemonInstance = 9, .socket = "/s" }, nonce));
 }

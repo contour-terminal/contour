@@ -47,6 +47,11 @@ struct RemoteWamrTraits
                 .lockdown = LockdownRequirement::AcceptUnsandboxed,
                 .compileCache = nullptr });
     }
+
+#ifdef _WIN32
+    /// What fd_read answers for an empty buffer (@see everyAllowedWasiFunctionWorks).
+    static constexpr auto EmptyReadErrno = vtextension::wasm::wasi::Errno::Inval;
+#endif
 };
 
 } // namespace

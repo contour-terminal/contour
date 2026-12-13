@@ -355,7 +355,7 @@ TEST_CASE("ten panes respawn one helper", "[vtextension][process]")
     {
         auto const backend = composition.backend(realHelper());
         auto const engine = [&] {
-            auto created = Engine::create(*backend, Limits);
+            auto created = Engine::create(*backend, World::StatusLine, Limits);
             REQUIRE(created.has_value());
             return std::move(*created);
         }();
@@ -371,13 +371,12 @@ TEST_CASE("ten panes respawn one helper", "[vtextension][process]")
                             .placement = Placement::Segment,
                             .runCommand = CommandPermission::Deny };
         auto const compiled = [&] {
-            auto acquired =
-                registry.acquire(*engine, registryKeyOf(spec, ExtensionWorld::StatusLine), spec.module);
+            auto acquired = registry.acquire(*engine, registryKeyOf(spec, World::StatusLine), spec.module);
             REQUIRE(acquired.has_value());
             return std::move(*acquired);
         }();
         auto const instantiate = [&] {
-            return Instance::create(*engine, *compiled, services, clock, Limits);
+            return Instance::create(*engine, *compiled, services, Limits);
         };
 
         auto panes = std::vector<std::unique_ptr<Instance>> {};

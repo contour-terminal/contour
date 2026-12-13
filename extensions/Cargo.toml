@@ -9,6 +9,7 @@ members = [
     "bundled/git",
     "bundled/plasma",
     "bundled/sysload",
+    "testing/daemon-probe",
     "testing/echo",
     "testing/hostile",
     "testing/sleeper",

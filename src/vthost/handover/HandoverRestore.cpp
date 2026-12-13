@@ -199,6 +199,11 @@ void SessionHost::adoptHandoverSession(HandoverSession& session)
                          "until it closes",
                          id.value,
                          session.child.pid);
+            // Its job, though, is let go of: no one here could end the tree it holds, which would otherwise
+            // outlive the pane by as long as this process runs. Its process handle is left alone: canAdopt()
+            // may have refused it for naming something other than the child.
+            vtpty::releaseUnadopted(
+                vtpty::AdoptedChild { .job = std::exchange(session.child.job, vtpty::CrossingHandle {}) });
             return std::move(*pty);
         }
         auto process = vtpty::Process::adopt(session.child, std::move(*pty));
@@ -377,6 +382,7 @@ std::vector<vtpty::CrossingHandle> handlesNamedBy(HandoverImage const& image)
     {
         std::ranges::copy(session.pty.handles(), std::back_inserter(named));
         named.push_back(session.child.processHandle);
+        named.push_back(session.child.job);
     }
     for (auto const& listener: image.listeners)
         named.push_back(listener.handle);

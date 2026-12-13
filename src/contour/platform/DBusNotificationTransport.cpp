@@ -26,7 +26,7 @@ namespace
     constexpr auto NotificationsSource = DBusSignalSource {
         .service = QLatin1StringView("org.freedesktop.Notifications"),
         .path = QLatin1StringView("/org/freedesktop/Notifications"),
-        .interface = QLatin1StringView("org.freedesktop.Notifications"),
+        .interfaceName = QLatin1StringView("org.freedesktop.Notifications"),
     };
 
     // A function rather than a constant because SLOT() expands to qFlagLocation(), which is neither
@@ -44,7 +44,7 @@ namespace
     [[nodiscard]] QDBusMessage notificationCall(QLatin1StringView method)
     {
         return QDBusMessage::createMethodCall(
-            NotificationsSource.service, NotificationsSource.path, NotificationsSource.interface, method);
+            NotificationsSource.service, NotificationsSource.path, NotificationsSource.interfaceName, method);
     }
 
     /// A character a markup body must escape, and the entity it becomes.

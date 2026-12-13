@@ -1,0 +1,4 @@
+# A set variable whose name is no environment name.
+name = sets
+version = 2
+env-set-var 9LIVES = path

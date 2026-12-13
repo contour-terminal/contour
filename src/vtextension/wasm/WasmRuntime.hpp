@@ -25,6 +25,7 @@
 #include <vector>
 
 #include <vtextension/ExtensionError.hpp>
+#include <vtextension/ThreadCpuClock.hpp>
 
 namespace vtextension::wasm
 {
@@ -567,6 +568,16 @@ class IWasmBackend
 
     /// @return What the backend can do beyond the contract.
     [[nodiscard]] virtual BackendCapabilities capabilities() const noexcept = 0;
+
+    /// @return What reads the CPU time a guest call spends, by the thread that makes it: the deadline's clock
+    ///         (Engine::create()). In process, the thread's own clock (nativeThreadCpuClock()); a backend
+    ///         that runs guests elsewhere adds what it was told they spent there, and while a call runs
+    ///         there, what that process spends meanwhile, so that a deadline is the same CPU time in and out
+    ///         of process, and a guest that never returns is stopped by it all the same.
+    [[nodiscard]] virtual IThreadCpuClock const& threadCpuClock() const noexcept
+    {
+        return nativeThreadCpuClock();
+    }
 };
 
 } // namespace vtextension::wasm

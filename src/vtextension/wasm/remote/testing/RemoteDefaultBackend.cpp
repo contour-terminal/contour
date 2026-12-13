@@ -7,6 +7,7 @@
 #include <memory>
 #include <utility>
 
+#include <vtextension/ThreadCpuClock.hpp>
 #include <vtextension/wasm/BackendConfig.hpp>
 #include <vtextension/wasm/DefaultBackend.hpp>
 #include <vtextension/wasm/host/HostServer.hpp>
@@ -25,8 +26,11 @@ std::unique_ptr<IWasmBackend> makeDefaultBackend(BackendConfig config)
     // No connector configured: this composition runs its hosts in this process, which no sandbox confines.
     if (!config.connector)
     {
+        // Its hosts report each call's CPU time, as the extension host process does.
+        auto hostConfig = host::HostServerConfig {};
+        hostConfig.cpuClock = &nativeThreadCpuClock();
         config.connector = std::make_shared<host::InProcessHostConnector>(
-            [] { return testing::makeHostedEngine(); }, host::HostServerConfig {});
+            [] { return testing::makeHostedEngine(); }, std::move(hostConfig));
         config.lockdown = LockdownRequirement::AcceptUnsandboxed;
     }
     return remote::makeRemoteBackend(kind, std::move(config));

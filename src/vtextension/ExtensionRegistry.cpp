@@ -22,17 +22,18 @@ namespace
     /// One world, and the name a module identity spells it with.
     struct WorldName
     {
-        ExtensionWorld world;
+        World world;
         std::string_view name;
     };
 
     /// Every world, by name.
     constexpr auto WorldNames = std::array {
-        WorldName { .world = ExtensionWorld::StatusLine, .name = "statusline" },
+        WorldName { .world = World::StatusLine, .name = "statusline" },
+        WorldName { .world = World::Daemon, .name = "daemon" },
     };
 
     /// @return What a module identity calls @p world.
-    [[nodiscard]] std::string_view nameOf(ExtensionWorld world) noexcept
+    [[nodiscard]] std::string_view nameOf(World world) noexcept
     {
         auto const row = std::ranges::find(WorldNames, world, &WorldName::world);
         return row != WorldNames.end() ? row->name : std::string_view { "unknown" };
@@ -71,12 +72,12 @@ namespace
     }
 } // namespace
 
-RegistryKey registryKeyOf(ExtensionSpec const& spec, ExtensionWorld world)
+RegistryKey registryKeyOf(ExtensionSpec const& spec, World world)
 {
     return RegistryKey { .hostId = spec.hostId,
                          .world = world,
                          .configDigest = configDigestOf(spec),
-                         .moduleDigest = core::toLowerHexString(core::Sha256::hash(spec.module)) };
+                         .moduleDigest = moduleDigestOf(spec.module) };
 }
 
 wasm::ModuleIdentity moduleIdentityOf(RegistryKey const& key)
@@ -142,7 +143,8 @@ std::expected<std::shared_ptr<CompiledExtension>, ExtensionError> ExtensionRegis
     auto result = LoadResult {};
     try
     {
-        result = CompiledExtension::load(engine, moduleIdentityOf(key), std::move(bytes), breaker);
+        result = CompiledExtension::load(
+            engine, moduleIdentityOf(key), std::move(bytes), breaker, key.moduleDigest);
     }
     catch (...)
     {

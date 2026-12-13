@@ -73,6 +73,7 @@ namespace
         SystemCallNumbers { SystemCall::ProcessVmWritev, "process_vm_writev", 311, 271 },
         SystemCallNumbers { SystemCall::Ptrace, "ptrace", 101, 117 },
         SystemCallNumbers { SystemCall::Read, "read", 0, 63 },
+        SystemCallNumbers { SystemCall::Readv, "readv", 19, 65 },
         SystemCallNumbers { SystemCall::Recvfrom, "recvfrom", 45, 207 },
         SystemCallNumbers { SystemCall::Recvmsg, "recvmsg", 47, 212 },
         SystemCallNumbers { SystemCall::RestartSyscall, "restart_syscall", 219, 128 },
@@ -205,6 +206,9 @@ namespace
                   OnControl,
                   "the control channel takes in the memory objects Contour grants; nothing else does"),
         allow(SystemCall::Read, "reads of descriptors the host holds already"),
+        allow(SystemCall::Readv,
+              "WAMR's fd_read of the guest, on the null device it was handed: it reads no more than read() "
+              "does"),
         allow(SystemCall::Write, "the wake signal, and lines on stderr"),
         allow(SystemCall::Writev,
               "the C library's report of heap corruption before it aborts, so a crash is not taken for a "
@@ -226,7 +230,8 @@ namespace
               "a fault that is no guest's is handed on by restoring the default action, so the host dies "
               "of the fault itself; a handler changes only what the process does with its own signals"),
         allow(SystemCall::SchedYield, "spin locks back off"),
-        allow(SystemCall::ClockGettime, "the clock, where the vDSO cannot read it"),
+        allow(SystemCall::ClockGettime,
+              "the clock, where the vDSO cannot read it: a thread's CPU time among them"),
         allow(SystemCall::Getrandom, "hash seeds of tables made after lockdown"),
         allow(SystemCall::Fstat, "a granted object's size is checked before it is mapped"),
         allowWhen(

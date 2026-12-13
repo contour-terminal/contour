@@ -1,0 +1,6 @@
+# A variable the dynamic loader reads is no pane's to set either.
+name = panes
+version = 2
+root worktrees = config:worktree_root
+pane shell @worktrees = sh
+pane-env shell LD_PRELOAD = /tmp/x.so

@@ -14,6 +14,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
 #include <ranges>
 #include <string>
 #include <unordered_set>
@@ -684,4 +685,86 @@ TEST_CASE("every new sidebar action has a catalog entry and a palette category",
     }
     CHECK(commandCategory(Action { ToggleSidebar {} }) == CommandCategory::View);
     CHECK(commandCategory(Action { JumpToNextAttention {} }) == CommandCategory::Window);
+}
+
+namespace
+{
+/// A window's daemon extension rows, as a test sets them.
+class FixedExtensionRows final: public ExtensionRowsProvider
+{
+  public:
+    [[nodiscard]] std::vector<ExtensionRow> extensionRows() const override { return rows; }
+
+    std::vector<ExtensionRow> rows;
+};
+
+/// @return The rows of the example while it runs, declaring open, refresh and show-blocked.
+[[nodiscard]] std::vector<ExtensionRow> exampleRows()
+{
+    return { { .extension = "example", .id = "open", .title = "Open Agents" },
+             { .extension = "example", .id = "refresh", .title = "Refresh Agents" },
+             { .extension = "example", .id = "show-blocked", .title = "Show blocked runs" } };
+}
+} // namespace
+
+TEST_CASE("the palette shows one row per declared action and none without the capability",
+          "[contour][palette][command][presence]")
+{
+    auto rows = FixedExtensionRows {};
+    // A window whose daemon sent no rows -- it shares no capability, or has none -- shows none.
+    CHECK(ExtensionCommandSource { rows }.commands().empty());
+
+    rows.rows = exampleRows();
+    auto const commands = ExtensionCommandSource { rows }.commands();
+    CHECK(titlesOf(commands)
+          == std::vector<std::string> { "Open Agents", "Refresh Agents", "Show blocked runs" });
+    auto const* open = find(commands, "ExtensionAction:example:open");
+    REQUIRE(open != nullptr);
+    CHECK(std::get<actions::ExtensionAction>(open->action)
+          == actions::ExtensionAction { .extension = "example", .id = "open" });
+    CHECK(open->category == CommandCategory::Daemons);
+    // Each a row of its own under the title its extension gave it, saying whose it is.
+    CHECK(std::ranges::all_of(
+        commands, [](Command const& command) { return command.placement == PalettePlacement::OnItsOwn; }));
+    CHECK(open->description == "From the example daemon extension.");
+}
+
+TEST_CASE("a bound extension action collapses onto the extension's own row, whatever the sources' order",
+          "[contour][palette][command][presence]")
+{
+    auto rows = FixedExtensionRows {};
+    rows.rows = exampleRows();
+    auto const extension = ExtensionCommandSource { rows };
+    auto mappings = config::InputMappings {};
+    mappings.keyMappings.push_back(config::KeyInputMapping {
+        .modes { vtbackend::MatchModes {} },
+        .modifiers { vtbackend::Modifiers { vtbackend::Modifier::Control, vtbackend::Modifier::Shift } },
+        .input = vtbackend::Key::F12,
+        .binding = { { actions::ExtensionAction { .extension = "example", .id = "open" } } } });
+    auto const bound = BoundCommandSource { mappings };
+
+    for (auto const& sources: { std::array<CommandSource const*, 2> { &extension, &bound },
+                                std::array<CommandSource const*, 2> { &bound, &extension } })
+    {
+        auto const commands = collectCommands(sources);
+        CHECK(std::ranges::count(commands, "ExtensionAction:example:open", &Command::id) == 1);
+        auto const* open = find(commands, "ExtensionAction:example:open");
+        REQUIRE(open != nullptr);
+        CHECK(open->title == "Open Agents");
+        CHECK(open->placement == PalettePlacement::OnItsOwn);
+    }
+}
+
+TEST_CASE("a disabled extension's one palette row restarts it", "[contour][palette][command][presence]")
+{
+    auto rows = FixedExtensionRows {};
+    rows.rows = { { .extension = "example", .id = "", .title = "Agents: restart extension" } };
+    auto const commands = ExtensionCommandSource { rows }.commands();
+    // The declared rows give way to the one the stopped frame names.
+    CHECK(titlesOf(commands) == std::vector<std::string> { "Agents: restart extension" });
+    REQUIRE(commands.size() == 1);
+    // It names no action: the daemon restarts a disabled extension, whatever it declares.
+    CHECK(std::get<actions::ExtensionAction>(commands.front().action)
+          == actions::ExtensionAction { .extension = "example", .id = "" });
+    CHECK(commands.front().category == CommandCategory::Daemons);
 }

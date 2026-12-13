@@ -74,6 +74,54 @@ struct SupervisorCounters
     std::array<std::size_t, KillReasonCount> kills {}; ///< Kills sent, indexed by KillReason.
 };
 
+/// Whether a younger sample of a helper's CPU time was asked for (HostCpuSamples::request()).
+enum class SampleRequest : uint8_t
+{
+    None,    ///< Nobody asked since the supervisor last sampled.
+    Pending, ///< Someone asked: the supervisor samples at its next wake.
+};
+
+/// The supervisor's latest sample of one helper's CPU time, for any thread to read. Only the supervisor reads
+/// the process, on its own thread: a reading never races the reaping that ends what it names, and a reader
+/// touches no process handle and makes no system call. Shared between the supervisor and the helper's holder.
+class HostCpuSamples
+{
+  public:
+    /// The supervisor: publishes what it read of the process.
+    /// @param spent The process's CPU time; nothing once it was reaped, or where the system does not tell.
+    void publish(std::optional<std::chrono::nanoseconds> spent) noexcept
+    {
+        auto const lock = std::scoped_lock { _mutex };
+        _spent = spent;
+        ++_sample;
+    }
+
+    /// Any thread. A brief mutex, no system call.
+    /// @return The latest sample, numbered in publishing order; nothing before the first one, and while the
+    ///         latest one told nothing.
+    [[nodiscard]] std::optional<HostCpuReading> latest() const noexcept
+    {
+        auto const lock = std::scoped_lock { _mutex };
+        return _spent.transform([this](std::chrono::nanoseconds spent) {
+            return HostCpuReading { .spent = spent, .sample = _sample };
+        });
+    }
+
+    /// Any thread, wait-free: asks the supervisor for a younger sample.
+    /// @return What was asked before: SampleRequest::None if this is the request that must wake it.
+    SampleRequest request() noexcept { return _request.exchange(SampleRequest::Pending); }
+
+    /// The supervisor, wait-free: takes the request.
+    /// @return SampleRequest::Pending if a sample was asked for since it last took one.
+    [[nodiscard]] SampleRequest takeRequest() noexcept { return _request.exchange(SampleRequest::None); }
+
+  private:
+    mutable std::mutex _mutex;                      ///< Guards the two below.
+    std::optional<std::chrono::nanoseconds> _spent; ///< The latest sample.
+    uint64_t _sample = 0;                           ///< How many samples were published.
+    std::atomic<SampleRequest> _request { SampleRequest::None };
+};
+
 class SupervisorMailbox;
 class ExtensionHostSupervisor;
 /// The supervisor thread's state; what it does is in the source.
@@ -123,18 +171,26 @@ class SupervisedHelper
     /// Wakes the supervisor. Wait-free.
     void nudge() noexcept;
 
+    /// Any thread: the supervisor's latest sample of the helper's CPU time, and a request for a younger one,
+    /// which wakes it the first time it is asked. No system call on the caller's behalf but that wake.
+    /// @return The latest sample (HostCpuSamples::latest()) as it was before this asked for a younger one;
+    ///         nothing before the first, once the helper was reaped, or where the system does not tell.
+    [[nodiscard]] std::optional<HostCpuReading> sampleCpu() noexcept;
+
   private:
     friend class SupervisorMailbox;
 
     SupervisedHelper(std::shared_ptr<SupervisorMailbox> mailbox,
                      uint64_t key,
                      ProcessId processId,
-                     transport::HandleTarget target) noexcept;
+                     transport::HandleTarget target,
+                     std::shared_ptr<HostCpuSamples> cpu) noexcept;
 
     std::shared_ptr<SupervisorMailbox> _mailbox;
     std::atomic<uint64_t> _key = 0; ///< The supervisor's name for the helper; 0 once moved from or let go.
     ProcessId _processId = 0;
-    transport::HandleTarget _target; ///< What handles are granted to the helper through.
+    transport::HandleTarget _target;      ///< What handles are granted to the helper through.
+    std::shared_ptr<HostCpuSamples> _cpu; ///< What the supervisor samples of the helper's CPU time.
 };
 
 /// The supervisor's command queue, and the wake of the set it waits on. Shared and thread-safe; outlives the

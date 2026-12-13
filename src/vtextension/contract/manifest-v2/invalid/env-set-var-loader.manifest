@@ -1,0 +1,4 @@
+# A set variable the dynamic loader reads, in any case: what a program loads first.
+name = sets
+version = 2
+env-set-var dyld_insert_libraries = path

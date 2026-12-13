@@ -14,6 +14,8 @@
 
 #ifdef _WIN32
 
+    #include <vtpty/Win32Token.hpp>
+
     #include <core/WideString.hpp>
 
     #include <array>
@@ -26,7 +28,6 @@
     #include <utility>
     #include <vector>
 
-    #include <sddl.h>
     #include <taskschd.h>
 
 namespace vthost
@@ -138,28 +139,17 @@ namespace
     }
 
     /// @return The account's SID in its string form (`S-1-5-21-...`), the one thing that tells two accounts
-    /// of a
-    ///         machine apart for good; empty where it cannot be had.
+    ///         of a machine apart for good; empty where it cannot be had.
     [[nodiscard]] std::string currentUserSid()
     {
-        auto token = HANDLE {};
-        if (!::OpenProcessToken(::GetCurrentProcess(), TOKEN_QUERY, &token))
-            return {};
-        auto size = DWORD {};
-        std::ignore = ::GetTokenInformation(token, TokenUser, nullptr, 0, &size);
-        auto buffer = std::vector<std::byte>(size);
-        auto sid = std::string {};
-        if (size != 0 && ::GetTokenInformation(token, TokenUser, buffer.data(), size, &size))
-        {
-            auto* text = static_cast<wchar_t*>(nullptr);
-            if (::ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER const*>(buffer.data())->User.Sid, &text))
-            {
-                sid = core::toUtf8(text);
-                ::LocalFree(text);
-            }
-        }
-        ::CloseHandle(token);
-        return sid;
+        return vtpty::openProcessToken()
+            .and_then([](vtpty::UniqueHandle const& token) {
+                return vtpty::tokenInformation(token.get(), TokenUser);
+            })
+            .transform([](std::vector<std::byte> const& user) {
+                return vtpty::sidText(reinterpret_cast<TOKEN_USER const*>(user.data())->User.Sid);
+            })
+            .value_or(std::string {});
     }
 
     /// @return The names the task of the registration @p name may carry (taskNamesFor(), for this account),

@@ -68,6 +68,7 @@ enum class StartError : std::uint8_t
 {
     PtyAllocationFailed, ///< The pseudo terminal itself could not be created.
     SpawnFailed,         ///< The child process could not be created.
+    DirectoryMissing,    ///< The child's working directory is gone: removed, or no longer the one opened.
     ConnectFailed,       ///< A remote session (SSH) could not be established.
 };
 
@@ -107,8 +108,9 @@ enum class ReadOrigin : std::uint8_t
 /// What the bytes a terminal writes to its device carry, as far as the terminal knows.
 enum class InputKind : std::uint8_t
 {
-    Other = 0, ///< Nothing the user typed: replies, focus and mouse reports.
-    Keyboard,  ///< The user's key events, paste or raw input sent by a user's action are among them.
+    Other = 0,   ///< Nothing the user did: replies, focus reports, mouse motion and wheel reports.
+    Keyboard,    ///< The user's key events, paste or raw input sent by a user's action are among them.
+    ButtonPress, ///< No key, but the report of a mouse button the user pressed is among them.
 };
 
 class Pty
@@ -298,6 +300,7 @@ struct std::formatter<vtpty::StartError>: std::formatter<std::string_view>
             {
                 case vtpty::StartError::PtyAllocationFailed: return "PTY allocation failed";
                 case vtpty::StartError::SpawnFailed: return "process creation failed";
+                case vtpty::StartError::DirectoryMissing: return "working directory is gone";
                 case vtpty::StartError::ConnectFailed: return "connection failed";
             }
             return "unknown error";

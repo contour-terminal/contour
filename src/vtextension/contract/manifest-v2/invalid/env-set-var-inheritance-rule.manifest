@@ -1,0 +1,4 @@
+# A set variable a command's inheritance rules decide: glab's remote selection.
+name = sets
+version = 2
+env-set-var REMOTE_ALIAS = host-list

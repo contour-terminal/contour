@@ -180,7 +180,7 @@ inline constexpr std::string_view GuiStateFileName = "gui-state.yml";
 inline constexpr std::string_view GuiStateBackupSuffix = ".bak";
 
 /// The production GuiStateStore: GuiStateFileName in the configuration directory, read and written through
-/// the injected file system, durably (see contour::config::writeFileDurably).
+/// the injected file system, durably (see vtpty::writeFileDurably).
 ///
 /// The file reads `dismissed_new_defaults: [existing_config]`, `dismissed_shell_integration: [zsh]` and
 /// `settings_window: { x, y, width, height, screen, show: normal|maximized, page }` and

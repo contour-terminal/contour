@@ -47,15 +47,16 @@ if(CONTOUR_EXTENSIONS_BUNDLED)
 endif()
 message(STATUS "WebAssembly guest modules (cargo, ${CONTOUR_WASM_TARGET}): ${CONTOUR_WASM_GUESTS}")
 
-# contour_add_wasm_module(NAME <name> CRATE <dir> OUTPUT_VAR <var>)
+# contour_add_wasm_module(NAME <name> CRATE <dir> OUTPUT_VAR <var> [DEPENDS <file>...])
 #
 # Adds a custom target <name>_wasm that runs
 #   cargo build --release --target wasm32-wasip1 -p <name>
 # for the workspace member at <dir>, and sets <var> in the caller's scope to the path of the built
 # <name>.wasm (with '-' replaced by '_', as cargo names it). Callers check CONTOUR_WASM_GUESTS first;
-# calling it without the toolchain is a build-script error.
+# calling it without the toolchain is a build-script error. DEPENDS names the files outside the crate it reads
+# at compile time (include_str!), which cargo tracks but this build would not rerun cargo for.
 function(contour_add_wasm_module)
-    cmake_parse_arguments(_ARG "" "NAME;CRATE;OUTPUT_VAR" "" ${ARGN})
+    cmake_parse_arguments(_ARG "" "NAME;CRATE;OUTPUT_VAR" "DEPENDS" ${ARGN})
     foreach(_required IN ITEMS NAME CRATE OUTPUT_VAR)
         if(NOT _ARG_${_required})
             message(FATAL_ERROR "contour_add_wasm_module: ${_required} is required")
@@ -82,6 +83,7 @@ function(contour_add_wasm_module)
                 ${CARGO_EXECUTABLE} build ${_cargo_flags}
                 --manifest-path "${CONTOUR_CARGO_WORKSPACE}/Cargo.toml" -p ${_ARG_NAME}
         DEPENDS ${_sources}
+                ${_ARG_DEPENDS}
                 "${_ARG_CRATE}/Cargo.toml"
                 "${CONTOUR_CARGO_WORKSPACE}/Cargo.toml"
                 "${CONTOUR_CARGO_WORKSPACE}/Cargo.lock"

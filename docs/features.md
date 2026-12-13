@@ -67,7 +67,7 @@ Everything Contour does, grouped by what you do with it. A card with a link open
 
 - [**Control API** `contour ls`, `new`, `split`, `send`, `pane capture` and `block` script the daemon's workspaces, tabs, panes and command blocks.](control-api.md)
 - [**MCP server** `contour mcp` lets coding agents such as Claude Code and Codex split panes, run commands and read their output in their own tab.](control-api.md)
-- [**Status-line extensions** Sandboxed WebAssembly extensions that draw in the status line.](extensions.md)
+- [**Extensions** Sandboxed WebAssembly extensions: status-line ones that draw in the status line, and daemon ones that run beside your sessions.](extensions.md)
 
 </div>
 

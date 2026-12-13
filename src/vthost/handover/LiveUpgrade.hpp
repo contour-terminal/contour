@@ -84,6 +84,16 @@ class UpgradeHooks
     /// those still attached half way through LiveUpgradeConfig::settleTimeout, since a peer that stopped
     /// reading would hold an orderly close up for as long as it lives.
     virtual void abortClients() = 0;
+
+    /// Closes every served session (SessionHost::closeServedSessions()) and latches their admission closed:
+    /// no new image could adopt their devices (a served tab is disposable; its extension opens it again).
+    /// Called before the sessions are checked for a capture, so that the check never meets one.
+    virtual void closeServedSessions() = 0;
+
+    /// Admits served sessions again (SessionHost::admitServedSessions()): the upgrade ended without an exec,
+    /// whichever way. Called once for every closeServedSessions(), as run() unwinds.
+    /// Never throws: it runs from the guard's destructor, perhaps while an exception unwinds run().
+    virtual void admitServedSessions() noexcept = 0;
 };
 
 /// The PTY keeper a daemon runs behind, as its live upgrade sees it. An interface, because the keeper's
@@ -197,7 +207,10 @@ enum class UpgradeState : uint8_t
 ///     cannot adopt pseudoconsoles, when a session runs on one; TargetCannotServeKeeper for a target that
 ///     cannot run behind the PTY keeper the daemon runs behind: UpgradeKeeper::admits());
 ///  4. refuse a session that could not cross (UnsupportedSession, ForeignConsoleHost, InFlightTailTooLarge;
-///     checkCapturable());
+///     checkCapturable(), which passes served sessions over), then close the served sessions
+///     (UpgradeHooks::closeServedSessions()) and ask again; a refusal before the close
+///     leaves every served session open, one from here on finds them closed, as only the capture they cannot
+///     survive can tell;
 ///  5. announce the upgrade, write the workspace snapshot, hold every listener, close every client;
 ///  6. stop every session's pump (SessionHost::stopAllPumps()), wait until no client is attached and the
 ///     pumps' events are handled, then capture (captureHandover(), the one quiesce that captures each

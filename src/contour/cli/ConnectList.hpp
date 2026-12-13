@@ -7,6 +7,7 @@
 /// list and the decisions are tested without a window or a daemon.
 
 #include <contour/cli/DaemonDiscovery.hpp>
+#include <contour/cli/ReportOutput.hpp>
 #include <contour/config/LaunchTarget.hpp>
 
 #include <cstddef>
@@ -101,18 +102,11 @@ struct ConnectListInputs
 [[nodiscard]] std::optional<std::size_t> rowForQuickSelect(std::vector<ConnectRow> const& rows,
                                                            std::size_t digit);
 
-/// What `contour connect --list` prints.
-enum class ListFormat : uint8_t
-{
-    Text = 0, ///< One target per line: its text, then its detail.
-    Json,     ///< A JSON array of objects.
-};
-
 /// Spells the unfiltered list.
 /// @param rows The rows (connectRows() with an empty filter).
 /// @param format How to write them.
 /// @return The listing, newline-terminated.
-[[nodiscard]] std::string renderTargetList(std::vector<ConnectRow> const& rows, ListFormat format);
+[[nodiscard]] std::string renderTargetList(std::vector<ConnectRow> const& rows, ReportOutput format);
 
 /// @param state The local daemon.
 /// @return What its row says: `Local daemon · running · 3 sessions`, `Local daemon · not running · starts on

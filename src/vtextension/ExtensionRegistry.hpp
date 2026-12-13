@@ -20,6 +20,7 @@
 #include <vtextension/ExtensionError.hpp>
 #include <vtextension/ExtensionLimits.hpp>
 #include <vtextension/HostBreaker.hpp>
+#include <vtextension/World.hpp>
 #include <vtextension/wasm/WasmRuntime.hpp>
 
 namespace vtextension
@@ -27,18 +28,12 @@ namespace vtextension
 
 struct ExtensionSpec;
 
-/// The world an extension speaks: which host functions and exports its module is checked against.
-enum class ExtensionWorld : uint8_t
-{
-    StatusLine, ///< The statusline world.
-};
-
 /// What names one loaded extension in a process: two panes whose keys are equal share one
 /// CompiledExtension, and so one host and one breaker.
 struct RegistryKey
 {
     std::string hostId;       ///< The installed extension's host id, which grants are keyed on.
-    ExtensionWorld world {};  ///< The world it speaks.
+    World world {};           ///< The world it speaks.
     std::string configDigest; ///< SHA-256, in hex, of its effective configuration.
     std::string moduleDigest; ///< SHA-256, in hex, of its module's bytes.
 
@@ -49,7 +44,7 @@ struct RegistryKey
 /// @param world The world it speaks.
 /// @return Its key: its host id, @p world, and SHA-256 digests over its effective configuration (what it
 ///         may run, then its settings sorted by name, each field length-prefixed) and over its module.
-[[nodiscard]] RegistryKey registryKeyOf(ExtensionSpec const& spec, ExtensionWorld world);
+[[nodiscard]] RegistryKey registryKeyOf(ExtensionSpec const& spec, World world);
 
 /// @param key An extension's key.
 /// @return Which host its module runs in: named by everything of @p key but the module, so that a changed
