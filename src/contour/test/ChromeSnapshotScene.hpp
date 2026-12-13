@@ -864,7 +864,20 @@ class ChromeSnapshotScene
         QTest::mouseMove(&window(), onTrack);
         auto* layer = bar->findChild<QQuickItem*>(QStringLiteral("scrollbarMarkLayer"));
         REQUIRE(layer != nullptr);
-        REQUIRE(QTest::qWaitFor([layer] { return layer->opacity() == 1.0; }, 2000));
+        // On a real display the hover can be lost or never delivered (the system pointer moves, or a
+        // scene before this one left the pointer where it is now): while the bar is not hovered, each
+        // poll enters it afresh from outside.
+        auto const outside = bar->mapToScene(QPointF { -8, bar->height() * 0.9 }).toPoint();
+        REQUIRE(QTest::qWaitFor(
+            [this, bar, layer, onTrack, outside] {
+                if (!bar->property("hovered").toBool())
+                {
+                    QTest::mouseMove(&window(), outside);
+                    QTest::mouseMove(&window(), onTrack);
+                }
+                return layer->opacity() == 1.0;
+            },
+            2000));
     }
 
     /// Opens the active pane's find bar, as the SearchReverse action does, and waits for it to stand open.
