@@ -1518,6 +1518,32 @@ TEST_CASE("the sidebar search finds the Status Line page and opens it",
     CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
 }
 
+TEST_CASE("the sidebar search finds a profile's Colors and Links pages by their names",
+          "[contour][gui][qml][settings]")
+{
+    contour::test::QmlMessageCapture const warnings;
+    auto fx = PageFixture(OneProfile);
+    for (auto const& [query, page]:
+         { std::pair { "colors", "profile:main:schemes" }, std::pair { "links", "profile:main:links" } })
+    {
+        INFO("query: " << query);
+        auto result = QVariantMap {};
+        for (auto const& raw: fx.controller->searchSettings(QString::fromLatin1(query)))
+            if (raw.toMap().contains("target"))
+                result = raw.toMap();
+        REQUIRE_FALSE(result.isEmpty());
+
+        REQUIRE(QMetaObject::invokeMethod(fx.page.get(), "openResult", Q_ARG(QVariant, QVariant { result })));
+        fx.settle();
+        CHECK(fx.page->property("currentPage").toString() == QString::fromLatin1(page));
+    }
+    // Colors is a row of the Appearance page as well; Links is found, never listed there.
+    REQUIRE(fx.open("section:appearance"));
+    CHECK(fx.byName("sectionLink:default-profile-colors") != nullptr);
+    CHECK(fx.byName("sectionLink:default-profile-links") == nullptr);
+    CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
+}
+
 TEST_CASE("the Status Line page shows the profile's status line, and the Profile page the profile's own",
           "[contour][gui][qml][settings][statusline][preview]")
 {

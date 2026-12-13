@@ -2370,6 +2370,7 @@ QVariantList SettingsController::sections() const
             links.push_back(QVariantMap {
                 { QStringLiteral("title"), toQString(link.title) },
                 { QStringLiteral("target"), toQString(link.id) },
+                { QStringLiteral("subpage"), toQString(link.subpage) },
             });
         sections.push_back(QVariantMap {
             { QStringLiteral("id"), toQString(row.id) },
@@ -2483,6 +2484,7 @@ QVariantList SettingsController::searchSettings(QString const& query) const
                 { QStringLiteral("label"), QString::fromStdString(entry.label) },
                 { QStringLiteral("section"), toQString(settingsSectionRow(link.section).id) },
                 { QStringLiteral("target"), toQString(link.id) },
+                { QStringLiteral("subpage"), toQString(link.subpage) },
                 { QStringLiteral("scope"), scopeToken(SettingsScope::Global) },
             });
             continue;
