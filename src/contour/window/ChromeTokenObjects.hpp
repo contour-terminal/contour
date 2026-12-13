@@ -24,12 +24,15 @@
 
 #include <QtCore/QObject>
 #include <QtCore/QString>
+#include <QtCore/QVariantList>
 #include <QtCore/QVariantMap>
 #include <QtGui/QColor>
 #include <QtGui/QFont>
 
 #include <array>
 #include <cstddef>
+#include <ranges>
+#include <string_view>
 #include <utility>
 
 namespace contour::window
@@ -1221,6 +1224,9 @@ class ChromeLayoutTokens: public QObject
     Q_PROPERTY(int dialog READ dialog CONSTANT)
     Q_PROPERTY(int centered READ centered CONSTANT)
     Q_PROPERTY(int sheet READ sheet CONSTANT)
+    Q_PROPERTY(int dialogDefault READ dialogDefault CONSTANT)
+    Q_PROPERTY(int trailing READ trailing CONSTANT)
+    Q_PROPERTY(int leading READ leading CONSTANT)
     Q_PROPERTY(int tabShape READ tabShape CONSTANT)
     Q_PROPERTY(int flat READ flat CONSTANT)
     Q_PROPERTY(int pill READ pill CONSTANT)
@@ -1261,6 +1267,13 @@ class ChromeLayoutTokens: public QObject
     Q_PROPERTY(QVariantMap findPreviousIcon READ findPreviousIcon CONSTANT)
     Q_PROPERTY(QVariantMap findNextIcon READ findNextIcon CONSTANT)
     Q_PROPERTY(QVariantMap findCloseIcon READ findCloseIcon CONSTANT)
+    // The pane header's action buttons' icons, indexed by config::PaneHeaderAction, each `{ name, source }`:
+    // both empty where the row draws their glyphs (config::paneHeaderActionIcon).
+    Q_PROPERTY(QVariantList paneActionIcons READ paneActionIcons CONSTANT)
+    // A pop-up button's caret icon, `{ name, source }`: both empty where the row draws its menu glyph.
+    Q_PROPERTY(QVariantMap popUpCaretIcon READ popUpCaretIcon CONSTANT)
+    // A ticked check box's mark, `{ name, source }` (config::checkMarkIcon).
+    Q_PROPERTY(QVariantMap checkMarkIcon READ checkMarkIcon CONSTANT)
     // The Settings sidebar footer's "+", "−" and "…", as `{ name, source, glyph }` (@ref settingsIcon).
     Q_PROPERTY(QVariantMap settingsAddIcon READ settingsAddIcon CONSTANT)
     Q_PROPERTY(QVariantMap settingsRemoveIcon READ settingsRemoveIcon CONSTANT)
@@ -1282,6 +1295,31 @@ class ChromeLayoutTokens: public QObject
     [[nodiscard]] static constexpr int sheet() noexcept
     {
         return static_cast<int>(config::DialogPlacement::Sheet);
+    }
+
+    /// @return Where a dialog's default button stands, a config::DialogDefaultPlace as its underlying value.
+    [[nodiscard]] int dialogDefault() const noexcept { return static_cast<int>(_tokens.dialogDefault); }
+    /// The order a dialog's two buttons stand in on this row (config::dialogButtonOrder).
+    /// @param defaultRole The default button, a config::DialogButtonRole (KitDialog.DefaultButton) value.
+    /// @return The two roles as their underlying values, leading first.
+    [[nodiscard]] Q_INVOKABLE QVariantList dialogButtonOrder(int defaultRole) const
+    {
+        auto const role = defaultRole == static_cast<int>(config::DialogButtonRole::Reject)
+                              ? config::DialogButtonRole::Reject
+                              : config::DialogButtonRole::Accept;
+        auto order = QVariantList {};
+        for (auto const each: config::dialogButtonOrder(_tokens.dialogDefault, role))
+            order.append(static_cast<int>(each));
+        return order;
+    }
+    /// @return The QML names of config::DialogDefaultPlace's enumerators.
+    [[nodiscard]] static constexpr int trailing() noexcept
+    {
+        return static_cast<int>(config::DialogDefaultPlace::Trailing);
+    }
+    [[nodiscard]] static constexpr int leading() noexcept
+    {
+        return static_cast<int>(config::DialogDefaultPlace::Leading);
     }
 
     /// @return How the tabs are drawn, a config::TabShape as its underlying value.
@@ -1408,6 +1446,36 @@ class ChromeLayoutTokens: public QObject
     /// @return The find bar's close button's icon (@ref findBarIcon).
     [[nodiscard]] QVariantMap findCloseIcon() const { return findBarIcon(config::FindBarButton::Close); }
 
+    /// @return The pane header's action icons, in config::PaneHeaderAction order (@ref paneActionIcons).
+    [[nodiscard]] QVariantList paneActionIcons() const
+    {
+        auto icons = QVariantList {};
+        for (auto const index: std::views::iota(size_t { 0 }, config::PaneHeaderActionCount))
+        {
+            auto const icon = config::paneHeaderActionIcon(_tokens.findBarButtons,
+                                                           static_cast<config::PaneHeaderAction>(index));
+            icons.append(QVariantMap { { QStringLiteral("name"), qStringOf(icon.name) },
+                                       { QStringLiteral("source"), qStringOf(icon.bundled) } });
+        }
+        return icons;
+    }
+
+    /// @return A pop-up button's caret icon (@ref popUpCaretIcon).
+    [[nodiscard]] QVariantMap popUpCaretIcon() const
+    {
+        auto const icon = config::popUpCaretIcon(_tokens.findBarButtons);
+        return { { QStringLiteral("name"), qStringOf(icon.name) },
+                 { QStringLiteral("source"), qStringOf(icon.bundled) } };
+    }
+
+    /// @return A ticked check box's mark (@ref checkMarkIcon).
+    [[nodiscard]] QVariantMap checkMarkIcon() const
+    {
+        auto const icon = config::checkMarkIcon(_tokens.findBarButtons);
+        return { { QStringLiteral("name"), qStringOf(icon.name) },
+                 { QStringLiteral("source"), qStringOf(icon.bundled) } };
+    }
+
     /// @return The Settings sidebar footer's "+" (@ref settingsIcon).
     [[nodiscard]] QVariantMap settingsAddIcon() const
     {
@@ -1448,6 +1516,11 @@ class ChromeLayoutTokens: public QObject
     /// The icon @p button draws on this row (config::findBarButtonIcon).
     /// @param button The button.
     /// @return `{ name, source }`: the theme name and the bundled copy, both empty where it draws its glyph.
+    [[nodiscard]] static QString qStringOf(std::string_view value)
+    {
+        return QString::fromUtf8(value.data(), static_cast<qsizetype>(value.size()));
+    }
+
     [[nodiscard]] QVariantMap findBarIcon(config::FindBarButton button) const
     {
         auto const icon = config::findBarButtonIcon(_tokens.findBarButtons, button);

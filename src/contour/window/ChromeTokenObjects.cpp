@@ -258,6 +258,12 @@ QColor ChromeColorTokens::resolve(config::ChromeColorSource const& source, Qt::C
         case config::ColorSourceKind::PaletteHighlight: return faded(platform::toQColor(osHighlight().fill));
         case config::ColorSourceKind::PaletteHighlightedText:
             return faded(platform::toQColor(osHighlight().text));
+        case config::ColorSourceKind::AccentSelection:
+            return faded(platform::toQColor(
+                config::onAccentPairOf(platform::toRGBColor(_provider.accentColor())).fill));
+        case config::ColorSourceKind::AccentSelectionText:
+            return faded(platform::toQColor(
+                config::onAccentPairOf(platform::toRGBColor(_provider.accentColor())).text));
         case config::ColorSourceKind::StatusMarkOnWindow:
             return faded(_provider.statusMarkOn(static_cast<int>(source.status),
                                                 QGuiApplication::palette().color(QPalette::Window)));

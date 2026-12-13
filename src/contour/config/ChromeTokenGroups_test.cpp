@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <optional>
 #include <ranges>
 #include <utility>
 #include <vector>
@@ -24,6 +25,30 @@ namespace
 constexpr auto allStyles()
 {
     return std::views::iota(std::size_t { 0 }, contour::config::detail::ChromeStyleCount);
+}
+
+/// The macOS row's emphasized selection, where it differs from the native rows': the accent's pair.
+/// @param style The row.
+/// @param role The colour role.
+/// @return The source for @p role on @p style, or nothing where the native row's own stands.
+[[nodiscard]] std::optional<contour::config::ChromeColorSource> macAccentSelectionOf(
+    contour::config::ChromeStyle style, contour::config::ChromeColorRole role)
+{
+    using namespace contour::config;
+    if (style != ChromeStyle::MacOS)
+        return std::nullopt;
+    switch (role)
+    {
+        case ChromeColorRole::PaletteSelectionFill:
+        case ChromeColorRole::SettingsSelectionFill:
+        case ChromeColorRole::SidebarSelectionFill:
+            return contour::config::detail::sourceOf(ColorSourceKind::AccentSelection);
+        case ChromeColorRole::PaletteSelectionText:
+        case ChromeColorRole::SettingsSelectionText:
+        case ChromeColorRole::SidebarSelectionInk:
+            return contour::config::detail::sourceOf(ColorSourceKind::AccentSelectionText);
+        default: return std::nullopt;
+    }
 }
 } // namespace
 
@@ -395,7 +420,9 @@ TEST_CASE("chromeTokens.everyRowMatchesTheDesignKit", "[chrometokens]")
     for (auto const& expected: rows)
     {
         CAPTURE(static_cast<int>(expected.style));
-        auto const row = resolveChromeTokens(expected.style, {});
+        // On a host that draws every material, so the rows' own materials stand.
+        auto const row =
+            resolveChromeTokens(expected.style, {}, ChromeDensity::Comfortable, MaterialSupport::Supported);
         auto const actual = numbersOf(row);
         REQUIRE(actual.size() == expected.numbers.size());
         for (auto const i: std::views::iota(std::size_t { 0 }, actual.size()))
@@ -1377,9 +1404,9 @@ TEST_CASE("chromeTokens.unsupportedMaterialIsSolid", "[chrometokens]")
     CHECK(resolveChromeTokens(ChromeStyle::Fluent, {}, Comfortable, MaterialSupport::Unsupported)
               .material.titleBand
           == Material::Solid);
-    for (auto const materials: { MaterialSupport::Supported, MaterialSupport::Unknown })
-        CHECK(resolveChromeTokens(ChromeStyle::Fluent, {}, Comfortable, materials).material.titleBand
-              == Material::Mica);
+    CHECK(resolveChromeTokens(ChromeStyle::Fluent, {}, Comfortable, MaterialSupport::Supported)
+              .material.titleBand
+          == Material::Mica);
     // Both slots: the macOS popover's Glass too.
     CHECK(resolveChromeTokens(ChromeStyle::MacOS, {}, Comfortable).material.popover == Material::Glass);
     CHECK(resolveChromeTokens(ChromeStyle::MacOS, {}, Comfortable, MaterialSupport::Unsupported)
@@ -1389,6 +1416,51 @@ TEST_CASE("chromeTokens.unsupportedMaterialIsSolid", "[chrometokens]")
     CHECK(resolveChromeTokens(ChromeStyle::Terminal, {}, Comfortable, MaterialSupport::Unsupported)
               .material.titleBand
           == Material::None);
+}
+
+TEST_CASE("chromeTokens.systemBackdropOnlyWhereGranted", "[chrometokens]")
+{
+    using namespace contour::config;
+    constexpr auto Comfortable = ChromeDensity::Comfortable;
+    // A host that never said it draws Mica (macOS, Linux, a Windows whose build was unreadable) gets the
+    // Fluent band Solid, not a band cleared over a backdrop nobody paints.
+    CHECK(
+        resolveChromeTokens(ChromeStyle::Fluent, {}, Comfortable, MaterialSupport::Unknown).material.titleBand
+        == Material::Solid);
+    CHECK(resolveChromeTokens(
+              ChromeStyle::Fluent, {}, Comfortable, MaterialSupport::Unknown, TabBarMaterial::Glass)
+              .material.titleBand
+          == Material::Solid);
+    // Reduced transparency wins over a granted backdrop.
+    auto const reduced = AccessibilityPreferences { .motion = MotionPreference::Full,
+                                                    .transparency = TransparencyPreference::Reduced,
+                                                    .contrast = ContrastPreference::Standard };
+    CHECK(resolveChromeTokens(ChromeStyle::Fluent, reduced, Comfortable, MaterialSupport::Supported)
+              .material.titleBand
+          == Material::Solid);
+    // The materials an OS draws for itself stay where it said nothing.
+    CHECK(resolveChromeTokens(ChromeStyle::MacOS, {}, Comfortable, MaterialSupport::Unknown).material.popover
+          == Material::Glass);
+    // The rule itself, per material and support.
+    struct Row
+    {
+        Material material;
+        MaterialSupport support;
+        bool granted;
+    };
+    for (auto const row: { Row { Material::Mica, MaterialSupport::Unknown, false },
+                           Row { Material::Mica, MaterialSupport::Supported, true },
+                           Row { Material::Mica, MaterialSupport::Unsupported, false },
+                           Row { Material::Acrylic, MaterialSupport::Unknown, false },
+                           Row { Material::Acrylic, MaterialSupport::Supported, true },
+                           Row { Material::Glass, MaterialSupport::Unknown, true },
+                           Row { Material::Frost, MaterialSupport::Unknown, true },
+                           Row { Material::Glass, MaterialSupport::Unsupported, false },
+                           Row { Material::Solid, MaterialSupport::Unsupported, true } })
+    {
+        CAPTURE(static_cast<int>(row.material), static_cast<int>(row.support));
+        CHECK(isMaterialGranted(row.material, row.support) == row.granted);
+    }
 }
 
 TEST_CASE("chromeTokens.defaultMaterialSupportIsUnknown", "[chrometokens]")
@@ -1713,7 +1785,8 @@ TEST_CASE("chromeTokens.paletteColourRoles", "[chrometokens]")
         for (auto const& row: rows)
         {
             CAPTURE(static_cast<int>(row.role));
-            auto const& expected = style == ChromeStyle::Terminal ? row.terminal : row.native;
+            auto const expected = macAccentSelectionOf(style, row.role)
+                                      .value_or(style == ChromeStyle::Terminal ? row.terminal : row.native);
             CHECK(resolveChromeTokens(style, {}).colors[static_cast<size_t>(row.role)] == expected);
         }
     }
@@ -1827,7 +1900,8 @@ TEST_CASE("chromeTokens.overlayColourRoles", "[chrometokens]")
         for (auto const& row: rows)
         {
             CAPTURE(static_cast<int>(row.role));
-            auto const& expected = style == ChromeStyle::Terminal ? row.terminal : row.native;
+            auto const expected = macAccentSelectionOf(style, row.role)
+                                      .value_or(style == ChromeStyle::Terminal ? row.terminal : row.native);
             CHECK(resolveChromeTokens(style, {}).colors[static_cast<size_t>(row.role)] == expected);
         }
     }
@@ -2362,7 +2436,8 @@ TEST_CASE("chromeTokens.settingsColourRolesPerRow", "[chrometokens]")
         for (auto const& row: rows)
         {
             CAPTURE(static_cast<int>(row.role));
-            auto const& expected = style == ChromeStyle::Terminal ? row.terminal : row.native;
+            auto const expected = macAccentSelectionOf(style, row.role)
+                                      .value_or(style == ChromeStyle::Terminal ? row.terminal : row.native);
             CHECK(resolveChromeTokens(style, {}).colors[static_cast<size_t>(row.role)] == expected);
         }
     }
@@ -2458,10 +2533,12 @@ TEST_CASE("chromeTokens.settingsTextReadsOnTheNativeRows", "[chrometokens]")
             }
             // The selected sidebar row and a lit switch are the OS's own pair and accent: sources the
             // palette decides, so what the row owns is that they are the ones named above.
+            // macOS's is the accent's own pair (onAccentPairOf), AppKit's selectedContentBackgroundColor.
+            auto const mac = style == ChromeStyle::MacOS;
             CHECK(row.colors[static_cast<size_t>(SettingsSelectionFill)].kind
-                  == ColorSourceKind::PaletteHighlight);
+                  == (mac ? ColorSourceKind::AccentSelection : ColorSourceKind::PaletteHighlight));
             CHECK(row.colors[static_cast<size_t>(SettingsSelectionText)].kind
-                  == ColorSourceKind::PaletteHighlightedText);
+                  == (mac ? ColorSourceKind::AccentSelectionText : ColorSourceKind::PaletteHighlightedText));
         }
     }
 }
@@ -2600,6 +2677,12 @@ TEST_CASE("sidebar selection ink reaches 4.5:1 on its fill on every row", "[chro
                         // The OS's own pair: the row's part is to name it as a pair. The ratio of what it
                         // resolves to is measured on real colours in UiStyleProvider_test.
                         CHECK(ink.kind == ColorSourceKind::PaletteHighlightedText);
+                        continue;
+                    }
+                    if (fill.kind == ColorSourceKind::AccentSelection)
+                    {
+                        // The accent's own pair (onAccentPairOf), measured in HighlightPair_test.
+                        CHECK(ink.kind == ColorSourceKind::AccentSelectionText);
                         continue;
                     }
                     for (auto const& ground: grounds)
@@ -2886,5 +2969,60 @@ TEST_CASE("chromeTokens.legibleShadeOnTakesTheFewestPoints", "[chrometokens]")
     {
         INFO(std::format("ink {} on {} at {}", row.ink, row.ground, row.floor));
         CHECK(legibleShadeOn(row.ink, row.ground, row.floor) == linear(row.ink, row.ground, row.floor));
+    }
+}
+
+TEST_CASE("chromeTokens.dialogDefaultStandsWhereTheRowPutsIt", "[chrometokens]")
+{
+    using namespace contour::config;
+    using enum DialogButtonRole;
+    // macOS, GNOME and the Terminal row: the default at the trailing end, whichever role it is.
+    CHECK(dialogButtonOrder(DialogDefaultPlace::Trailing, Accept) == std::array { Reject, Accept });
+    CHECK(dialogButtonOrder(DialogDefaultPlace::Trailing, Reject) == std::array { Accept, Reject });
+    // Windows: the primary button first.
+    CHECK(dialogButtonOrder(DialogDefaultPlace::Leading, Accept) == std::array { Accept, Reject });
+    CHECK(dialogButtonOrder(DialogDefaultPlace::Leading, Reject) == std::array { Reject, Accept });
+    CHECK(ChromeTokenRows[static_cast<size_t>(ChromeStyle::Fluent)].layout.dialogDefault
+          == DialogDefaultPlace::Leading);
+    for (auto const style: { ChromeStyle::MacOS, ChromeStyle::ContourLinux, ChromeStyle::Terminal })
+        CHECK(ChromeTokenRows[static_cast<size_t>(style)].layout.dialogDefault
+              == DialogDefaultPlace::Trailing);
+}
+
+TEST_CASE("chromeTokens.paneHeaderActionsAreOneDrawnSet", "[chrometokens]")
+{
+    using namespace contour::config;
+    for (auto const index: std::views::iota(size_t { 0 }, PaneHeaderActionCount))
+    {
+        auto const action = static_cast<PaneHeaderAction>(index);
+        CAPTURE(index);
+        // Where the row draws its glyphs, no icon; else a bundled SVG, and a theme name where themed.
+        CHECK(paneHeaderActionIcon(FindBarButtonFace::Glyph, action).bundled.empty());
+        auto const bundled = paneHeaderActionIcon(FindBarButtonFace::BundledIcon, action);
+        CHECK(bundled.bundled.starts_with("qrc:/contour/icons/"));
+        CHECK(bundled.bundled.ends_with(".svg"));
+        CHECK(bundled.name.empty());
+        auto const themed = paneHeaderActionIcon(FindBarButtonFace::ThemedIcon, action);
+        CHECK_FALSE(themed.name.empty());
+        CHECK(themed.bundled == bundled.bundled);
+        // No two actions share an icon.
+        for (auto const other: std::views::iota(index + 1, PaneHeaderActionCount))
+            CHECK(PaneHeaderActionIcons[other].bundled != PaneHeaderActionIcons[index].bundled);
+    }
+    CHECK(popUpCaretIcon(FindBarButtonFace::Glyph).bundled.empty());
+    CHECK_FALSE(popUpCaretIcon(FindBarButtonFace::BundledIcon).bundled.empty());
+}
+
+TEST_CASE("chromeTokens.checkMarkIsADrawnShapeOnEveryFace", "[chrometokens]")
+{
+    // A ticked box draws the bundled check on every face, never a glyph; the themed face may take the
+    // theme's.
+    using namespace contour::config;
+    for (auto const face:
+         { FindBarButtonFace::Glyph, FindBarButtonFace::BundledIcon, FindBarButtonFace::ThemedIcon })
+    {
+        CAPTURE(static_cast<int>(face));
+        CHECK(checkMarkIcon(face).bundled == CheckMarkIcon.bundled);
+        CHECK(checkMarkIcon(face).name == (face == FindBarButtonFace::ThemedIcon ? CheckMarkIcon.name : ""));
     }
 }

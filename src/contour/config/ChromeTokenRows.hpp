@@ -422,6 +422,23 @@ namespace detail
         label(1), // SidebarSelectionInkInactive
     };
 
+    /// The macOS row's colours: the native ones, with an emphasized selection -- the command palette's, the
+    /// sidebar's, the Settings sidebar's -- filled with the system accent under white, as AppKit's
+    /// selectedContentBackgroundColor is. Qt's Highlight on macOS is the pale text-selection blue, which
+    /// made a list that has the keyboard look unfocused.
+    inline constexpr std::array<ChromeColorSource, ChromeColorRoleCount> MacColors = [] {
+        auto colors = NativeColors;
+        for (auto const role: { ChromeColorRole::PaletteSelectionFill,
+                                ChromeColorRole::SettingsSelectionFill,
+                                ChromeColorRole::SidebarSelectionFill })
+            colors[static_cast<size_t>(role)] = sourceOf(ColorSourceKind::AccentSelection);
+        for (auto const role: { ChromeColorRole::PaletteSelectionText,
+                                ChromeColorRole::SettingsSelectionText,
+                                ChromeColorRole::SidebarSelectionInk })
+            colors[static_cast<size_t>(role)] = sourceOf(ColorSourceKind::AccentSelectionText);
+        return colors;
+    }();
+
     /// The Windows 11 row's colours: the native ones, with Fluent's own tooltip (#F9F9F9 / #2C2C2C).
     inline constexpr std::array<ChromeColorSource, ChromeColorRoleCount> FluentColors = [] {
         auto colors = NativeColors;
@@ -827,7 +844,7 @@ namespace detail
                     .settingsIcons = SettingsIconFace::BundledIcon,
                     .sidebar = SidebarLook::SourceList },
         .tint = { .tabPercent = 20 },
-        .colors = NativeColors,
+        .colors = MacColors,
         .statusInk = NativeStatusInk,
         .dim = PaneDim,
         .minimal = NativeMinimal,
@@ -967,7 +984,8 @@ namespace detail
                     .headerBar = HeaderBarArrangement::Band,
                     .findBarButtons = FindBarButtonFace::BundledIcon,
                     .settingsIcons = SettingsIconFace::BundledIcon,
-                    .sidebar = SidebarLook::NavigationPane },
+                    .sidebar = SidebarLook::NavigationPane,
+                    .dialogDefault = DialogDefaultPlace::Leading },
         .tint = { .tabPercent = 20 },
         .colors = FluentColors,
         .statusInk = NativeStatusInk,
@@ -1500,8 +1518,9 @@ inline constexpr auto BandMaterialGrants = std::array {
 /// @param preferences The accessibility choices to apply on top of it.
 /// @param density The density whose extents to take: @c Minimal copies the row's @c minimal sub-row over
 ///                the pane extents, before the accessibility steps.
-/// @param materials Whether the OS draws the row's materials: @c Unsupported turns them Solid, as Reduced
-///                  transparency does; @c Unknown changes nothing.
+/// @param materials Whether the OS draws the row's materials: a material it is not granted
+///                  (isMaterialGranted) turns Solid, as Reduced transparency does -- every one under
+///                  @c Unsupported, Windows' system backdrops under @c Unknown.
 /// @param bandMaterial What the user asked the title band to be made of (`tab_style.material`).
 /// @return The adjusted row.
 [[nodiscard]] constexpr ChromeTokenRow resolveChromeTokens(
@@ -1537,12 +1556,15 @@ inline constexpr auto BandMaterialGrants = std::array {
         tokens.motion.popoverScalePercent = 100;
     }
 
-    if (preferences.transparency == TransparencyPreference::Reduced
-        || materials == MaterialSupport::Unsupported)
-    {
-        tokens.material.titleBand = opaqueMaterialOf(tokens.material.titleBand);
-        tokens.material.popover = opaqueMaterialOf(tokens.material.popover);
-    }
+    // Each slot on its own: an OS that draws vibrancy but no Mica keeps a Glass popover over a Solid band.
+    auto const drawn = [&](Material material) {
+        return preferences.transparency == TransparencyPreference::Reduced
+                       || !isMaterialGranted(material, materials)
+                   ? opaqueMaterialOf(material)
+                   : material;
+    };
+    tokens.material.titleBand = drawn(tokens.material.titleBand);
+    tokens.material.popover = drawn(tokens.material.popover);
 
     if (preferences.contrast == ContrastPreference::Increased)
     {
