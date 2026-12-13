@@ -461,10 +461,12 @@ SettingsGroupsPage {
                 textFormat: Text.PlainText
                 Accessible.ignored: true
             }
-            // The action and when it applies share what the chord leaves, half each.
+            // The action and when it applies share what the chord leaves, half each: both grow from no
+            // preferred width with the same stretch, so neither label's text decides the split.
             Label {
                 Layout.fillWidth: true
-                Layout.preferredWidth: 1
+                Layout.preferredWidth: 0
+                Layout.horizontalStretchFactor: 1
                 text: bindingRow.title
                 font: bindingRow.header ? chromeStyle.type.footnoteStrong : chromeStyle.type.body
                 color: bindingRow.header ? chromeStyle.colors.settingsHelp : chromeStyle.colors.settingsLabel
@@ -474,7 +476,8 @@ SettingsGroupsPage {
             }
             Label {
                 Layout.fillWidth: true
-                Layout.preferredWidth: 1
+                Layout.preferredWidth: 0
+                Layout.horizontalStretchFactor: 1
                 text: bindingRow.builtIn && bindingRow.when.length === 0 ? qsTr("built-in")
                       : bindingRow.builtIn ? qsTr("%1 · built-in").arg(bindingRow.when)
                       : bindingRow.when
