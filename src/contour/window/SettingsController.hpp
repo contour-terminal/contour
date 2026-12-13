@@ -67,8 +67,6 @@ struct SettingsControllerServices
     SettingsShellServices shell {};
     /// Where this host's menu bar lives: under a global one, the chords it keeps cannot be the hotkey.
     command::MenuBarPlacement menuBar = command::MenuBarPlacement::None;
-    /// The platform the window runs on: whose notes the rows' help carries (SettingsPlatformNotes.hpp).
-    config::HostPlatform host = config::HostPlatform::Other;
     /// Runs @p action as a command of the app's own, as the menu bar does: what a host page's Attach
     /// dispatches. Null runs nothing.
     std::function<void(actions::Action const& action)> runAction {};

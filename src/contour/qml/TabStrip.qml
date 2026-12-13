@@ -191,6 +191,11 @@ Row {
     // Kept rather than bound: it reads the delegates' places, which no binding can depend on.
     property var stripWindow: ({ left: 0, right: 0, before: false, after: false })
     function updateStripWindow() {
+        // Every tab fits: the whole view shows and nothing lies beyond, which needs no walk of the tabs.
+        if (list.contentWidth <= list.width) {
+            root.stripWindow = { left: list.contentX, right: list.contentX + list.width, before: false, after: false }
+            return
+        }
         const spans = []
         for (let i = 0; i < list.count; ++i) {
             const tab = list.itemAtIndex(i)

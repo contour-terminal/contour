@@ -237,10 +237,11 @@ CommandArguments commandArguments(actions::Action const& action)
                 return { .id = *a.profileName, .title = std::format(": {}", *a.profileName) };
             },
             [](OpenConfiguration const& a) -> CommandArguments {
-                // The Settings window is the default; the file in an editor is a command of its own.
+                // The Settings window is the default; the file in an editor is a command of its own, titled
+                // by its presentation row.
                 if (a.target == ConfigurationTarget::SettingsWindow)
                     return {};
-                return { .id = "editor", .title = " File" };
+                return { .id = "editor", .title = {} };
             },
             [](ReloadConfig const& a) -> CommandArguments {
                 if (!a.profileName.has_value())
@@ -263,12 +264,19 @@ std::string commandId(actions::Action const& action)
     return std::format("{}:{}", actionName, arguments.id);
 }
 
+std::string presentedTitle(CommandPresentation const* presentation,
+                           std::string_view actionName,
+                           std::string_view argumentsTitle)
+{
+    if (presentation != nullptr && !presentation->title.empty())
+        return std::string(presentation->title);
+    return splitCamelCase(actionName) + std::string(argumentsTitle);
+}
+
 std::string commandTitle(actions::Action const& action)
 {
-    if (auto const* presentation = commandPresentation(commandId(action));
-        presentation != nullptr && !presentation->title.empty())
-        return std::string(presentation->title);
-    return splitCamelCase(actions::name(action)) + commandArguments(action).title;
+    return presentedTitle(
+        commandPresentation(commandId(action)), actions::name(action), commandArguments(action).title);
 }
 
 } // namespace contour::command

@@ -46,18 +46,11 @@ struct TabTitleInputs
 
 namespace detail
 {
-    /// @return Whether @p ch may stand right before a path a title shows: `user@host:~`, `vim (~/src)`.
-    [[nodiscard]] constexpr bool opensPath(char ch) noexcept
-    {
-        return ch == ' ' || ch == '\t' || ch == ':' || ch == '(' || ch == '[' || ch == '"' || ch == '\'';
-    }
+    /// What may stand right before a path a title shows: `user@host:~`, `vim (~/src)`.
+    inline constexpr std::string_view PathOpeners = " \t:([\"'";
 
-    /// @return Whether @p ch may stand right after a path a title shows. Not `/`: `~` is not shown by
-    /// `~/src`.
-    [[nodiscard]] constexpr bool closesPath(char ch) noexcept
-    {
-        return ch == ' ' || ch == '\t' || ch == ')' || ch == ']' || ch == '"' || ch == '\'' || ch == ':';
-    }
+    /// What may stand right after a path a title shows. Not `/`: `~` is not shown by `~/src`.
+    inline constexpr std::string_view PathClosers = " \t)]\"':";
 } // namespace detail
 
 /// Whether a title already shows a folder, as a whole path: a shell's `user@host:~/src` shows `~/src`, so a
@@ -73,8 +66,8 @@ namespace detail
     for (auto at = title.find(folder); at != std::string_view::npos; at = title.find(folder, at + 1))
     {
         auto const end = at + folder.size();
-        auto const opened = at == 0 || detail::opensPath(title[at - 1]);
-        auto const closed = end == title.size() || detail::closesPath(title[end]);
+        auto const opened = at == 0 || detail::PathOpeners.contains(title[at - 1]);
+        auto const closed = end == title.size() || detail::PathClosers.contains(title[end]);
         if (opened && closed)
             return true;
     }

@@ -576,16 +576,9 @@ QVariantMap UiStyleProvider::tabWellLayout(qreal available, int tabCount) const
     return tabWellLayoutMap(layoutTabWell(available, tabCount, tabWellMetrics()));
 }
 
-QVariantMap UiStyleProvider::tabStripWindow(QVariantList const& spans, qreal viewLeft, qreal viewRight) const
+QVariantMap UiStyleProvider::tabStripWindow(QList<QRectF> const& spans, qreal viewLeft, qreal viewRight) const
 {
-    auto tabs = std::vector<TabSpan> {};
-    tabs.reserve(static_cast<size_t>(spans.size()));
-    for (auto const& span: spans)
-    {
-        auto const rect = span.toRectF();
-        tabs.push_back(TabSpan { .left = rect.left(), .right = rect.right() });
-    }
-    auto const window = wholeTabWindow(tabs, viewLeft, viewRight);
+    auto const window = wholeTabWindow(tabSpansOf(spans), viewLeft, viewRight);
     return { { QStringLiteral("left"), window.left },
              { QStringLiteral("right"), window.right },
              { QStringLiteral("before"), window.before == TabsBeyond::Some },
@@ -1296,8 +1289,8 @@ bool UiStyleProvider::scrollTicksShown(bool engaged) const
 
 QString UiStyleProvider::paneHeaderFolder(QString const& name, QString const& folder) const
 {
-    auto const shown = folder.toStdString();
-    return QString::fromStdString(std::string { window::folderBeside(name.toStdString(), shown) });
+    // folderBeside() returns a view of the folder, which lives to the end of this full expression.
+    return toQString(window::folderBeside(name.toStdString(), folder.toStdString()));
 }
 
 QVariantMap UiStyleProvider::findBarPlacement(int header,

@@ -6,7 +6,7 @@
 /// help says what the setting does everywhere; where a platform behaves differently, or names its own
 /// launchers, a note here says so on that platform only. Qt-free.
 
-#include <contour/config/WindowControlStyle.hpp>
+#include <contour/config/KeyboardPlatformKind.hpp>
 
 #include <algorithm>
 #include <array>
@@ -17,74 +17,54 @@
 namespace contour::window
 {
 
-/// The platform a help note is written for.
-enum class HelpPlatform : uint8_t
-{
-    Linux = 0, ///< X11 and Wayland desktops, and anything else that is neither of the two below.
-    MacOS,     ///< macOS.
-    Windows,   ///< Windows.
-};
-
-/// The help platform of @p host.
-/// @param host The platform the Settings window runs on.
-/// @return The platform whose notes it shows.
-[[nodiscard]] constexpr HelpPlatform helpPlatformFor(config::HostPlatform host) noexcept
-{
-    switch (host)
-    {
-        case config::HostPlatform::MacOS: return HelpPlatform::MacOS;
-        case config::HostPlatform::Windows: return HelpPlatform::Windows;
-        case config::HostPlatform::KdePlasma:
-        case config::HostPlatform::Other: break;
-    }
-    return HelpPlatform::Linux;
-}
+/// The platform a help note is written for: the platform kind the configuration runs on (Xkb for the X11 and
+/// Wayland desktops, Win32 for Windows, Mac for macOS).
+using HelpPlatform = config::KeyboardPlatformKind;
 
 /// One platform's addition to a row's help.
 struct PlatformHelpNote
 {
-    std::string_view key {};                     ///< The row's key: `snap_to_rows`.
-    HelpPlatform platform = HelpPlatform::Linux; ///< The platform it is shown on.
-    std::string_view text {};                    ///< What it adds, a sentence or two.
+    std::string_view key {};                   ///< The row's key: `snap_to_rows`.
+    HelpPlatform platform = HelpPlatform::Xkb; ///< The platform it is shown on.
+    std::string_view text {};                  ///< What it adds, a sentence or two.
 };
 
 /// Every platform note. A row with no note for a platform shows its own help alone there.
 inline constexpr auto PlatformHelpNotes = std::array {
     PlatformHelpNote {
-        .key = "snap_to_rows", .platform = HelpPlatform::Linux, .text = "On Wayland, at startup only." },
+        .key = "snap_to_rows", .platform = HelpPlatform::Xkb, .text = "On Wayland, at startup only." },
     PlatformHelpNote { .key = "connect_picker_on_start",
-                       .platform = HelpPlatform::MacOS,
+                       .platform = HelpPlatform::Mac,
                        .text = "For Dock, Spotlight and Launchpad starts, which carry no arguments." },
     PlatformHelpNote { .key = "connect_picker_on_start",
-                       .platform = HelpPlatform::Windows,
+                       .platform = HelpPlatform::Win32,
                        .text = "For Start menu and taskbar starts, which carry no arguments." },
     PlatformHelpNote { .key = "connect_picker_on_start",
-                       .platform = HelpPlatform::Linux,
+                       .platform = HelpPlatform::Xkb,
                        .text = "For starts from the application launcher, which carry no arguments." },
     PlatformHelpNote {
-        .key = "remember_window_position", .platform = HelpPlatform::MacOS, .text = "Off by default." },
+        .key = "remember_window_position", .platform = HelpPlatform::Mac, .text = "Off by default." },
     PlatformHelpNote {
-        .key = "remember_window_position", .platform = HelpPlatform::Windows, .text = "On by default." },
+        .key = "remember_window_position", .platform = HelpPlatform::Win32, .text = "On by default." },
     PlatformHelpNote { .key = "remember_window_position",
-                       .platform = HelpPlatform::Linux,
+                       .platform = HelpPlatform::Xkb,
                        .text = "Off by default. On Wayland the compositor places windows." },
     PlatformHelpNote { .key = "tab_style.material",
-                       .platform = HelpPlatform::MacOS,
+                       .platform = HelpPlatform::Mac,
                        .text = "Drawn as a blur, as Liquid Glass on macOS 26." },
+    PlatformHelpNote {
+        .key = "tab_style.material", .platform = HelpPlatform::Win32, .text = "Drawn as Mica and Acrylic." },
     PlatformHelpNote { .key = "tab_style.material",
-                       .platform = HelpPlatform::Windows,
-                       .text = "Drawn as Mica and Acrylic." },
-    PlatformHelpNote { .key = "tab_style.material",
-                       .platform = HelpPlatform::Linux,
+                       .platform = HelpPlatform::Xkb,
                        .text = "Blurred by KWin on KDE Plasma." },
     PlatformHelpNote { .key = "renderer.gpu",
-                       .platform = HelpPlatform::MacOS,
+                       .platform = HelpPlatform::Mac,
                        .text = "Has no effect on this Mac: macOS picks the GPU." },
     PlatformHelpNote { .key = "renderer.gpu",
-                       .platform = HelpPlatform::Windows,
+                       .platform = HelpPlatform::Win32,
                        .text = "The OpenGL renderer does not honour it." },
     PlatformHelpNote { .key = "secure_input",
-                       .platform = HelpPlatform::MacOS,
+                       .platform = HelpPlatform::Mac,
                        .text = "Secure Keyboard Entry is on while such a pane has focus." },
 };
 

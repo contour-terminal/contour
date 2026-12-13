@@ -1216,6 +1216,9 @@ class ChromeSnapshotScene
                     .has_value());
         _settingsConfig = config::Config {};
         config::loadConfigFromFile(_settingsConfig, path);
+        // The row's platform, as the main window's: the rows' help names its launchers, and the bindings are
+        // spelled its way, not this machine's.
+        _settingsConfig.keyboardPlatformKind = _config.keyboardPlatformKind;
     }
 
     /// The settings page's controller over a store in a temporary directory, or null unless @p surface
@@ -1264,8 +1267,6 @@ class ChromeSnapshotScene
                                            };
                                        },
                                    .homeDirectory = SnapshotHomeDirectory },
-                        // The row's platform: its help names that platform's launchers, not this machine's.
-                        .host = variantHost(_variant),
                     },
                     vtbackend::ColorPreference::Dark);
         }
