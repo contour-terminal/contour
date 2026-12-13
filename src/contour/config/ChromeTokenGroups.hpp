@@ -322,6 +322,15 @@ inline constexpr std::array<SymbolicIconRef, PaneHeaderActionCount> PaneHeaderAc
 inline constexpr auto PopUpCaretIcon =
     SymbolicIconRef { .name = "pan-down-symbolic", .bundled = "qrc:/contour/icons/pan-down-symbolic.svg" };
 
+/// A lock: what a banner saying a page cannot be edited leads with. The theme's own where the desktop has
+/// one, the bundled outline elsewhere, as the secure-input lock draws it -- never a "⚿", which few fonts
+/// carry.
+inline constexpr auto LockIcon =
+    SymbolicIconRef { .name = "changes-prevent-symbolic", .bundled = "qrc:/contour/icons/lock-symbolic.svg" };
+
+/// The lock where a row draws glyphs instead of icons (the Terminal row): a mark its cell font carries.
+inline constexpr std::string_view LockGlyph = "⊘";
+
 /// The check mark in a ticked check box (the permission prompt's "Remember"): a drawn shape, never a glyph,
 /// on every row that draws the box at all (the Terminal row draws its switch glyphs in cells instead).
 inline constexpr auto CheckMarkIcon =
