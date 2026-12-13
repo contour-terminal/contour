@@ -409,6 +409,9 @@ Item {
                 extent: chromeStyle.size.paneHeaderAction
                 activeFocusOnTab: true
                 glyph: modelData
+                // The row's drawn icon where it has one, so the four buttons are one set of one size.
+                iconName: chromeStyle.layout.paneActionIcons[index].name
+                iconSource: chromeStyle.layout.paneActionIcons[index].source
                 glyphFont: chromeStyle.type.paneHeaderAction
                 glyphColor: header.text
                 // By the pane's own tone, as the text is: the band's hover fill follows the chrome's.

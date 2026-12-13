@@ -16,6 +16,10 @@
         <file alias="pan-down-symbolic.svg">res/icons/pan-down-symbolic.svg</file>
         <file alias="pan-up-symbolic.svg">res/icons/pan-up-symbolic.svg</file>
         <file alias="pane-toggle-symbolic.svg">res/icons/pane-toggle-symbolic.svg</file>
+        <file alias="pane-split-right-symbolic.svg">res/icons/pane-split-right-symbolic.svg</file>
+        <file alias="pane-split-down-symbolic.svg">res/icons/pane-split-down-symbolic.svg</file>
+        <file alias="pane-zoom-symbolic.svg">res/icons/pane-zoom-symbolic.svg</file>
+        <file alias="check-symbolic.svg">res/icons/check-symbolic.svg</file>
         <file alias="settings-general-symbolic.svg">res/icons/settings-general-symbolic.svg</file>
         <file alias="settings-appearance-symbolic.svg">res/icons/settings-appearance-symbolic.svg</file>
         <file alias="settings-keyboard-symbolic.svg">res/icons/settings-keyboard-symbolic.svg</file>
