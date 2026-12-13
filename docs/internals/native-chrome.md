@@ -100,7 +100,9 @@ Rules for token groups:
 
 `resolveChromeTokens(style, accessibilityPreferences, density, materialSupport)` applies, in order:
 the Minimal density sub-row, Reduce Motion (durations collapse to a short cross-fade, travel to zero),
-Reduce Transparency or an OS that cannot draw the material (materials become `Solid`), and Increased
+Reduce Transparency or an OS that cannot draw the material (materials become `Solid`; Windows' Mica and
+Acrylic are granted only where the OS said it draws them, `isMaterialGranted`, so a macOS or Linux host
+gets the Fluent band solid), and Increased
 Contrast (separators double, the active pane card gets a ring, the pane dim drops). It is a pure
 `constexpr` function with a test row per rule (`ChromeTokenGroups_test.cpp`).
 
@@ -260,10 +262,18 @@ bar), `window/TabWellLayout.hpp` and `window/TitleBandGeometry.hpp`. Keep the ke
   The daemon drift chip lives in the band's trailing area, never over the cells.
 - **Notices**: `window/NoticeModel.hpp` queues `Toast` (a transient pill) and `Banner` (a band below the
   title band that pushes the content down once). Config reload errors, "Copied N lines" and restore
-  summaries all arrive here. Toasts persist while hovered and are announced politely through
-  `platform/Announcer.hpp`.
+  summaries all arrive here. A toast sits in the content below the band and any banner, never on the band
+  (`window/ToastPlacement.hpp`), with the popovers' edge. Toasts persist while hovered and are announced
+  politely through `platform/Announcer.hpp`.
 - **Dialogs** are `KitDialog.qml`, an in-scene sheet-styled `Dialog` (a Quick Controls `Dialog` never
-  becomes an NSWindow sheet, so it is styled as one). Placement is a token (`layout.dialog`).
+  becomes an NSWindow sheet, so it is styled as one), on the palette's surface with `radii.popover` and
+  `elevation.e3`. Placement is a token (`layout.dialog`), and so is where the default button stands
+  (`layout.dialogDefault`: trailing on macOS, GNOME and Terminal, leading on Windows). Every dialog, banner,
+  card and flyout button is `KitButton.qml`: secondary on the control fill, primary filled in its status
+  role under the one on-accent ink (`config::onAccentPairOf`: white on the accent, shaded just enough to
+  read at 4.5:1; black only on a hue too light for white). A fill takes its role's light-appearance hue
+  in either appearance, so a destructive default does not flip its ink with the appearance; the macOS row's
+  emphasized selection (palette, Settings and sidebar) is the same pair over the platform accent.
 - **Menus** are data: `command/MenuTree.hpp`, `command/ContextMenu.hpp`, `command/TabMenus.hpp`,
   `command/MenuBarTable.hpp`, `command/BlockMenu.hpp`. `layout.menu` picks the presenter:
   `Native` realises the tree as a `QMenu` (an NSMenu on macOS), `InScene` uses the QML menus. The

@@ -59,6 +59,25 @@ inline constexpr size_t MaterialCount = static_cast<size_t>(Material::Solid) + 1
                : material;
 }
 
+/// Whether the host draws @p material, by what it published about its materials.
+///
+/// A system backdrop is granted only where the OS said it draws one (@c MaterialSupport::Supported): Mica
+/// and Acrylic exist only on Windows 11 22H2 and later, so a macOS or Linux host -- or a Windows that did not
+/// say -- would otherwise clear the band over nothing. Any other material is refused only by
+/// @c MaterialSupport::Unsupported.
+/// @param material The material.
+/// @param support  What the OS published.
+/// @return Whether @p material is drawn as itself rather than as its opaque counterpart; an opaque one
+///         always is.
+[[nodiscard]] constexpr bool isMaterialGranted(Material material, MaterialSupport support) noexcept
+{
+    if (material == opaqueMaterialOf(material))
+        return true;
+    if (isSystemBackdrop(material))
+        return support == MaterialSupport::Supported;
+    return support != MaterialSupport::Unsupported;
+}
+
 /// Which kind of window asks for the operating system's material: it picks the material's variant.
 enum class BackdropKind : uint8_t
 {
@@ -88,10 +107,13 @@ enum class BandFill : uint8_t
     Background,  //!< The terminal background itself (Minimal's bare band).
     FrostTint,   //!< The tint, mostly opaque, so a blurred backdrop colours it softly.
     GlassTint,   //!< The tint, clearly translucent, so a blurred backdrop shows through.
+    /// The scheme's bar (@c SchemeSlot::Bar, ANSI colour 0): the Terminal row's one surface, which every ink
+    /// on its band -- the title, the controls' cells, the tabs -- is chosen to read on.
+    SchemeBar,
 };
 
 /// Number of @c BandFill enumerators, derived from the last one.
-inline constexpr size_t BandFillCount = static_cast<size_t>(BandFill::GlassTint) + 1;
+inline constexpr size_t BandFillCount = static_cast<size_t>(BandFill::SchemeBar) + 1;
 
 /// What draws the tabs' own surfaces in the title band.
 enum class TabSurface : uint8_t
@@ -117,7 +139,8 @@ enum class TabSurface : uint8_t
         case BandFill::Palette:
         case BandFill::Clear:
         case BandFill::Tint:
-        case BandFill::Background: break;
+        case BandFill::Background:
+        case BandFill::SchemeBar: break;
     }
     return 100;
 }
@@ -142,6 +165,39 @@ enum class DialogPlacement : uint8_t
     Centered = 0, //!< Centred over the window.
     Sheet,        //!< Attached to the window's title bar.
 };
+
+/// Where a dialog's default button stands among its buttons.
+enum class DialogDefaultPlace : uint8_t
+{
+    /// At the trailing end, wherever it is the accept or the reject button: macOS (a destructive alert's
+    /// default Cancel is its rightmost), GNOME's suggested action, and the Terminal row.
+    Trailing = 0,
+    Leading, //!< At the leading end: Windows' primary button, before the close button (WinUI ContentDialog).
+};
+
+/// A dialog button's role: in KitDialog.DefaultButton's order, so QML hands its value through.
+enum class DialogButtonRole : uint8_t
+{
+    Accept = 0, //!< The button that does what the dialog asks.
+    Reject,     //!< The button that declines it.
+};
+
+/// The order a two-button dialog's buttons stand in, and take Tab in, from the leading end.
+/// @param place       Where the row puts the default button.
+/// @param defaultRole Which button is the default.
+/// @return The two roles, leading first.
+[[nodiscard]] constexpr std::array<DialogButtonRole, 2> dialogButtonOrder(
+    DialogDefaultPlace place, DialogButtonRole defaultRole) noexcept
+{
+    auto const other =
+        defaultRole == DialogButtonRole::Accept ? DialogButtonRole::Reject : DialogButtonRole::Accept;
+    switch (place)
+    {
+        case DialogDefaultPlace::Leading: return { defaultRole, other };
+        case DialogDefaultPlace::Trailing: break;
+    }
+    return { other, defaultRole };
+}
 
 /// How a menu is presented.
 enum class MenuPresentation : uint8_t
@@ -238,6 +294,75 @@ inline constexpr std::array<SymbolicIconRef, FindBarButtonCount> FindBarButtonIc
         case FindBarButtonFace::Glyph: return {};
         case FindBarButtonFace::BundledIcon: return { .bundled = icon.bundled };
         case FindBarButtonFace::ThemedIcon: return icon;
+    }
+    return {};
+}
+
+/// The icons of a pane header's action buttons, indexed by @c PaneHeaderAction: one drawn set of one weight
+/// and size, where the glyphs (⊞ ⊟ ⤢ ✕) came from four fonts at four sizes. A row draws them as it draws its
+/// find bar's buttons (@c FindBarButtonFace): bundled on macOS and Windows, by theme name with the bundled
+/// copy on ContourLinux, and its glyphs in cells on the Terminal row.
+inline constexpr std::array<SymbolicIconRef, PaneHeaderActionCount> PaneHeaderActionIcons {
+    SymbolicIconRef { .name = "view-split-left-right-symbolic",
+                      .bundled = "qrc:/contour/icons/pane-split-right-symbolic.svg" },
+    SymbolicIconRef { .name = "view-split-top-bottom-symbolic",
+                      .bundled = "qrc:/contour/icons/pane-split-down-symbolic.svg" },
+    SymbolicIconRef { .name = "view-fullscreen-symbolic",
+                      .bundled = "qrc:/contour/icons/pane-zoom-symbolic.svg" },
+    TabCloseIcon,
+};
+
+/// The icon a pane header's @p action draws under @p face.
+/// @param face   How the row draws its small toolbar buttons (the find bar's).
+/// @param action The pane header action.
+/// @return Its theme name and bundled copy, as findBarButtonIcon() gives them.
+[[nodiscard]] constexpr SymbolicIconRef paneHeaderActionIcon(FindBarButtonFace face,
+                                                             PaneHeaderAction action) noexcept
+{
+    auto const icon = PaneHeaderActionIcons[static_cast<size_t>(action)];
+    switch (face)
+    {
+        case FindBarButtonFace::Glyph: return {};
+        case FindBarButtonFace::BundledIcon: return { .bundled = icon.bundled };
+        case FindBarButtonFace::ThemedIcon: return icon;
+    }
+    return {};
+}
+
+/// The caret of a pop-up button (the workspace chip's): the find bar's chevron down, so a row that draws its
+/// small buttons as icons draws the caret as one too, never a text "▾" beside them.
+inline constexpr auto PopUpCaretIcon =
+    SymbolicIconRef { .name = "pan-down-symbolic", .bundled = "qrc:/contour/icons/pan-down-symbolic.svg" };
+
+/// The caret icon a pop-up button draws under @p face.
+/// @param face How the row draws its small toolbar buttons (the find bar's).
+/// @return Its theme name and bundled copy, as findBarButtonIcon() gives them; both empty under @c Glyph.
+[[nodiscard]] constexpr SymbolicIconRef popUpCaretIcon(FindBarButtonFace face) noexcept
+{
+    switch (face)
+    {
+        case FindBarButtonFace::Glyph: return {};
+        case FindBarButtonFace::BundledIcon: return { .bundled = PopUpCaretIcon.bundled };
+        case FindBarButtonFace::ThemedIcon: return PopUpCaretIcon;
+    }
+    return {};
+}
+
+/// The check mark in a ticked check box (the permission prompt's "Remember"): a drawn shape, never a glyph,
+/// on every row that draws the box at all (the Terminal row draws its switch glyphs in cells instead).
+inline constexpr auto CheckMarkIcon =
+    SymbolicIconRef { .name = "object-select-symbolic", .bundled = "qrc:/contour/icons/check-symbolic.svg" };
+
+/// The check mark icon a row draws under @p face.
+/// @param face How the row draws its small toolbar buttons (the find bar's).
+/// @return The bundled copy, and the theme name where the row takes the theme's icons.
+[[nodiscard]] constexpr SymbolicIconRef checkMarkIcon(FindBarButtonFace face) noexcept
+{
+    switch (face)
+    {
+        case FindBarButtonFace::Glyph:
+        case FindBarButtonFace::BundledIcon: return { .bundled = CheckMarkIcon.bundled };
+        case FindBarButtonFace::ThemedIcon: return CheckMarkIcon;
     }
     return {};
 }
@@ -428,6 +553,11 @@ enum class ColorSourceKind : uint8_t
     /// dark one: a colour the kit's tables do not hold, such as a tooltip's own fill.
     Tone,
     PaletteMid, //!< The OS palette's mid colour: what an in-scene menu's border is drawn in.
+    /// The platform accent as an emphasized list selection fills with it (onAccentPairOf's fill): macOS's
+    /// selected row is the accent (NSColor.selectedContentBackgroundColor), where Qt's Highlight is the pale
+    /// text-selection blue.
+    AccentSelection,
+    AccentSelectionText, //!< The ink on @c AccentSelection: white, or black on an accent too light for it.
 };
 
 /// The terminal colour-scheme slots the Terminal style paints its chrome with.
@@ -1211,6 +1341,7 @@ struct LayoutTokens
     FindBarButtonFace findBarButtons = FindBarButtonFace::Glyph; ///< How the find bar's buttons are drawn.
     SettingsIconFace settingsIcons = SettingsIconFace::Glyph;    ///< How Settings' sidebar icons are drawn.
     SidebarLook sidebar = SidebarLook::SourceList;               ///< How the workspace sidebar looks.
+    DialogDefaultPlace dialogDefault = DialogDefaultPlace::Trailing; ///< Where a dialog's default stands.
 
     [[nodiscard]] bool operator==(LayoutTokens const&) const = default;
 };

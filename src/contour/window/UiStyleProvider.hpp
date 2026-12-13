@@ -4,6 +4,7 @@
 #include <contour/config/AccessibilityPreferences.hpp>
 #include <contour/config/ChromeDensity.hpp>
 #include <contour/config/ChromeTokenGroups.hpp>
+#include <contour/config/HighlightPair.hpp>
 #include <contour/config/TabStyle.hpp>
 #include <contour/config/UiStyle.hpp>
 #include <contour/geometry/SidebarGeometry.hpp>
@@ -256,6 +257,9 @@ class UiStyleProvider: public QObject
     /// The title band's height: @c size.titleBar under the @c Pill shape, else today's strip height
     /// (@c chromeHeight), so the Flat rows keep their geometry while @c size.titleBar records the kit's.
     Q_PROPERTY(qreal bandHeight READ bandHeight CONSTANT)
+    /// What a bar paints where no band decision reaches it -- the bar that holds only the tabs: the row's
+    /// resting fill (window::restingBandFillOf), a config::BandFill as its underlying value.
+    Q_PROPERTY(int restingBandFill READ restingBandFill CONSTANT)
     /// Whether the pills sit in a well (a QML-facing bool, the documented carve-out). @see hasTabWell().
     Q_PROPERTY(bool hasTabWell READ hasTabWell CONSTANT)
     /// The gap between two pills, and the padding at either end of them. @see wellGap(), wellPadding().
@@ -1088,6 +1092,9 @@ class UiStyleProvider: public QObject
     /// @return The title band's height in logical pixels. @see bandHeight
     [[nodiscard]] qreal bandHeight() const noexcept;
 
+    /// @return The row's resting band fill as a config::BandFill value. @see restingBandFill
+    [[nodiscard]] int restingBandFill() const noexcept;
+
     /// The title band's tokens as this provider resolves them: its row, the row's resolved title-band
     /// material, the band's height -- @c size.bareBand for a band whose middle is empty, else bandHeight() --
     /// on the Terminal row one cell's height (0 elsewhere), and the density.
@@ -1197,9 +1204,17 @@ class UiStyleProvider: public QObject
     /// @return The ink; transparent for a role outside the table.
     [[nodiscard]] Q_INVOKABLE QColor statusTextOn(int role, QColor const& background) const;
 
-    /// The text colour to draw on statusColor(@p role).
+    /// What a control filled in a status role is filled with -- a default button, the exited footer's Run
+    /// Again: the role's light-appearance hue darkened just enough for white to read on it
+    /// (config::onAccentPairOf).
     /// @param role A config::StatusColorRole as its underlying value.
-    /// @return Black or white, see onColor().
+    /// @return The fill; transparent for a role out of range.
+    [[nodiscard]] Q_INVOKABLE QColor statusFill(int role) const;
+
+    /// The text colour to draw on statusFill(@p role): white, as every platform labels its accent, or black
+    /// on a hue too light for white (config::onAccentPairOf). Reads at 4.5:1.
+    /// @param role A config::StatusColorRole as its underlying value.
+    /// @return White or black.
     [[nodiscard]] Q_INVOKABLE QColor onStatusColor(int role) const;
 
     /// The colour this style says "this failed" in: @c statusColor(Danger).
@@ -1209,7 +1224,8 @@ class UiStyleProvider: public QObject
     [[nodiscard]] QColor errorColor() const;
 
     /// The accent the chrome highlights with, and the colour of @c Running.
-    /// @return The platform accent when the OS publishes one, else the palette's Highlight.
+    /// @return The platform accent when the OS publishes one, else the palette's Accent (which is its
+    ///         Highlight where the platform sets no accent).
     [[nodiscard]] QColor accentColor() const;
 
     /// The token groups for QML. Non-const because QML receives them as mutable QObject pointers; the
@@ -1336,6 +1352,11 @@ class UiStyleProvider: public QObject
     [[nodiscard]] QColor statusInk(config::StatusColorRole role,
                                    config::StatusInkUse use,
                                    ChromeTone tone) const;
+
+    /// The fill and ink of a control filled in @p role (statusFill(), onStatusColor()).
+    /// @param role A status role inside config::StatusColors.
+    /// @return The role's light-appearance hue, as config::onAccentPairOf shades it, and its ink.
+    [[nodiscard]] config::HighlightPair statusFillPair(config::StatusColorRole role) const;
 
     // By value rather than by reference: the rows have static storage duration, but a reference member
     // would delete move-assignment for no gain -- the row is a handful of ints and string_views.

@@ -2,6 +2,7 @@
 #include <contour/command/Shortcut.hpp>
 #include <contour/config/ChromeTokenRows.hpp>
 #include <contour/config/Config.hpp>
+#include <contour/config/HighlightPair.hpp>
 #include <contour/geometry/WindowGeometry.hpp>
 #include <contour/platform/ColorConversion.hpp>
 #include <contour/platform/GuiTheme.hpp>
@@ -877,6 +878,11 @@ qreal UiStyleProvider::bandHeight() const noexcept
     return _metrics.chromeHeight;
 }
 
+int UiStyleProvider::restingBandFill() const noexcept
+{
+    return static_cast<int>(restingBandFillOf(_inputs.row));
+}
+
 QColor UiStyleProvider::bandFill(int frame, int mode, QString const& centre) const
 {
     return bandFillColor(bandSurfaceFill(frame, mode, centre));
@@ -886,7 +892,7 @@ int UiStyleProvider::bandSurfaceFill(int frame, int mode, QString const& centre)
 {
     auto const bandCentre = barCentreNamed(centre.toStdString());
     if (!inRange(frame, WindowFrameCount) || !inRange(mode, WindowModeCount) || !bandCentre)
-        return static_cast<int>(config::BandFill::Palette);
+        return restingBandFill();
 
     return static_cast<int>(resolveTitleBandSurface(TitleBandSurfaceInputs {
                                                         .style = _inputs.row,
@@ -964,6 +970,8 @@ QColor UiStyleProvider::rowBandFillColor(int fill) const
         case config::BandFill::GlassTint:
             return platform::atOpacity(orPaletteWindow(legibleBandTint(background, tone)),
                                        config::bandFillOpacityPercent(static_cast<config::BandFill>(fill)));
+        case config::BandFill::SchemeBar:
+            return platform::toQColor(_inputs.scheme.bySlot[static_cast<size_t>(config::SchemeSlot::Bar)]);
     }
     return paletteWindow;
 }
@@ -1053,6 +1061,8 @@ QColor UiStyleProvider::accentColor() const
 {
     if (auto const& accent = _inputs.appearance.accent)
         return platform::toQColor(*accent);
+    // macOS supplies controlAccentColor through the appearance (CocoaPlatformAppearance), so the palette's
+    // Highlight, the pale text-selection blue there, is only the fallback for hosts that report none.
     return QGuiApplication::palette().color(QPalette::Highlight);
 }
 
@@ -1061,9 +1071,26 @@ QColor UiStyleProvider::onColor(QColor const& background) const
     return platform::toQColor(config::monoInkOn(platform::toRGBColor(background)));
 }
 
+QColor UiStyleProvider::statusFill(int role) const
+{
+    if (!inRange(role, config::StatusColors.size()))
+        return { Qt::transparent };
+    return platform::toQColor(statusFillPair(static_cast<config::StatusColorRole>(role)).fill);
+}
+
 QColor UiStyleProvider::onStatusColor(int role) const
 {
-    return onColor(statusColor(role));
+    if (!inRange(role, config::StatusColors.size()))
+        return { Qt::transparent };
+    return platform::toQColor(statusFillPair(static_cast<config::StatusColorRole>(role)).text);
+}
+
+config::HighlightPair UiStyleProvider::statusFillPair(config::StatusColorRole role) const
+{
+    // A fill is a surface, not text on the chrome: it takes the light appearance's hue, the saturated one
+    // (macOS's dark-mode text red #FF6961 is a pastel no white reads on), in either appearance.
+    return config::onAccentPairOf(
+        platform::toRGBColor(statusInk(role, config::StatusInkUse::Text, ChromeTone::Light)));
 }
 
 QColor UiStyleProvider::paneDimColor() const

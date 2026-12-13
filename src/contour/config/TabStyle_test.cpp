@@ -245,10 +245,12 @@ TEST_CASE("tabStyle.aMaterialIsGrantedByTheRowsOwnMaterial", "[config][tabstyle]
     {
         CAPTURE(index);
         auto const style = static_cast<ChromeStyle>(index);
-        auto const own = resolveChromeTokens(style, {}).material.titleBand;
+        auto const own =
+            resolveChromeTokens(style, {}, ChromeDensity::Comfortable, MaterialSupport::Supported)
+                .material.titleBand;
         auto const wished = [&](TabBarMaterial wish, AccessibilityPreferences preferences = {}) {
             return resolveChromeTokens(
-                       style, preferences, ChromeDensity::Comfortable, MaterialSupport::Unknown, wish)
+                       style, preferences, ChromeDensity::Comfortable, MaterialSupport::Supported, wish)
                 .material.titleBand;
         };
         CHECK(wished(TabBarMaterial::Auto) == own);

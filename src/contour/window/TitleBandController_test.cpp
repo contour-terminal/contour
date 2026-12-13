@@ -105,10 +105,13 @@ enum class FixtureHost : uint8_t
         case FixtureHost::Windows:
             services.framePlatform = contour::platform::FramePlatform::Windows;
             services.hostPlatform = contour::config::HostPlatform::Windows;
+            // A Windows 11 build that draws Mica: without the OS's word, the band is solid.
+            appearance.appearance.materials = contour::config::MaterialSupport::Supported;
             break;
         case FixtureHost::BareFluent:
             services.framePlatform = contour::platform::FramePlatform::Other;
             services.hostPlatform = contour::config::HostPlatform::Windows;
+            appearance.appearance.materials = contour::config::MaterialSupport::Supported;
             break;
     }
     return services;

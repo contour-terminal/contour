@@ -10,6 +10,7 @@
 
 #include <contour/config/ChromeTokenRows.hpp>
 #include <contour/config/Config.hpp>
+#include <contour/config/HighlightPair.hpp>
 #include <contour/config/UiStyle.hpp>
 #include <contour/platform/ColorConversion.hpp>
 #include <contour/session/EndReason.hpp>
@@ -449,7 +450,8 @@ TEST_CASE("UiStyleProvider publishes the pane-dim, notice and font-scale tokens"
     CHECK(provider.headlineFont().pointSizeF() > font.pointSizeF());
 }
 
-TEST_CASE("UiStyleProvider.onStatusColor picks the more legible of black and white", "[contour][uistyle]")
+TEST_CASE("UiStyleProvider.onStatusColor is white on the status fill in either appearance",
+          "[contour][uistyle]")
 {
     using contour::config::StatusColorRole;
     auto const provider = contour::window::UiStyleProvider(rowOf(UiStyle::Native), QGuiApplication::font());
@@ -459,14 +461,13 @@ TEST_CASE("UiStyleProvider.onStatusColor picks the more legible of black and whi
         return vtbackend::contrastRatio(contour::platform::toRGBColor(a), contour::platform::toRGBColor(b));
     };
 
-    withWindowColor(QColor(0x1E, 0x1E, 0x1E), [&] {
-        CHECK(provider.onStatusColor(danger) == QColor(Qt::black));
-        CHECK(ratio(provider.onStatusColor(danger), provider.statusColor(danger)) >= 4.5);
-    });
-    withWindowColor(QColor(0xF6, 0xF6, 0xF6), [&] {
-        CHECK(provider.onStatusColor(danger) == QColor(Qt::white));
-        CHECK(ratio(provider.onStatusColor(danger), provider.statusColor(danger)) >= 4.5);
-    });
+    // A fill takes the light appearance's saturated hue in either one: the dark appearance's pastel text red
+    // would want black, and a destructive button would flip ink with the appearance.
+    for (auto const window: { QColor(0x1E, 0x1E, 0x1E), QColor(0xF6, 0xF6, 0xF6) })
+        withWindowColor(window, [&] {
+            CHECK(provider.onStatusColor(danger) == QColor(Qt::white));
+            CHECK(ratio(provider.onStatusColor(danger), provider.statusFill(danger)) >= 4.5);
+        });
 }
 
 TEST_CASE("chromeStyle names the status roles as properties in QML", "[contour][uistyle][qml]")
@@ -1222,6 +1223,117 @@ TEST_CASE("UiStyleProvider: progressColor is the accent while running", "[contou
         });
     CHECK(provider.statusInk(-1).alpha() == 0);
     CHECK(provider.statusInk(static_cast<int>(contour::config::StatusColorRoleCount)).alpha() == 0);
+}
+
+TEST_CASE("UiStyleProvider: the Terminal row's band is its bar, in either appearance", "[contour][uistyle]")
+{
+    // Every chrome surface of the Terminal row takes its colours from the scheme's bar: the band too. Painted
+    // in the palette's window colour, a light appearance put the bar's white title, controls and status
+    // glyphs on a light band.
+    using contour::config::BandFill;
+    using contour::config::ChromeStyle;
+    using contour::config::SchemeSlot;
+    auto const appearance = GENERATE(vtbackend::ColorPreference::Light, vtbackend::ColorPreference::Dark);
+    auto const schemeName = GENERATE(as<std::string_view> {}, "contour-light", "contour-dark", "contour");
+    CAPTURE(static_cast<int>(appearance), schemeName);
+    contour::test::ScopedChromeAppearance const forced { appearance };
+    auto palette = vtbackend::ColorPalette {};
+    REQUIRE(vtbackend::defaultColorPalettes(std::string(schemeName), palette));
+    auto inputs = contour::window::chromeInputsFor(ChromeStyle::Terminal, QGuiApplication::font());
+    inputs.scheme = contour::config::chromeSchemeColorsOf(palette);
+    auto const terminal = contour::window::UiStyleProvider(inputs);
+    auto const bar = contour::platform::toQColor(inputs.scheme.bySlot[static_cast<size_t>(SchemeSlot::Bar)]);
+
+    // The band and the tabs-only bar paint the bar, for every frame, mode and centre.
+    CHECK(terminal.restingBandFill() == static_cast<int>(BandFill::SchemeBar));
+    CHECK(terminal.bandFillColor(terminal.restingBandFill()) == bar);
+    for (auto const frame: { 0, 1 })
+        for (auto const mode: { 0, 1 })
+            for (auto const* centre: { "empty", "tabs", "title" })
+            {
+                CAPTURE(frame, mode, centre);
+                CHECK(terminal.bandFill(frame, mode, QString::fromLatin1(centre)) == bar);
+            }
+
+    // What is drawn on it reads on it: the title and tabs at 4.5:1, the window's dots and status glyphs as
+    // marks at 3:1 at least (they keep 4.5:1, being inks of the bar), the inactive controls at 3:1.
+    auto const role = [&terminal](char const* name) {
+        return tokenOf(terminal, "colors", name).value<QColor>();
+    };
+    for (auto const* name: { "tabText", "windowButtonGlyph", "chipText", "paletteText" })
+    {
+        CAPTURE(name);
+        CHECK(contrastOf(role(name), bar) >= 4.5);
+    }
+    CHECK(contrastOf(role("captionGlyphInactive"), bar) >= 3.0);
+    for (auto const status: std::views::iota(0, static_cast<int>(contour::config::StatusColorRoleCount)))
+    {
+        CAPTURE(status);
+        CHECK(contrastOf(terminal.statusInk(status), bar) >= 4.5);
+    }
+    // The surfaces beside the band are the same bar: one palette per appearance.
+    for (auto const* name: { "sidebarFill", "paletteSurface", "paneHeaderFill", "bannerFill", "tabWellFill" })
+    {
+        CAPTURE(name);
+        CHECK(role(name) == bar);
+    }
+}
+
+TEST_CASE("UiStyleProvider: a status fill carries the one on-accent ink", "[contour][uistyle]")
+{
+    // A default button, the exited footer's Run Again: white on the accent wherever white can read on a shade
+    // of it, on every row and in either appearance -- never near-black on blue in one place and white in
+    // another.
+    using contour::config::ChromeStyle;
+    auto const appearance = GENERATE(vtbackend::ColorPreference::Light, vtbackend::ColorPreference::Dark);
+    auto const style =
+        GENERATE(ChromeStyle::MacOS, ChromeStyle::Fluent, ChromeStyle::ContourLinux, ChromeStyle::Terminal);
+    CAPTURE(static_cast<int>(appearance), static_cast<int>(style));
+    contour::test::ScopedChromeAppearance const forced { appearance };
+    auto const provider =
+        contour::window::UiStyleProvider(contour::window::chromeInputsFor(style, QGuiApplication::font()));
+    for (auto const role: std::views::iota(0, static_cast<int>(contour::config::StatusColorRoleCount)))
+    {
+        CAPTURE(role);
+        CHECK(contrastOf(provider.onStatusColor(role), provider.statusFill(role)) >= 4.5);
+    }
+    auto const running = contour::window::UiStyleProvider::statusRunning();
+    auto const danger = contour::window::UiStyleProvider::statusDanger();
+    CHECK(provider.onStatusColor(running) == QColor(Qt::white));
+    CHECK(provider.onStatusColor(danger) == QColor(Qt::white));
+    CHECK(provider.statusFill(-1).alpha() == 0);
+    CHECK(provider.onStatusColor(-1).alpha() == 0);
+}
+
+TEST_CASE("UiStyleProvider: the macOS row's emphasized selection is the accent under white",
+          "[contour][uistyle]")
+{
+    // Qt's Highlight on macOS is the pale text-selection blue; the palette's, the sidebar's and the Settings
+    // sidebar's selected row is the system accent (selectedContentBackgroundColor), as AppKit draws it.
+    using contour::config::ChromeStyle;
+    auto inputs = contour::window::chromeInputsFor(ChromeStyle::MacOS, QGuiApplication::font());
+    inputs.appearance.accent = vtbackend::RGBColor { 0x0A, 0x84, 0xFF };
+    auto const mac = contour::window::UiStyleProvider(inputs);
+    auto const role = [&mac](char const* name) {
+        return tokenOf(mac, "colors", name).value<QColor>();
+    };
+    auto const expected = contour::config::onAccentPairOf(vtbackend::RGBColor { 0x0A, 0x84, 0xFF });
+    for (auto const* fill: { "paletteSelectionFill", "sidebarSelectionFill", "settingsSelectionFill" })
+    {
+        CAPTURE(fill);
+        CHECK(role(fill) == contour::platform::toQColor(expected.fill));
+    }
+    for (auto const* ink: { "paletteSelectionText", "sidebarSelectionInk", "settingsSelectionText" })
+    {
+        CAPTURE(ink);
+        CHECK(role(ink) == QColor(Qt::white));
+        CHECK(contrastOf(role(ink), role("paletteSelectionFill")) >= 4.5);
+    }
+    // The other rows keep the platform palette's own selection.
+    auto const linuxRow = contour::window::UiStyleProvider(
+        contour::window::chromeInputsFor(ChromeStyle::ContourLinux, QGuiApplication::font()));
+    CHECK(tokenOf(linuxRow, "colors", "paletteSelectionFill").value<QColor>().rgb()
+          == QGuiApplication::palette().color(QPalette::Highlight).rgb());
 }
 
 TEST_CASE("UiStyleProvider: the Terminal row's inks stay legible on its bar", "[contour][uistyle]")
@@ -2341,6 +2453,11 @@ TEST_CASE("UiStyleProvider: an unsupported material resolves the band solid", "[
     using contour::config::MaterialSupport;
     using contour::window::UiStyleProvider;
     auto inputs = contour::window::chromeInputsFor(ChromeStyle::Fluent, QGuiApplication::font());
+    // A host that never said it draws Mica -- macOS, Linux, the offscreen platform -- gets the solid band.
+    auto const unknown = UiStyleProvider(inputs);
+    CHECK(tokenOf(unknown, "material", "titleBand").toInt() == tokenOf(unknown, "material", "solid").toInt());
+
+    inputs.appearance.materials = MaterialSupport::Supported;
     auto const supported = UiStyleProvider(inputs);
     CHECK(tokenOf(supported, "material", "titleBand").toInt()
           == tokenOf(supported, "material", "mica").toInt());
@@ -2486,8 +2603,9 @@ TEST_CASE("bandFill follows the material, the mode and the tone", "[contour][uis
             // A native frame has no band of ours: the palette, as today.
             CHECK(mac.bandFill(1, 0, tabs) == paletteWindow());
 
-            // Linux unchanged: every frame and mode paints the palette window colour.
-            for (auto const row: { ChromeStyle::ContourLinux, ChromeStyle::Terminal })
+            // Linux unchanged: every frame and mode paints the palette window colour. (The Terminal row
+            // paints its scheme's bar, tested apart.)
+            for (auto const row: { ChromeStyle::ContourLinux })
             {
                 CAPTURE(contour::config::chromeStyleName(row));
                 auto const provider = UiStyleProvider(bandInputs(row, pass.background));
@@ -2498,8 +2616,13 @@ TEST_CASE("bandFill follows the material, the mode and the tone", "[contour][uis
 
             // Windows: the band is cleared over Mica, the tint without it, and the palette under a native
             // frame.
-            auto const fluent = UiStyleProvider(bandInputs(ChromeStyle::Fluent, pass.background));
+            auto micaInputs = bandInputs(ChromeStyle::Fluent, pass.background);
+            micaInputs.appearance.materials = contour::config::MaterialSupport::Supported;
+            auto const fluent = UiStyleProvider(micaInputs);
             CHECK(fluent.bandFill(0, 0, tabs).alpha() == 0);
+            // A host that never said it draws Mica gets the tint.
+            CHECK(UiStyleProvider(bandInputs(ChromeStyle::Fluent, pass.background)).bandFill(0, 0, tabs)
+                  == tint);
             CHECK(fluent.bandFill(0, 1, tabs) == tint);
             CHECK(fluent.bandFill(1, 0, tabs) == paletteWindow());
             auto solidInputs = bandInputs(ChromeStyle::Fluent, pass.background);
@@ -2751,9 +2874,10 @@ TEST_CASE("UiStyleProvider: the command palette's inks read on every row, appear
             auto const* colors =
                 qobject_cast<contour::window::ChromeColorTokens const*>(groupOf(provider, "colors"));
             REQUIRE(colors != nullptr);
+            // The OS's highlight, or the accent the macOS row selects with: the hue is the platform's.
             auto const osPainted = [&](ChromeColorRole role) {
-                return provider.resolvedRow().colors[static_cast<size_t>(role)].kind
-                       == ColorSourceKind::PaletteHighlight;
+                auto const kind = provider.resolvedRow().colors[static_cast<size_t>(role)].kind;
+                return kind == ColorSourceKind::PaletteHighlight || kind == ColorSourceKind::AccentSelection;
             };
             // The desktop's selected-row pair: Breeze's #3DAEE9 under white (about 2.5:1), a pair that
             // already reads, and a saturated yellow under white.
