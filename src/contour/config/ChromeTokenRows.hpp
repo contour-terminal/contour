@@ -840,8 +840,7 @@ namespace detail
                     .blockColumn = vtbackend::BlockColumnForm::Rail,
                     .settings = SettingsLayout::InsetGrouped,
                     .headerBar = HeaderBarArrangement::Band,
-                    .findBarButtons = FindBarButtonFace::BundledIcon,
-                    .settingsIcons = SettingsIconFace::BundledIcon,
+                    .icons = IconFace::BundledIcon,
                     .sidebar = SidebarLook::SourceList },
         .tint = { .tabPercent = 20 },
         .colors = MacColors,
@@ -982,8 +981,7 @@ namespace detail
                     .blockColumn = vtbackend::BlockColumnForm::Rail,
                     .settings = SettingsLayout::Cards,
                     .headerBar = HeaderBarArrangement::Band,
-                    .findBarButtons = FindBarButtonFace::BundledIcon,
-                    .settingsIcons = SettingsIconFace::BundledIcon,
+                    .icons = IconFace::BundledIcon,
                     .sidebar = SidebarLook::NavigationPane,
                     .dialogDefault = DialogDefaultPlace::Leading },
         .tint = { .tabPercent = 20 },
@@ -1127,8 +1125,7 @@ namespace detail
                     // The header bar's own close icon, as its window buttons and items draw theirs.
                     .tabClose = TabCloseMark::SymbolicIcon,
                     // The theme's own icons, as the header bar's items draw theirs.
-                    .findBarButtons = FindBarButtonFace::ThemedIcon,
-                    .settingsIcons = SettingsIconFace::ThemedIcon,
+                    .icons = IconFace::ThemedIcon,
                     .sidebar = SidebarLook::HeaderPane },
         .tint = { .tabPercent = 20 },
         .colors = LinuxColors,
@@ -1305,6 +1302,7 @@ namespace detail
                     .blockColumn = vtbackend::BlockColumnForm::Glyphs,
                     .settings = SettingsLayout::Cells,
                     .headerBar = HeaderBarArrangement::Band,
+                    .controls = ControlDrawing::Cells,
                     .sidebar = SidebarLook::CellTree },
         // No tint: a tab's colour is its leading "▌" cell (UiStyleTokens::tabColorGlyph).
         .tint = { .tabPercent = 0 },

@@ -35,6 +35,17 @@ TEST_CASE("Color.RGB", "[Color]")
     CHECK(rgb.blue == 0x56);
 }
 
+TEST_CASE("Color.colorOver lays a colour at its alpha over the ground", "[Color]")
+{
+    auto constexpr Ground = RGBColor { 0x00, 0x00, 0x00 };
+    auto constexpr Top = RGBColor { 0xFF, 0x80, 0x00 };
+    CHECK(colorOver(RGBAColor(Top, 0x00), Ground) == Ground);
+    CHECK(colorOver(RGBAColor(Top, 0xFF), Ground) == Top);
+    // Half way, each channel half way between the ground's and the colour's.
+    auto const half = colorOver(RGBAColor(Top, 0x80), Ground);
+    CHECK(half == mixColor(Ground, Top, 128.0F / 255.0F));
+}
+
 TEST_CASE("Color.mixColor.at_t0_returns_a", "[Color]")
 {
     auto const a = RGBColor { 10, 20, 30 };

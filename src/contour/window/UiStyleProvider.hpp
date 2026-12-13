@@ -29,7 +29,9 @@
 #include <QtGui/QColor>
 #include <QtGui/QFont>
 
+#include <array>
 #include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -1383,6 +1385,11 @@ class UiStyleProvider: public QObject
     ChromeDropZoneNames _dropZones;
     ChromeDropPayloadNames _dropPayloads;
     int _paletteRevision = 0;
+    /// Each status role's fill and ink (statusFillPair()), as resolved for the palette of
+    /// _statusFillPairsRevision; none where not yet asked for.
+    mutable std::array<std::optional<config::HighlightPair>, config::StatusColorRoleCount>
+        _statusFillPairs {};
+    mutable int _statusFillPairsRevision = -1; ///< The palette revision _statusFillPairs was resolved for.
 };
 
 /// The font @p config says the chrome should be drawn with.

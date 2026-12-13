@@ -33,7 +33,7 @@ AbstractButton {
     property color surface: chromeStyle.colors.paletteSurface
 
     /// Whether the label is a run of bracketed cells (the Terminal row) rather than on a rounded shape.
-    readonly property bool bracketed: chromeStyle.chipOpenGlyph !== ""
+    readonly property bool bracketed: chromeStyle.layout.drawsCells
     readonly property bool primary: root.prominence === KitButton.Primary
     /// What the button is filled with. Reads paletteRevision so it re-evaluates on a light/dark flip.
     readonly property color fill: chromeStyle.paletteRevision < 0 ? "transparent"
