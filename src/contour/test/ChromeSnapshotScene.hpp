@@ -298,7 +298,7 @@ class ChromeSnapshotScene
             .commandPalette = _paletteModel.get(),
             .hostLabel = QString::fromUtf8(scriptRow(variant.script).hostLabel),
             .hostingNotice = hostingNoticeFor(scriptRow(variant.script).banner),
-            .tabBarVisibility = _look.tabBarVisibility,
+            .tabBarVisibility = scriptRow(variant.script).tabBarVisibility.value_or(_look.tabBarVisibility),
             .decor = scriptRow(variant.script).decor,
             .activeTab = scriptRow(variant.script).activeTab,
             .hostChipState = hostChipStateFor(scriptRow(variant.script).connection),
@@ -442,7 +442,8 @@ class ChromeSnapshotScene
             case ScriptAction::OpenWorkspaceColorPicker: openWorkspaceColorPicker(); break;
             case ScriptAction::OpenSidebarTabColorPicker: openSidebarTabColorPicker(); break;
         }
-        // The cards announce where the header lives once the panes have their size, which showSticky() reads.
+        // The cards announce where the header lives once the panes have their size; the session follows each
+        // announcement (showSticky()).
         _incubation.settle();
         QCoreApplication::processEvents();
         showSticky();
@@ -555,6 +556,8 @@ class ChromeSnapshotScene
     static constexpr int FullScreenSettleTimeoutMs = 5000;
     /// How long macOS's animation out of a full-screen space is given.
     static constexpr int FullScreenLeaveMs = 1500;
+    /// How often full screen is asked for before the scene gives up on it.
+    static constexpr int FullScreenAttempts = 3;
     /// How long the deactivated window is given to settle inactive before the capture.
     static constexpr int InactiveSettleMs = 2000;
 
@@ -777,39 +780,36 @@ class ChromeSnapshotScene
     /// elsewhere.
     void showSticky()
     {
-        auto const publish = [&](SnapshotSticky const& sticky, window::StickyHeaderHost host) {
-            auto const& glyph = window::StickyHeaderGlyphRows.at(static_cast<std::size_t>(sticky.outcome));
-            return QVariantMap {
-                { QStringLiteral("glyph"), QString::fromUtf8(sticky.glyph) },
-                { QStringLiteral("command"), QString::fromUtf8(sticky.command) },
-                { QStringLiteral("detail"), QString::fromUtf8(sticky.detail) },
-                { QStringLiteral("outcome"), static_cast<int>(sticky.outcome) },
-                { QStringLiteral("statusRole"), static_cast<int>(glyph.role) },
-                { QStringLiteral("host"), static_cast<int>(host) },
-                { QStringLiteral("jumpLabel"), QStringLiteral("Jump to Command ↑") },
-            };
-        };
-        // Where the active card says the header lives, as the real session would be told: the grid draws it
-        // where neither a pane header nor the band's title can, so the chrome then carries nothing.
-        auto const hostOf = [&] {
-            auto const& hosts = _sessions[ActiveLeaf]->stickyHosts;
-            REQUIRE_FALSE(hosts.empty());
-            return static_cast<window::StickyHeaderHost>(hosts.back());
-        };
-        auto const publishFor = [&](SnapshotSticky const& sticky) {
-            auto const host = hostOf();
-            if (host == window::StickyHeaderHost::Grid)
-                return;
-            _sessions[ActiveLeaf]->setStickyHeader(publish(sticky, host));
-            if (host == window::StickyHeaderHost::TitleBand)
-                _controller.setActiveStickyHeader(publish(sticky, host));
-        };
-        switch (_variant.script)
-        {
-            case SnapshotScript::StickyPaneHeader: publishFor(SnapshotStickyFailed); break;
-            case SnapshotScript::StickyTitleBand: publishFor(SnapshotStickySucceeded); break;
-            default: break;
-        }
+        auto const sticky = [&]() -> std::optional<SnapshotSticky> {
+            switch (_variant.script)
+            {
+                case SnapshotScript::StickyPaneHeader: return SnapshotStickyFailed;
+                case SnapshotScript::StickyTitleBand: return SnapshotStickySucceeded;
+                default: return std::nullopt;
+            }
+        }();
+        if (!sticky)
+            return;
+        auto& session = *_sessions[ActiveLeaf];
+        // The band's title shows the active session's header while it lives there, as WindowController
+        // follows its active session; connected first, so the header kept below reaches it too.
+        QObject::connect(&session, &MockSession::stickyHeaderChanged, &_controller, [this, &session] {
+            auto const header = session.stickyHeader();
+            auto const inBand = header.value(QStringLiteral("host")).toInt()
+                                == static_cast<int>(window::StickyHeaderHost::TitleBand);
+            _controller.setActiveStickyHeader(inBand ? header : QVariantMap {});
+        });
+        // Kept rather than published: the session shows it wherever the card says it lives, which the card
+        // may say only once the panes are laid out, after this.
+        auto const& glyph = window::StickyHeaderGlyphRows.at(static_cast<std::size_t>(sticky->outcome));
+        session.keepStickyHeader(QVariantMap {
+            { QStringLiteral("glyph"), QString::fromUtf8(sticky->glyph) },
+            { QStringLiteral("command"), QString::fromUtf8(sticky->command) },
+            { QStringLiteral("detail"), QString::fromUtf8(sticky->detail) },
+            { QStringLiteral("outcome"), static_cast<int>(sticky->outcome) },
+            { QStringLiteral("statusRole"), static_cast<int>(glyph.role) },
+            { QStringLiteral("jumpLabel"), QStringLiteral("Jump to Command ↑") },
+        });
     }
 
     /// Takes the focus from the window, as switching to another application does. Told to Qt through the
@@ -1111,21 +1111,39 @@ class ChromeSnapshotScene
         // Shown first: macOS takes a window into full screen from its frame, not from nothing.
         window().show();
         REQUIRE(QTest::qWaitForWindowExposed(&window(), FullScreenSettleTimeoutMs));
-        window().showFullScreen();
-        REQUIRE(QTest::qWaitFor([&] { return window().visibility() == QWindow::FullScreen; }, 3000));
-        // macOS animates into full screen after the state changes: settled once the size holds still.
-        auto sizes = std::vector<QSize> { window().size() };
-        for ([[maybe_unused]] auto const poll:
-             std::views::iota(0, FullScreenSettleTimeoutMs / FullScreenSettlePollMs))
+        // macOS animates into full screen after the state changes, and may refuse -- the window keeps its
+        // size though its state says full screen -- while the last scene's window is still leaving its space.
+        // In once the size has grown and holds still; asked again after a refusal.
+        auto const enter = [&] {
+            window().showFullScreen();
+            if (!QTest::qWaitFor([&] { return window().visibility() == QWindow::FullScreen; }, 3000))
+                return false;
+            auto last = window().size();
+            for ([[maybe_unused]] auto const poll:
+                 std::views::iota(0, FullScreenSettleTimeoutMs / FullScreenSettlePollMs))
+            {
+                QTest::qWait(FullScreenSettlePollMs);
+                auto const now = window().size();
+                if (now == last && now != SnapshotWindowSize)
+                    return true;
+                last = now;
+            }
+            return false;
+        };
+        auto entered = false;
+        for (auto const attempt: std::views::iota(0, FullScreenAttempts))
         {
-            QTest::qWait(FullScreenSettlePollMs);
-            sizes.push_back(window().size());
-            if (sizes.back() == sizes[sizes.size() - 2] && sizes.back() != SnapshotWindowSize)
+            if (attempt > 0)
+            {
+                window().showNormal();
+                QTest::qWait(FullScreenLeaveMs);
+            }
+            entered = enter();
+            if (entered)
                 break;
         }
-        INFO("full-screen sizes seen: " << sizes.size() << ", last " << sizes.back().width() << "x"
-                                        << sizes.back().height());
-        REQUIRE(sizes.back() == sizes[sizes.size() - 2]);
+        INFO("full-screen size " << window().width() << "x" << window().height());
+        REQUIRE(entered);
         auto const* edge = root().findChild<QQuickItem*>(QStringLiteral("bandRevealEdge"));
         auto const* titleBar = root().findChild<QQuickItem*>(QStringLiteral("titleBar"));
         REQUIRE(edge != nullptr);

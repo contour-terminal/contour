@@ -59,14 +59,13 @@ enum class SnapshotScript : uint8_t
     DaemonDrift,        //!< The daemon runs another release: the drift chip in the band.
     NativeTitleBar,     //!< show_title_bar: the system frame draws the title, the strip sits below it.
     FullScreenReveal,   //!< Full screen, with the pointer at the top edge revealing the band.
-    BandSolid,          //!< single-tab under Reduce Transparency: the band's opaque tint.
     MacOSHost,          //!< three-tabs with every row on a macOS host: the Terminal row's band grown
                         //!< to whole cells around the traffic lights.
     SplitMinimal,       //!< split-three under Minimal, the held modifier revealing the headers over it.
     SplitHeaderHover,   //!< split-three with the pointer over the active header, then the gap: the
                         //!< header's actions and the split handle's grabber.
     PaneExited,         //!< split-three with an ended pane: its footer below the cells.
-    SingleTabMinimal,   //!< One tab under Minimal: the bare band, or none (the Terminal row).
+    SingleTabMinimal,   //!< One tab under Minimal, the strip hidden (Multiple): the bare band, or none.
     PaletteFiltered,    //!< The palette filtered by "split": Pane, then Layouts with a surfaced child.
     PaletteDrilledIn,   //!< The palette inside Change Profile's level.
     FindBar,            //!< One pane with the find bar open over matches, the regex toggle lit.
@@ -89,11 +88,12 @@ enum class SnapshotScript : uint8_t
     PaneInterrupted, //!< split-three with a restored shell over the command a restart stopped: its footer.
     BlockMenu,       //!< One pane with a command block's menu open: its header rows and its five commands.
     BlockActions,    //!< One pane with the pointer on a block's strip: the ⋯ button at the block's head.
-    StickyPaneHeader,         //!< split-three, the active pane's header showing a failed block's sticky text.
-    StickyTitleBand,          //!< One pane, the title band showing a succeeded block's sticky text.
-    RestoreSummary,           //!< One pane after a daemon restore: the "Restored 2 windows, 7 tabs" toast.
-    SettingsAppearance,       //!< The Settings window on its Appearance section.
-    SettingsKeyboard,         //!< The Settings window on its Keyboard section.
+    StickyPaneHeader,   //!< split-three, the active pane's header showing a failed block's sticky text.
+    StickyTitleBand,    //!< One pane, the strip hidden (Multiple): the band's title is a succeeded block's
+                        //!< sticky text.
+    RestoreSummary,     //!< One pane after a daemon restore: the "Restored 2 windows, 7 tabs" toast.
+    SettingsAppearance, //!< The Settings window on its Appearance section.
+    SettingsKeyboard,   //!< The Settings window on its Keyboard section.
     SettingsShellIntegration, //!< The Settings window on its Shell Integration section.
     SettingsProfile,          //!< The Settings window on an editable profile of its own, `work`.
     SettingsProfileReadOnly,  //!< The Settings window on a profile contour.yml defines, `main`: read-only.
@@ -514,6 +514,68 @@ enum class SnapshotButtons : uint8_t
     return config::fallbackButtonLayout();
 }
 
+/// Which pictures of the matrix a script is drawn in: those where its state shows. Elsewhere its picture is
+/// byte for byte another script's -- a row without the control the script exercises, or an edition that
+/// changes nothing the surface draws -- and renders nothing new.
+enum class SnapshotReach : uint8_t
+{
+    Everywhere = 0, //!< Every row, edition and appearance.
+    HeaderBar,      //!< The ContourLinux row only: the one with a header bar, and so its main menu.
+    DesktopButtons, //!< ContourLinux and Terminal: the rows that place the window buttons as the desktop
+                    //!< does.
+    /// Every row but Terminal, whose sidebar rows are whole cells: a two-line row is two cells at any
+    /// `sidebar.row_spacing`.
+    ProportionalSidebar,
+    /// macOS and Fluent: the rows whose band is more than the tab strip (Pill and Joined tabs). On
+    /// ContourLinux and Terminal the band is the strip: under a native frame it only loses its buttons, which
+    /// no-buttons draws already, and with the strip hidden there is no band left to hold a title.
+    OwnBand,
+    /// Every row, but both editions only on Terminal: an edition changes no Settings page, only the
+    /// chrome font, which is the terminal's own on that row alone.
+    EditionOnTerminal,
+};
+
+/// Where a SnapshotReach draws a script.
+struct SnapshotReachRow
+{
+    SnapshotReach reach = SnapshotReach::Everywhere; ///< The reach this row describes.
+    /// The chrome rows the script is drawn on, indexed by config::ChromeStyle.
+    std::array<bool, config::detail::ChromeStyleCount> rows {};
+    /// The rows it is drawn on under every edition, indexed by config::ChromeStyle; elsewhere under the first
+    /// of SnapshotEditions only.
+    std::array<bool, config::detail::ChromeStyleCount> everyEdition {};
+};
+
+/// The reach table, in SnapshotReach order. Columns: macOS, Fluent, ContourLinux, Terminal.
+inline constexpr auto SnapshotReachRows = std::array {
+    SnapshotReachRow { .reach = SnapshotReach::Everywhere,
+                       .rows = { true, true, true, true },
+                       .everyEdition = { true, true, true, true } },
+    SnapshotReachRow { .reach = SnapshotReach::HeaderBar,
+                       .rows = { false, false, true, false },
+                       .everyEdition = { true, true, true, true } },
+    SnapshotReachRow { .reach = SnapshotReach::DesktopButtons,
+                       .rows = { false, false, true, true },
+                       .everyEdition = { true, true, true, true } },
+    SnapshotReachRow { .reach = SnapshotReach::ProportionalSidebar,
+                       .rows = { true, true, true, false },
+                       .everyEdition = { true, true, true, true } },
+    SnapshotReachRow { .reach = SnapshotReach::OwnBand,
+                       .rows = { true, true, false, false },
+                       .everyEdition = { true, true, true, true } },
+    SnapshotReachRow { .reach = SnapshotReach::EditionOnTerminal,
+                       .rows = { true, true, true, true },
+                       .everyEdition = { false, false, false, true } },
+};
+
+static_assert(std::ranges::all_of(std::views::iota(std::size_t { 0 }, SnapshotReachRows.size()),
+                                  [](std::size_t i) {
+                                      return static_cast<std::size_t>(SnapshotReachRows[i].reach) == i;
+                                  }),
+              "SnapshotReachRows must list one row per SnapshotReach, in enumerator order");
+static_assert(SnapshotReachRows.size() == static_cast<std::size_t>(SnapshotReach::EditionOnTerminal) + 1,
+              "every SnapshotReach needs a row");
+
 /// One row of the script table.
 struct SnapshotScriptRow
 {
@@ -554,6 +616,11 @@ struct SnapshotScriptRow
     config::SidebarWorkspaceColorStyle workspaceColorStyle = config::SidebarWorkspaceColorStyle::Tint;
     /// How much room a tab's or a pane's sidebar row takes (`sidebar.row_spacing`).
     config::SidebarRowSpacing rowSpacing = config::SidebarRowSpacing::Comfortable;
+    /// When the tab strip shows (`tab_bar_visibility`); the edition's own when unset.
+    std::optional<config::TabBarVisibility> tabBarVisibility = std::nullopt;
+    SnapshotReach reach = SnapshotReach::Everywhere; ///< Which pictures of the matrix the script is drawn in.
+
+    [[nodiscard]] constexpr bool operator==(SnapshotScriptRow const&) const = default;
 };
 
 /// The rows of the script table, in enumerator order.
@@ -687,7 +754,8 @@ inline constexpr auto SnapshotScripts = std::array {
                         .blocks = SnapshotBlocks::None,
                         .settingsPage = SnapshotSettingsPage::General,
                         .shellCard = SnapshotShellCard::None,
-                        .buttons = SnapshotButtons::Desktop },
+                        .buttons = SnapshotButtons::Desktop,
+                        .reach = SnapshotReach::EditionOnTerminal },
     SnapshotScriptRow { .script = SnapshotScript::RemoteReconnecting,
                         .name = "remote-reconnecting",
                         .tabCount = 1,
@@ -1051,7 +1119,8 @@ inline constexpr auto SnapshotScripts = std::array {
                         .blocks = SnapshotBlocks::None,
                         .settingsPage = SnapshotSettingsPage::None,
                         .shellCard = SnapshotShellCard::None,
-                        .buttons = SnapshotButtons::Desktop },
+                        .buttons = SnapshotButtons::Desktop,
+                        .reach = SnapshotReach::OwnBand },
     SnapshotScriptRow { .script = SnapshotScript::FullScreenReveal,
                         .name = "full-screen-reveal",
                         .tabCount = 3,
@@ -1067,32 +1136,6 @@ inline constexpr auto SnapshotScripts = std::array {
                         .frame = SnapshotFrame::ClientBand,
                         .mode = SnapshotWindowMode::FullScreenRevealed,
                         .transparency = config::TransparencyPreference::Allowed,
-                        .host = SnapshotHost::RowDefault,
-                        .density = config::ChromeDensity::Comfortable,
-                        .paneEnd = SnapshotPaneEnd::None,
-                        .find = SnapshotFind::None,
-                        .permission = SnapshotPermission::None,
-                        .layoutName = SnapshotLayoutName::None,
-                        .secure = SecureDecor::None,
-                        .blocks = SnapshotBlocks::None,
-                        .settingsPage = SnapshotSettingsPage::None,
-                        .shellCard = SnapshotShellCard::None,
-                        .buttons = SnapshotButtons::Desktop },
-    SnapshotScriptRow { .script = SnapshotScript::BandSolid,
-                        .name = "band-solid",
-                        .tabCount = 1,
-                        .panes = PaneShape::SingleLeaf,
-                        .surface = SnapshotSurface::MainWindow,
-                        .action = ScriptAction::None,
-                        .connection = HostConnection::Local,
-                        .hostLabel = "",
-                        .banner = SnapshotBanner::None,
-                        .decor = TabDecor::Plain,
-                        .activeTab = 0,
-                        .drift = SnapshotDrift::None,
-                        .frame = SnapshotFrame::ClientBand,
-                        .mode = SnapshotWindowMode::Windowed,
-                        .transparency = config::TransparencyPreference::Reduced,
                         .host = SnapshotHost::RowDefault,
                         .density = config::ChromeDensity::Comfortable,
                         .paneEnd = SnapshotPaneEnd::None,
@@ -1233,7 +1276,8 @@ inline constexpr auto SnapshotScripts = std::array {
                         .blocks = SnapshotBlocks::None,
                         .settingsPage = SnapshotSettingsPage::None,
                         .shellCard = SnapshotShellCard::None,
-                        .buttons = SnapshotButtons::Desktop },
+                        .buttons = SnapshotButtons::Desktop,
+                        .tabBarVisibility = config::TabBarVisibility::Multiple },
     SnapshotScriptRow { .script = SnapshotScript::PaletteFiltered,
                         .name = "palette-filtered",
                         .tabCount = 1,
@@ -1796,7 +1840,9 @@ inline constexpr auto SnapshotScripts = std::array {
                         .secure = SecureDecor::None,
                         .blocks = SnapshotBlocks::Sample,
                         .settingsPage = SnapshotSettingsPage::None,
-                        .buttons = SnapshotButtons::Desktop },
+                        .buttons = SnapshotButtons::Desktop,
+                        .tabBarVisibility = config::TabBarVisibility::Multiple,
+                        .reach = SnapshotReach::OwnBand },
     SnapshotScriptRow { .script = SnapshotScript::RestoreSummary,
                         .name = "restore-summary",
                         .tabCount = 1,
@@ -1846,7 +1892,8 @@ inline constexpr auto SnapshotScripts = std::array {
                         .secure = SecureDecor::None,
                         .blocks = SnapshotBlocks::None,
                         .settingsPage = SnapshotSettingsPage::Appearance,
-                        .buttons = SnapshotButtons::Desktop },
+                        .buttons = SnapshotButtons::Desktop,
+                        .reach = SnapshotReach::EditionOnTerminal },
     SnapshotScriptRow { .script = SnapshotScript::SettingsKeyboard,
                         .name = "settings-keyboard",
                         .tabCount = 1,
@@ -1871,7 +1918,8 @@ inline constexpr auto SnapshotScripts = std::array {
                         .secure = SecureDecor::None,
                         .blocks = SnapshotBlocks::None,
                         .settingsPage = SnapshotSettingsPage::Keyboard,
-                        .buttons = SnapshotButtons::Desktop },
+                        .buttons = SnapshotButtons::Desktop,
+                        .reach = SnapshotReach::EditionOnTerminal },
     SnapshotScriptRow { .script = SnapshotScript::SettingsShellIntegration,
                         .name = "settings-shell-integration",
                         .tabCount = 1,
@@ -1896,7 +1944,8 @@ inline constexpr auto SnapshotScripts = std::array {
                         .secure = SecureDecor::None,
                         .blocks = SnapshotBlocks::None,
                         .settingsPage = SnapshotSettingsPage::ShellIntegration,
-                        .buttons = SnapshotButtons::Desktop },
+                        .buttons = SnapshotButtons::Desktop,
+                        .reach = SnapshotReach::EditionOnTerminal },
     SnapshotScriptRow { .script = SnapshotScript::SettingsProfile,
                         .name = "settings-profile",
                         .tabCount = 1,
@@ -1921,7 +1970,8 @@ inline constexpr auto SnapshotScripts = std::array {
                         .secure = SecureDecor::None,
                         .blocks = SnapshotBlocks::None,
                         .settingsPage = SnapshotSettingsPage::Profile,
-                        .buttons = SnapshotButtons::Desktop },
+                        .buttons = SnapshotButtons::Desktop,
+                        .reach = SnapshotReach::EditionOnTerminal },
     SnapshotScriptRow { .script = SnapshotScript::SettingsProfileReadOnly,
                         .name = "settings-profile-readonly",
                         .tabCount = 1,
@@ -1946,7 +1996,8 @@ inline constexpr auto SnapshotScripts = std::array {
                         .secure = SecureDecor::None,
                         .blocks = SnapshotBlocks::None,
                         .settingsPage = SnapshotSettingsPage::ProfileReadOnly,
-                        .buttons = SnapshotButtons::Desktop },
+                        .buttons = SnapshotButtons::Desktop,
+                        .reach = SnapshotReach::EditionOnTerminal },
     SnapshotScriptRow { .script = SnapshotScript::SettingsColorSchemes,
                         .name = "settings-color-schemes",
                         .tabCount = 1,
@@ -1971,7 +2022,8 @@ inline constexpr auto SnapshotScripts = std::array {
                         .secure = SecureDecor::None,
                         .blocks = SnapshotBlocks::None,
                         .settingsPage = SnapshotSettingsPage::ColorSchemes,
-                        .buttons = SnapshotButtons::Desktop },
+                        .buttons = SnapshotButtons::Desktop,
+                        .reach = SnapshotReach::EditionOnTerminal },
     SnapshotScriptRow { .script = SnapshotScript::SettingsLinkPatterns,
                         .name = "settings-link-patterns",
                         .tabCount = 1,
@@ -1996,7 +2048,8 @@ inline constexpr auto SnapshotScripts = std::array {
                         .secure = SecureDecor::None,
                         .blocks = SnapshotBlocks::None,
                         .settingsPage = SnapshotSettingsPage::LinkPatterns,
-                        .buttons = SnapshotButtons::Desktop },
+                        .buttons = SnapshotButtons::Desktop,
+                        .reach = SnapshotReach::EditionOnTerminal },
     SnapshotScriptRow { .script = SnapshotScript::SettingsStatusLine,
                         .name = "settings-status-line",
                         .tabCount = 1,
@@ -2022,7 +2075,8 @@ inline constexpr auto SnapshotScripts = std::array {
                         .blocks = SnapshotBlocks::None,
                         .settingsPage = SnapshotSettingsPage::StatusLine,
                         .shellCard = SnapshotShellCard::None,
-                        .buttons = SnapshotButtons::Desktop },
+                        .buttons = SnapshotButtons::Desktop,
+                        .reach = SnapshotReach::EditionOnTerminal },
     SnapshotScriptRow { .script = SnapshotScript::ShellIntegrationOffer,
                         .name = "shell-integration-offer",
                         .tabCount = 1,
@@ -2147,7 +2201,8 @@ inline constexpr auto SnapshotScripts = std::array {
                         .paneEnd = SnapshotPaneEnd::None,
                         .find = SnapshotFind::None,
                         .permission = SnapshotPermission::None,
-                        .buttons = SnapshotButtons::Leading },
+                        .buttons = SnapshotButtons::Leading,
+                        .reach = SnapshotReach::DesktopButtons },
     SnapshotScriptRow { .script = SnapshotScript::NoButtons,
                         .name = "no-buttons",
                         .tabCount = 3,
@@ -2168,7 +2223,8 @@ inline constexpr auto SnapshotScripts = std::array {
                         .paneEnd = SnapshotPaneEnd::None,
                         .find = SnapshotFind::None,
                         .permission = SnapshotPermission::None,
-                        .buttons = SnapshotButtons::None },
+                        .buttons = SnapshotButtons::None,
+                        .reach = SnapshotReach::DesktopButtons },
     SnapshotScriptRow { .script = SnapshotScript::MainMenu,
                         .name = "main-menu",
                         .tabCount = 2,
@@ -2189,7 +2245,8 @@ inline constexpr auto SnapshotScripts = std::array {
                         .paneEnd = SnapshotPaneEnd::None,
                         .find = SnapshotFind::None,
                         .permission = SnapshotPermission::None,
-                        .buttons = SnapshotButtons::Desktop },
+                        .buttons = SnapshotButtons::Desktop,
+                        .reach = SnapshotReach::HeaderBar },
     SnapshotScriptRow { .script = SnapshotScript::TabBadgesLabelled,
                         .name = "tab-badges-labelled",
                         .tabCount = 4,
@@ -2265,7 +2322,8 @@ inline constexpr auto SnapshotScripts = std::array {
                         .blocks = SnapshotBlocks::None,
                         .settingsPage = SnapshotSettingsPage::Host,
                         .shellCard = SnapshotShellCard::None,
-                        .buttons = SnapshotButtons::Desktop },
+                        .buttons = SnapshotButtons::Desktop,
+                        .reach = SnapshotReach::EditionOnTerminal },
     SnapshotScriptRow { .script = SnapshotScript::ToolTipNewTab,
                         .name = "tooltip-new-tab",
                         .tabCount = 2,
@@ -2424,7 +2482,8 @@ inline constexpr auto SnapshotScripts = std::array {
                         .name = "sidebar-tree-compact",
                         .tabCount = 3,
                         .sidebar = SnapshotSidebar::Tree,
-                        .rowSpacing = config::SidebarRowSpacing::Compact },
+                        .rowSpacing = config::SidebarRowSpacing::Compact,
+                        .reach = SnapshotReach::ProportionalSidebar },
     SnapshotScriptRow { .script = SnapshotScript::SidebarTabColorPicker,
                         .name = "sidebar-tab-color-picker",
                         .tabCount = 3,
@@ -2588,7 +2647,21 @@ inline constexpr auto SnapshotControlsStyles = std::array<std::string_view, 4> {
                                         | std::views::filter(matches));
 }
 
-/// Every variant to render for @p rows.
+/// Whether @p script is drawn on @p row under @p edition (SnapshotReach).
+/// @param script  The script.
+/// @param row     The chrome row.
+/// @param edition The defaults edition.
+/// @return True where the script's state shows.
+[[nodiscard]] constexpr bool reaches(SnapshotScript script,
+                                     config::ChromeStyle row,
+                                     config::DefaultsEdition edition) noexcept
+{
+    auto const& reach = SnapshotReachRows[static_cast<std::size_t>(scriptRow(script).reach)];
+    auto const column = static_cast<std::size_t>(row);
+    return reach.rows[column] && (reach.everyEdition[column] || edition == SnapshotEditions.front());
+}
+
+/// Every variant to render for @p rows: each script on the rows and editions it reaches.
 /// @param rows The chrome rows to cover.
 /// @return The variants, nested script, then row, then edition, then appearance (script outermost).
 [[nodiscard]] inline std::vector<SnapshotVariant> snapshotMatrix(std::span<config::ChromeStyle const> rows)
@@ -2599,11 +2672,15 @@ inline constexpr auto SnapshotControlsStyles = std::array<std::string_view, 4> {
     for (auto const& scriptRowEntry: SnapshotScripts)
         for (auto const row: rows)
             for (auto const edition: SnapshotEditions)
+            {
+                if (!reaches(scriptRowEntry.script, row, edition))
+                    continue;
                 for (auto const appearance: SnapshotAppearances)
                     matrix.push_back(SnapshotVariant { .script = scriptRowEntry.script,
                                                        .row = row,
                                                        .edition = edition,
                                                        .appearance = appearance });
+            }
     return matrix;
 }
 
