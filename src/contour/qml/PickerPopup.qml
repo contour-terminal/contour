@@ -120,12 +120,7 @@ Popup {
                                         + bottomRule.height
                                         + footer.height
 
-    background: PopupSurface {
-        color: chromeStyle.colors.paletteSurface
-        radius: chromeStyle.radii.popover
-        border.color: chromeStyle.colors.paletteSeparator
-        elevation: chromeStyle.elevation.e3
-    }
+    background: PopoverSurface {}
 
     // Opens with a fade and a slight scale, ease-out; closes with a quicker fade, ease-in. Under Reduce Motion
     // the tokens make the scale start at 1 and both durations the cross-fade's, so no branch is needed here.

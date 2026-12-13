@@ -540,6 +540,7 @@ if(CONTOUR_FRONTEND_GUI)
         qml/SidebarFooter.qml
         qml/ConfirmClose.qml
         qml/ToolbarButton.qml
+        qml/IconOrGlyph.qml
         qml/FocusRing.qml
         qml/SymbolicIcon.qml
         qml/TabStrip.qml
@@ -585,6 +586,7 @@ if(CONTOUR_FRONTEND_GUI)
         qml/ContourMenu.qml
         qml/ContourMenuItem.qml
         qml/PopupSurface.qml
+        qml/PopoverSurface.qml
         qml/ColorSchemesPage.qml
         qml/SchemeCard.qml
         qml/StatusLineIndicatorEditor.qml
@@ -611,6 +613,7 @@ if(CONTOUR_FRONTEND_GUI)
         qml/KitSegmented.qml
         qml/KitStepper.qml
         qml/KitButton.qml
+        qml/KitFieldBackground.qml
         qml/KitSlider.qml
         qml/KitPopUp.qml
         qml/KitColorWell.qml

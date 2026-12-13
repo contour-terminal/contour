@@ -34,12 +34,7 @@ Popup {
     padding: chromeStyle.space.s4
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     // The row's popover, as the command palette and the dialogs are: its radius, edge and elevation.
-    background: PopupSurface {
-        color: chromeStyle.paletteRevision < 0 ? "transparent" : chromeStyle.colors.paletteSurface
-        radius: chromeStyle.radii.popover
-        border.color: chromeStyle.colors.paletteSeparator
-        elevation: chromeStyle.elevation.e3
-    }
+    background: PopoverSurface {}
 
     /// The pointer left the card: it closes, unless the pointer went back to the row it is about.
     signal left()

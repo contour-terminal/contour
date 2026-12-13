@@ -72,10 +72,6 @@ Dialog {
     function _prominenceOf(row) {
         return row.role === root._defaultRole ? KitButton.Primary : KitButton.Secondary;
     }
-    function _statusRoleOf(row) {
-        return row.role === root._defaultRole && row.role === KitDialog.Reject ? chromeStyle.statusRunning
-                                                                                : row.statusRole;
-    }
 
     /// Whether the heading row shows a close control, which emits `escaped` as Escape does: for a dialog that
     /// may be put away without an answer.
@@ -125,12 +121,7 @@ Dialog {
     // The row's popover: the palette's surface, radius and elevation, so a dialog, the command palette and
     // the hover card are one family, drawn from the chrome's one palette (the scheme's bar on the Terminal
     // row) rather than the OS window colour.
-    background: PopupSurface {
-        color: chromeStyle.paletteRevision < 0 ? "transparent" : chromeStyle.colors.paletteSurface
-        radius: chromeStyle.radii.popover
-        border.color: chromeStyle.colors.paletteSeparator
-        elevation: chromeStyle.elevation.e3
-    }
+    background: PopoverSurface {}
 
     // A row's button: the kit's, whatever its prominence, named after its role.
     component KitDialogButton: KitButton {
@@ -144,7 +135,7 @@ Dialog {
         font: chromeStyle.type.footnote
         surface: root.background ? root.background.color : chromeStyle.colors.paletteSurface
         prominence: root._prominenceOf(dialogButton.row)
-        statusRole: root._statusRoleOf(dialogButton.row)
+        statusRole: dialogButton.row.statusRole
         // The default takes the initial focus, and Enter -- wherever the focus is (pressDefault below); Space
         // presses the focused one.
         focus: dialogButton.prominence === KitButton.Primary

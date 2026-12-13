@@ -40,6 +40,7 @@
 
 #include <yaml-cpp/yaml.h>
 
+#include <QtCore/QCoreApplication>
 #include <QtCore/QStringList>
 #include <QtGui/QColor>
 #include <QtQml/QJSValue>
@@ -382,6 +383,19 @@ namespace
         BuiltIn,    ///< A built-in fallback the configuration leaves free.
     };
 
+    /// What the bindings viewer's "When" column says of a binding.
+    /// @param when The match modes it is limited to, in words; empty for always.
+    /// @param origin Where the binding comes from.
+    /// @return @p when, with "built-in" beside it for a built-in fallback.
+    [[nodiscard]] QString bindingContext(QString const& when, BindingOrigin origin)
+    {
+        if (origin == BindingOrigin::Configured)
+            return when;
+        if (when.isEmpty())
+            return QCoreApplication::translate("SettingsController", "built-in");
+        return QCoreApplication::translate("SettingsController", "%1 · built-in").arg(when);
+    }
+
     /// How the bindings viewer names a key.
     QString inputLabel(vtbackend::Key key)
     {
@@ -452,7 +466,9 @@ namespace
         for (auto const& action: binding.binding)
             titles.push_back(QString::fromStdString(command::commandTitle(action)));
         row[QStringLiteral("title")] = titles.join(QStringLiteral(", "));
-        row[QStringLiteral("when")] = QString::fromStdString(command::matchModesText(binding.modes));
+        auto const when = QString::fromStdString(command::matchModesText(binding.modes));
+        row[QStringLiteral("when")] = when;
+        row[QStringLiteral("context")] = bindingContext(when, origin);
         return row;
     }
 
