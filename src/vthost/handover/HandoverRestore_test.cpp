@@ -795,6 +795,41 @@ TEST_CASE("a session's colour preference crosses, so a client stating it again k
     CHECK(background(*live, id) == ProgramBackground);
 }
 
+TEST_CASE("a session whose screen is refused runs on in the palette of its colour preference",
+          "[vthost][handover][threading]")
+{
+    auto const catalog = std::make_shared<vthost::testing::FakeDualPaletteCatalog>();
+    auto config = LiveHost::sequentialIds();
+    config.profiles = catalog;
+    auto old = std::make_unique<LiveHost>(catDevice, std::move(config));
+    REQUIRE(old->host.createTab() != nullptr);
+    auto const id = old->host.sessionIds().front();
+    REQUIRE(old->eventually([&] { return old->pageText(id).contains("ready"); }));
+    old->host.applyColorPreference(id, vtbackend::ColorPreference::Dark);
+
+    // A state that reads but is no state of a terminal: the screen is lost, the program and its PTY are not.
+    auto image = handOver(std::move(old));
+    auto state = vtbackend::decodeTerminalState(image.sessions.front().terminalState);
+    REQUIRE(state.has_value());
+    state->input.consumedBytes = -1;
+    image.sessions.front().terminalState = vtbackend::encodeTerminalState(*state);
+
+    auto const live = takeOver(image, SessionHostConfig { .profiles = catalog });
+    REQUIRE(live->host.takeUnrestoredScreens([](SessionId) { return true; }) == std::vector { id });
+    auto const background = [&] {
+        auto& terminal = live->host.hostedSession(id)->terminal();
+        auto const _ = std::lock_guard { terminal };
+        return terminal.colorPalette().defaultBackground;
+    };
+    CHECK(live->host.colorPreferenceOf(id) == vtbackend::ColorPreference::Dark);
+    CHECK(background() == vthost::testing::FakeDualPaletteCatalog::DarkBackground);
+
+    // The client stating the same preference again re-seeds nothing, so the fresh terminal must be right as
+    // it stands.
+    live->host.applyColorPreference(id, vtbackend::ColorPreference::Dark);
+    CHECK(background() == vthost::testing::FakeDualPaletteCatalog::DarkBackground);
+}
+
 TEST_CASE("a session's interrupted command crosses", "[vthost][handover][threading]")
 {
     auto old = std::make_unique<LiveHost>(catDevice);
