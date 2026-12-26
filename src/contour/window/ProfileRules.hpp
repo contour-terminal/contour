@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <format>
 #include <functional>
+#include <optional>
 #include <ranges>
 #include <string>
 #include <string_view>
@@ -25,6 +26,8 @@ namespace contour::window
 enum class ProfileEditability : uint8_t
 {
     Editable = 0,    ///< A side file Settings owns.
+    Overriding,      ///< One too, over a profile there is without it: contour.yml's or Contour's own.
+    Generated,       ///< As Contour generated it: the first edit writes its side file.
     DefinedInConfig, ///< Defined in the hand-maintained contour.yml.
     BuiltIn,         ///< One Contour ships.
     Locked,          ///< `gui_config_locked` is set: nothing may change.
@@ -45,8 +48,24 @@ inline constexpr std::size_t ProfileEditabilityCount =
         case config::SettingsOrigin::SideFile: return ProfileEditability::Editable;
         case config::SettingsOrigin::MainConfig: return ProfileEditability::DefinedInConfig;
         case config::SettingsOrigin::Builtin: return ProfileEditability::BuiltIn;
+        case config::SettingsOrigin::Generated: return ProfileEditability::Generated;
     }
     return ProfileEditability::BuiltIn;
+}
+
+/// The same for a profile, which may be defined twice.
+/// @param origin          Where the profile in effect is defined.
+/// @param withoutSideFile Where it is defined without its side file; nullopt when it then is not.
+/// @param lock            Whether the configuration is locked.
+/// @return How far Settings may change it.
+[[nodiscard]] constexpr ProfileEditability profileEditability(
+    config::SettingsOrigin origin,
+    std::optional<config::SettingsOrigin> withoutSideFile,
+    config::SettingsEditability lock) noexcept
+{
+    auto const editability = profileEditability(origin, lock);
+    return editability == ProfileEditability::Editable && withoutSideFile ? ProfileEditability::Overriding
+                                                                          : editability;
 }
 
 /// Something the page can do to a profile.
@@ -90,6 +109,22 @@ inline constexpr auto ProfileActionRules = std::array {
                                      ActionAvailability::Offered,
                                      ActionAvailability::Offered,
                                      ActionAvailability::Offered,
+                                     ActionAvailability::Offered },
+                        .banner = {} },
+    // Renamed, it would still be there under its old name.
+    ProfileActionRule { .editability = ProfileEditability::Overriding,
+                        .actions = { ActionAvailability::Offered,
+                                     ActionAvailability::Offered,
+                                     ActionAvailability::Withheld,
+                                     ActionAvailability::Offered,
+                                     ActionAvailability::Offered },
+                        .banner = {} },
+    // Nothing of Settings' to rename or delete yet.
+    ProfileActionRule { .editability = ProfileEditability::Generated,
+                        .actions = { ActionAvailability::Offered,
+                                     ActionAvailability::Offered,
+                                     ActionAvailability::Withheld,
+                                     ActionAvailability::Withheld,
                                      ActionAvailability::Offered },
                         .banner = {} },
     ProfileActionRule { .editability = ProfileEditability::DefinedInConfig,

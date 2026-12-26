@@ -360,7 +360,17 @@ There is **one** save model:
 - The controller keeps a draft of `settings.yml`, so two global changes inside one debounce both land.
 - "Revert Changes" restores every side file as it was when the session first touched it, and never
   writes anything itself. Closing Settings or quitting flushes what is staged.
-- Read-only profiles offer "Duplicate to Edit".
+- A profile Contour generated in `contour.yml`, or the built-in one where the file defines none, is
+  `SettingsOrigin::Generated` and editable: its first edit writes `profiles/<name>.yml`, which wins over
+  `contour.yml` in every reader. One changed by hand is `MainConfig` and read-only; it offers "Duplicate to
+  Edit" and "Edit in Settings", which saves it as it is to its side file.
+- `config/GeneratedProfile.cpp` tells the two apart: every value the file states must be one that a single
+  release generated. **Changing a default that a generated profile states, or removing such a key, takes a row
+  in its `SupersededDefaults`**: the key, the old value, the last release that generated it, and the
+  `defaults_edition` it was the default of (one row for each, if both change). If that release is not in
+  `Release`, add it there, before `Current`. Without the row nothing breaks, but the
+  profiles generated so far count as changed by hand and turn read-only. Add the old values to
+  `GeneratedProfile_test.cpp` as well.
 - Fallible setters return `std::expected<void, SettingsError>`, not `bool`.
 - Profile pages preview against an offscreen `TerminalDisplay` rendering a canned transcript
   (`window/SettingsPreview.hpp`).
