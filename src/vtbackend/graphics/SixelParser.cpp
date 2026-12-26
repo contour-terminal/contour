@@ -6,7 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <limits>
+#include <cstring>
 #include <ranges>
 #include <span>
 
@@ -74,13 +74,21 @@ SixelColorPalette::SixelColorPalette(unsigned int size, unsigned int maxSize): _
 
 void SixelColorPalette::reset()
 {
-    auto const count = min(_palette.size(), SixelDefaultColorPalette.size());
-    std::ranges::copy(std::span { SixelDefaultColorPalette }.first(count), _palette.begin());
+    restoreDefaults(0);
 }
 
 void SixelColorPalette::setSize(unsigned int newSize)
 {
+    auto const oldSize = _palette.size();
     _palette.resize(static_cast<size_t>(max(0u, min(newSize, _maxSize))));
+    restoreDefaults(oldSize);
+}
+
+void SixelColorPalette::restoreDefaults(size_t first) noexcept
+{
+    for (auto const index: std::views::iota(first, std::max(first, _palette.size())))
+        _palette[index] =
+            index < SixelDefaultColorPalette.size() ? SixelDefaultColorPalette[index] : RGBColor {};
 }
 
 void SixelColorPalette::setColor(unsigned int index, RGBColor const& color)
@@ -172,7 +180,9 @@ void SixelParser::handle(Action action, uint8_t ch)
     {
         case Action::Render: _events.render(toSixel(static_cast<char>(ch))); break;
         case Action::RenderRepeated:
-            _events.renderRepeated(toSixel(static_cast<char>(ch)), _params[0]);
+            // A count of 0, or none, is once on a VT340
+            // (https://github.com/hackerb9/vt340test/blob/main/j4james/repeat_introducer.sh).
+            _events.renderRepeated(toSixel(static_cast<char>(ch)), std::max(_params[0], 1u));
             break;
         case Action::Param: paramShiftAndAddDigit(toDigit(static_cast<char>(ch))); break;
         case Action::ParamSeparator:
@@ -197,8 +207,10 @@ void SixelParser::handle(Action action, uint8_t ch)
 void SixelParser::done()
 {
     // A sequence may end mid-introducer, so the current state's exit action still has to run: it is
-    // what submits the parameters gathered so far, exactly as an aborting byte would have.
-    handle(SixelTable.exitEvents[Table::index(_state)], 0);
+    // what submits the parameters gathered so far, exactly as the next introducer would have. Not so for
+    // raster attributes: they are about the sixels that follow, and none do.
+    if (_state != State::RasterSettings)
+        handle(SixelTable.exitEvents[Table::index(_state)], 0);
     _state = State::Ground;
     _events.finalize();
     if (_finalizer)
@@ -210,7 +222,7 @@ void SixelParser::paramShiftAndAddDigit(unsigned value)
     // _paramCount is never 0 here: a digit is only ever reachable from a state whose entry action
     // opened the list, and the count saturates one slot short of the array's end.
     unsigned& number = _params[_paramCount - 1];
-    number = (number * 10) + value;
+    number = std::min((number * 10) + value, MaxParamValue);
 }
 
 void SixelParser::foldDigits(std::string_view digits)
@@ -218,7 +230,7 @@ void SixelParser::foldDigits(std::string_view digits)
     unsigned& number = _params[_paramCount - 1];
     auto value = number;
     for (auto const ch: digits)
-        value = (value * 10) + toDigit(ch);
+        value = std::min((value * 10) + toDigit(ch), MaxParamValue);
     number = value;
 }
 
@@ -317,42 +329,66 @@ void SixelParser::finalize()
 
 SixelImageBuilder::SixelImageBuilder(ImageSize maxSize,
                                      SixelAspectRatio aspect,
-                                     RGBAColor backgroundColor,
-                                     std::shared_ptr<SixelColorPalette> colorPalette):
+                                     SixelBackgroundSelect backgroundSelect,
+                                     std::shared_ptr<SixelColorPalette> colorPalette,
+                                     OnFull onFull):
     _maxSize { maxSize },
     _colors { std::move(colorPalette) },
+    _registerCount { std::max(_colors->maxSize(), 1u) },
     _size { ImageSize { Width { 1 }, Height { 1 } } },
+    _backgroundSelect { backgroundSelect },
     _sixelCursor {},
+    _assignableCount { std::clamp(_colors->size(), 1u, _registerCount) },
+    _currentColor { std::min(InitialColor, _assignableCount - 1) },
+    _highestRegister { _currentColor },
+    _onFull { std::move(onFull) },
     // The same call setRaster() makes, so the ratio is bounded however the builder was reached.
     _aspectRatio { sixelAspectRatioFrom(aspect, maxSize.height) }
 {
-    clear(backgroundColor);
-    _currentColorValue = _colors->at(_currentColor);
 }
+
+namespace
+{
+    /// @return the word a pixel of @p color is in memory.
+    [[nodiscard]] constexpr uint32_t pixelWord(RGBAColor color) noexcept
+    {
+        return std::bit_cast<uint32_t>(
+            std::array<uint8_t, 4> { color.red(), color.green(), color.blue(), color.alpha() });
+    }
+} // namespace
 
 void SixelImageBuilder::fillRun(std::span<uint8_t> dst, RGBAColor color) noexcept
 {
-    for (auto const pixel: std::views::iota(size_t { 0 }, dst.size() / 4))
+    auto const word = pixelWord(color);
+    for (auto const pixel: std::views::iota(size_t { 0 }, dst.size() / sizeof(word)))
+        std::memcpy(dst.data() + (pixel * sizeof(word)), &word, sizeof(word));
+}
+
+SixelImageBuilder::RegisterPixels SixelImageBuilder::registerPixels() const
+{
+    auto result = RegisterPixels {};
+    result.reserve(size_t { _highestRegister } + 1);
+    for (auto const index: std::views::iota(0u, _highestRegister + 1))
+        result.push_back(pixelWord(RGBAColor { _colors->at(index) }));
+    return result;
+}
+
+void SixelImageBuilder::resolveRegisters(std::span<uint8_t> pixels, RegisterPixels const& registers) noexcept
+{
+    auto* pixel = pixels.data();
+    for ([[maybe_unused]] auto const index: std::views::iota(size_t { 0 }, pixels.size() / 4))
     {
-        auto* const p = dst.data() + (pixel * 4);
-        p[0] = color.red();
-        p[1] = color.green();
-        p[2] = color.blue();
-        p[3] = color.alpha();
+        if (pixel[3] == RegisterAlpha)
+        {
+            // The register's index, as currentPixel() laid it out.
+            auto const reg = size_t { pixel[0] } | (size_t { pixel[1] } << 8) | (size_t { pixel[2] } << 16);
+            std::memcpy(pixel, &registers[reg], sizeof(uint32_t));
+        }
+        pixel += 4;
     }
 }
 
-void SixelImageBuilder::clear(RGBAColor fillColor)
-{
-    _sixelCursor = {};
-    _bandTop = {};
-    _finalized = false;
-    // Memoized so storage grown later is background-filled rather than zero-filled.
-    _fillColor = fillColor;
-    fillRun(_buffer, fillColor);
-}
-
-RGBAColor SixelImageBuilder::at(CellLocation coord) const noexcept
+RGBAColor SixelImageBuilder::at(CellLocation coord) const
 {
     // Bounded by the storage rather than by _size: the two agree only once something has painted.
     // A stream that paints nothing leaves _size at its constructed 1x1 sentinel with no buffer
@@ -361,29 +397,42 @@ RGBAColor SixelImageBuilder::at(CellLocation coord) const noexcept
     // because reserve() backs every paint and _stride is the row pitch _buffer is actually laid out
     // in.
     if (_stride == 0 || _allocatedHeight == 0)
-        return _fillColor;
+        return {};
 
     auto const line = static_cast<size_t>(coord.line.as<unsigned>() % _allocatedHeight);
     auto const col = static_cast<size_t>(coord.column.as<unsigned>() % _stride);
     auto const base = ((line * _stride) + col) * 4;
-    auto const* const color = &_buffer[base];
-    return RGBAColor { color[0], color[1], color[2], color[3] };
+    auto pixel = std::array { _buffer[base], _buffer[base + 1], _buffer[base + 2], _buffer[base + 3] };
+    if (pixel[3] == RegisterAlpha)
+        resolveRegisters(pixel, registerPixels());
+    return RGBAColor { pixel[0], pixel[1], pixel[2], pixel[3] };
 }
 
 void SixelImageBuilder::setColor(unsigned index, RGBColor const& color)
 {
-    _colors->setColor(index, color);
-    // Compare the raw index: useColor() already reduced _currentColor modulo the palette size, and
-    // setColor() may have just grown the palette and changed that modulus. Redefining the register
-    // currently in use must be visible without an intervening useColor().
-    if (index == _currentColor)
-        _currentColorValue = color;
+    // Numbers past the registers wrap, for a definition as for a selection.
+    auto const number = index % _registerCount;
+    if (number >= _assigned.size())
+        _assigned.resize(size_t { number } + 1, Unassigned);
+    // Which register a number stands for is settled by the order an image defines them in: the first one
+    // gets register 1, and register 0, the background, comes last, as on a VT340
+    // (https://github.com/hackerb9/vt340test/blob/main/j4james/color_selection.sh). Later
+    // definitions of the number in the same image keep the register.
+    if (_assigned[number] == Unassigned)
+    {
+        // Once all are assigned, what is left of the colors cannot be defined.
+        if (_assignedCount == _assignableCount)
+            return;
+        ++_assignedCount;
+        _assigned[number] = _assignedCount % _assignableCount;
+    }
+    _colors->setColor(_assigned[number], color);
 }
 
 void SixelImageBuilder::useColor(unsigned index)
 {
-    _currentColor = _colors->size() != 0 ? index % _colors->size() : 0;
-    _currentColorValue = _colors->at(_currentColor);
+    _currentColor = registerOf(index % _registerCount);
+    _highestRegister = std::max(_highestRegister, _currentColor);
 }
 
 void SixelImageBuilder::rewind()
@@ -395,27 +444,22 @@ void SixelImageBuilder::newline()
 {
     _sixelCursor.column = {};
     auto const bandHeight = sixelBandHeight();
-    if (unbox<unsigned>(_sixelCursor.line) + bandHeight < unbox<unsigned>(canvasSize().height))
-        _sixelCursor.line = LineOffset::cast_from(_sixelCursor.line.as<unsigned>() + bandHeight);
-    _bandTop = LineOffset::cast_from(
-        std::min(_bandTop.as<uint64_t>() + bandHeight, uint64_t { unbox<unsigned>(_maxSize.height) }));
-}
-
-namespace
-{
-    /// Multiplies @p height by @p factor, saturating at the widest Height rather than wrapping.
-    ///
-    /// Both operands come off the wire, so their 32-bit product wraps: a Pv of 2^31 at scale 2
-    /// wrapped to exactly zero, and a zero-height canvas failed every following row check.
-    /// @param height the declared raster height.
-    /// @param factor the vertical scaling to apply.
-    /// @return the scaled height, never wrapped.
-    [[nodiscard]] Height saturatingScale(Height height, unsigned factor) noexcept
+    auto const maxHeight = uint64_t { unbox<unsigned>(_maxSize.height) };
+    _bandTop = LineOffset::cast_from(std::min(_bandTop.as<uint64_t>() + bandHeight, maxHeight));
+    if (_bandTop.as<uint64_t>() + bandHeight > maxHeight && _progress != Progress::Full && _onFull)
     {
-        auto constexpr Widest = uint64_t { std::numeric_limits<unsigned>::max() };
-        return Height::cast_from(min(static_cast<uint64_t>(unbox<unsigned>(height)) * factor, Widest));
+        // The band that has just ended is the last to fit, so what it completed can be taken. takeRows()
+        // counts from the top of the new one.
+        _sixelCursor.line = _bandTop;
+        _onFull();
+        if (_bandTop.as<uint64_t>() < maxHeight)
+            return;
     }
-} // namespace
+    if (auto const line = _sixelCursor.line.as<uint64_t>() + bandHeight; line < maxHeight)
+        _sixelCursor.line = LineOffset::cast_from(line);
+    else
+        _progress = Progress::Full;
+}
 
 void SixelImageBuilder::setSize(ImageSize requested) noexcept
 {
@@ -426,8 +470,8 @@ void SixelImageBuilder::setRaster(unsigned int pan, unsigned int pad, ImageSize 
 {
     // The VT340 manual does not say what a Pad of 0 means (vol. 2, §14.3.2); as in Windows Terminal, the
     // reference implementation, it leaves the aspect ratio as it was.
-    // Against _maxSize -- Terminal::maxImageSize(), the negotiated canvas -- not canvasSize(), which
-    // a previous raster may have narrowed: the ceiling is what a new raster is measured by.
+    // Against _maxSize -- Terminal::maxImageSize(), the negotiated canvas -- not
+    // _declaredSize: the ceiling is what a new raster is measured by.
     if (pad != 0)
         _aspectRatio = sixelAspectRatioFrom({ .vertical = pan, .horizontal = pad }, _maxSize.height);
 
@@ -438,27 +482,30 @@ void SixelImageBuilder::setRaster(unsigned int pan, unsigned int pad, ImageSize 
     // A 0 (omitted) Ph or Pv keeps that dimension as an earlier raster attribute declared it, each one
     // on its own, as in Windows Terminal; the manual leaves it open. With nothing declared before, the
     // image is left to grow as it is painted rather than clipped to a zero-sized canvas.
-    auto const previous = _explicitSize ? _size : ImageSize {};
-    auto const width = declaredSize.width != Width(0) ? declaredSize.width : previous.width;
-    auto const height = declaredSize.height != Height(0) ? saturatingScale(declaredSize.height, _aspectRatio)
-                                                         : previous.height;
-    if (width != Width(0) && height != Height(0))
+    if (declaredSize.width != Width(0))
+        _declaredSize.width = unbox<unsigned>(declaredSize.width);
+    // Pv is in device pixels, whatever the aspect ratio: the manual only says "in pixels", and Windows
+    // Terminal's source records this as observed on a VT340.
+    if (declaredSize.height != Height(0))
+        _declaredSize.height = unbox<unsigned>(declaredSize.height);
+
+    if (_progress != Progress::Started)
+        return;
+    _backgroundSize = _declaredSize;
+    if (_declaredSize.width && _declaredSize.height)
     {
-        setSize(ImageSize { .width = width, .height = height });
-        _explicitSize = true;
-        // Exactly the declared raster, background-filled: a plain resize() would zero-fill any
-        // grown region, leaving a black band when a raster attribute widens the image.
+        // Storage for what is declared, so that painting inside it needs no growth.
+        setSize(ImageSize { Width(*_declaredSize.width), Height(*_declaredSize.height) });
         reshape(unbox<unsigned>(_size.width), unbox<unsigned>(_size.height));
-        // A raster attribute redefines the image, so a previously finalized builder is live again.
-        _finalized = false;
     }
 }
 
 void SixelImageBuilder::render(int8_t sixel)
 {
-    auto const canvas = canvasSize();
+    if (!acceptSixels())
+        return;
     auto const x = _sixelCursor.column.as<unsigned>();
-    if (x >= unbox<unsigned>(canvas.width))
+    if (x >= unbox<unsigned>(_maxSize.width))
         return;
 
     auto const bits = static_cast<unsigned>(sixel) & SixelBitMask;
@@ -475,7 +522,7 @@ void SixelImageBuilder::render(int8_t sixel)
     // Everything a write needs is the same for all six bits, so it is established once here rather
     // than re-derived per pixel: the column bound, the storage, and the colour.
     auto const y0 = _sixelCursor.line.as<unsigned>();
-    auto const canvasHeight = unbox<unsigned>(canvas.height);
+    auto const canvasHeight = unbox<unsigned>(_maxSize.height);
 
     // The last row this sixel actually reaches: the highest set bit whose rows all fit the canvas.
     // A bit that would overhang the bottom paints nothing and so cannot grow the image either --
@@ -511,16 +558,15 @@ void SixelImageBuilder::render(int8_t sixel)
     // unsigned), so this is lossless -- the 64-bit width above exists only to keep the intermediate
     // additions from wrapping, not because the final row count can legitimately exceed 32 bits.
     auto const lastRow = static_cast<unsigned>(lastRowExclusive);
-    if (!_explicitSize)
-    {
-        if (lastRow > unbox<unsigned>(_size.height))
-            _size.height = Height::cast_from(lastRow);
-        if (x >= unbox<unsigned>(_size.width))
-            _size.width = Width::cast_from(x + 1);
-    }
+    if (lastRow > unbox<unsigned>(_size.height))
+        _size.height = Height::cast_from(lastRow);
+    if (x >= unbox<unsigned>(_size.width))
+        _size.width = Width::cast_from(x + 1);
+    _paintedBottom = std::max(_paintedBottom, lastRow);
+    _paintedRight = std::max(_paintedRight, x + 1);
     reserve(x + 1, lastRow);
 
-    auto const color = currentColor();
+    auto const color = currentPixel();
     auto const rowBytes = static_cast<size_t>(_stride) * 4;
 
     // Walk the set bits rather than all six: a column of a colour plane usually carries one or two.
@@ -537,95 +583,98 @@ void SixelImageBuilder::render(int8_t sixel)
     _sixelCursor.column++;
 }
 
-void SixelImageBuilder::paintBit(uint8_t* pixel, size_t rowBytes, RGBColor color) const noexcept
+void SixelImageBuilder::paintBit(uint8_t* pixel, size_t rowBytes, RGBAColor color) const noexcept
 {
-    pixel[0] = color.red;
-    pixel[1] = color.green;
-    pixel[2] = color.blue;
-    pixel[3] = 0xFF;
+    auto const word = pixelWord(color);
+    std::memcpy(pixel, &word, sizeof(word));
 
     // Aspect ratio 1 is the norm and means one pixel row per bit; only a stretched image repeats,
     // and paying a loop for the common case cost more than the store it guarded.
     for ([[maybe_unused]] auto const row: std::views::iota(1u, _aspectRatio))
     {
         pixel += rowBytes;
-        pixel[0] = color.red;
-        pixel[1] = color.green;
-        pixel[2] = color.blue;
-        pixel[3] = 0xFF;
+        std::memcpy(pixel, &word, sizeof(word));
     }
 }
 
 void SixelImageBuilder::renderRun(std::string_view sixels)
 {
-    // Without an explicit raster the image grows as it is painted, so the canvas a column may write
-    // into depends on what the column before it did -- nothing below would be loop-invariant. Every
-    // real encoder declares a raster (img2sixel, chafa and termbench-pro all emit '"Pan;Pad;Ph;Pv'),
-    // so the growth path keeps the per-column code and stays the simple one.
-    if (!_explicitSize)
+    if (!acceptSixels())
+        return;
+    // A column outside the image grows it, so nothing below would be loop-invariant. Real encoders
+    // declare a raster (img2sixel, chafa and termbench-pro all emit '"Pan;Pad;Ph;Pv'), so the growth path
+    // keeps the per-column code and stays the simple one.
+    if (!containsRun(sixels.size()))
     {
         Events::renderRun(sixels);
         return;
     }
 
-    auto const canvas = canvasSize();
-    auto const canvasWidth = unbox<unsigned>(canvas.width);
     auto x = _sixelCursor.column.as<unsigned>();
-    if (x >= canvasWidth)
-        return; // render() paints nothing and does not advance once the cursor is off the canvas
-
-    auto const run = std::min(static_cast<unsigned>(sixels.size()), canvasWidth - x);
 
     // Everything from here to the loop is what render() re-established on every single column, and
-    // none of it can change within a run: the cursor's line, the canvas, the colour and the buffer's
+    // none of it can change within a run: the cursor's line, the image, the colour and the buffer's
     // geometry are all fixed until a '-', '$', '#' or '!' ends the run -- and any of those would
     // have ended it before this call. On a real frame that setup measured 9.8 instructions per
     // painted column against 2.7 for the pixel stores it guarded.
-    auto const color = currentColor();
+    auto const color = currentPixel();
     auto const rowBytes = static_cast<size_t>(_stride) * 4;
-    // An explicit raster is exactly what storage covers -- setRaster() reshapes to it -- so the
-    // reserve() render() calls here can only ever early-return.
     auto* const base = _buffer.data();
     auto const band = bandRows();
 
-    for (auto const ch: sixels.substr(0, run))
+    auto paintedBits = 0u;
+    for (auto const ch: sixels)
     {
-        auto const bits = static_cast<unsigned>(static_cast<int>(ch) - 63) & SixelBitMask & band.fittingBits;
+        auto const bits = static_cast<unsigned>(static_cast<int>(ch) - 63) & SixelBitMask;
+        paintedBits |= bits;
         for (auto remaining = bits; remaining != 0; remaining &= remaining - 1)
         {
             auto const bit = static_cast<unsigned>(std::countr_zero(remaining));
-            paintBit(base + band.rowOffsets[bit] + (static_cast<size_t>(x) * 4), rowBytes, color);
+            paintBit(base + band[bit] + (static_cast<size_t>(x) * 4), rowBytes, color);
         }
         ++x;
     }
 
+    markPainted(paintedBits, x);
     _sixelCursor.column = ColumnOffset::cast_from(x);
 }
 
 SixelImageBuilder::BandRows SixelImageBuilder::bandRows() const noexcept
 {
     auto result = BandRows {};
-    auto const canvasHeight = unbox<unsigned>(canvasSize().height);
-    auto const y0 = _sixelCursor.line.as<unsigned>();
+    auto const y0 = _sixelCursor.line.as<size_t>();
     auto const rowBytes = static_cast<size_t>(_stride) * 4;
-
-    for (auto const bit: std::views::iota(0u, SixelBitCount))
-    {
-        auto const y = static_cast<uint64_t>(y0) + (static_cast<uint64_t>(bit) * _aspectRatio);
-        if (y + _aspectRatio > canvasHeight)
-            break; // bits only climb, so nothing above this fits either
-        result.fittingBits |= 1u << bit;
-        result.rowOffsets[bit] = static_cast<size_t>(y) * rowBytes;
-    }
+    for (auto const bit: std::views::iota(size_t { 0 }, result.size()))
+        result[bit] = (y0 + (bit * _aspectRatio)) * rowBytes;
     return result;
+}
+
+void SixelImageBuilder::markPainted(unsigned bits, unsigned right) noexcept
+{
+    if (bits == 0)
+        return;
+    auto const rows = static_cast<unsigned>(std::bit_width(bits)) * _aspectRatio;
+    _paintedBottom = std::max(_paintedBottom, _sixelCursor.line.as<unsigned>() + rows);
+    _paintedRight = std::max(_paintedRight, right);
+}
+
+bool SixelImageBuilder::containsRun(size_t columns) const noexcept
+{
+    // Storage as well as the image: before anything is painted the image is a 1x1 sentinel without any.
+    auto const width = uint64_t { std::min(_stride, unbox<unsigned>(_size.width)) };
+    auto const height = uint64_t { std::min(_allocatedHeight, unbox<unsigned>(_size.height)) };
+    return _sixelCursor.column.as<uint64_t>() + columns <= width
+           && _sixelCursor.line.as<uint64_t>() + sixelBandHeight() <= height;
 }
 
 void SixelImageBuilder::renderRepeated(int8_t sixel, unsigned count)
 {
+    if (!acceptSixels())
+        return;
     // render() is a no-op once the cursor has reached the canvas edge, so repetitions beyond it
     // cannot change anything -- and the count is attacker-controlled: '!4294967295~' would
     // otherwise spin through four billion calls that each do nothing but fail a bounds check.
-    auto const canvasWidth = unbox<unsigned>(canvasSize().width);
+    auto const canvasWidth = unbox<unsigned>(_maxSize.width);
     auto const cursorX = _sixelCursor.column.as<unsigned>();
     if (cursorX >= canvasWidth)
         return;
@@ -642,9 +691,9 @@ void SixelImageBuilder::renderRepeated(int8_t sixel, unsigned count)
         return;
     }
 
-    // Without an explicit raster each repetition may grow the image, so what one column writes
-    // depends on the one before it and none of the below holds. See renderRun().
-    if (!_explicitSize)
+    // Outside the image each repetition may grow it, so what one column writes depends on the one before
+    // it and none of the below holds. See renderRun().
+    if (!containsRun(run))
     {
         for ([[maybe_unused]] auto const repetition: std::views::iota(0u, run))
             render(sixel);
@@ -655,37 +704,33 @@ void SixelImageBuilder::renderRepeated(int8_t sixel, unsigned count)
     // pixels rather than `run` separate four-byte stores at a stride. That is a different shape from
     // renderRun(), which walks distinct bytes: here the buffer is written contiguously, one fill per
     // set bit, instead of scattered per column.
-    auto const color = currentColor();
-    auto const fill = RGBAColor { color.red, color.green, color.blue, 0xFF };
+    auto const color = currentPixel();
     auto const rowBytes = static_cast<size_t>(_stride) * 4;
     auto const runBytes = static_cast<size_t>(run) * 4;
     auto* const base = _buffer.data();
     auto const band = bandRows();
 
-    for (auto remaining = sixelBits & band.fittingBits; remaining != 0; remaining &= remaining - 1)
+    for (auto remaining = sixelBits; remaining != 0; remaining &= remaining - 1)
     {
         auto const bit = static_cast<unsigned>(std::countr_zero(remaining));
-        auto* dst = base + band.rowOffsets[bit] + (static_cast<size_t>(cursorX) * 4);
+        auto* dst = base + band[bit] + (static_cast<size_t>(cursorX) * 4);
         // Aspect ratio 1 is the norm: one pixel row per bit, so one fill.
         for ([[maybe_unused]] auto const row: std::views::iota(0u, _aspectRatio))
         {
-            fillRun({ dst, runBytes }, fill);
+            fillRun({ dst, runBytes }, color);
             dst += rowBytes;
         }
     }
 
+    markPainted(sixelBits, cursorX + run);
     _sixelCursor.column = ColumnOffset::cast_from(cursorX + run);
 }
 
 void SixelImageBuilder::finalize()
 {
-    if (_finalized)
-        return;
-    _finalized = true;
-
-    if (_explicitSize)
-        return;
-
+    // SixelParser::done() calls this unconditionally, so it may run twice: the second run finds the image
+    // sized and the buffer laid out already.
+    //
     // An empty buffer means nothing painted, so the image is only what the cursor walked over.
     // _size.height cannot tell that apart: a single painted row and `"1;1;Ph;1` are a height of 1 too.
     if (_allocatedHeight == 0)
@@ -693,12 +738,149 @@ void SixelImageBuilder::finalize()
         // unpainted_image_height_stays_within_the_canvas for the double-counting this replaced.
         setSize(ImageSize { .width = _size.width,
                             .height = Height::cast_from(_sixelCursor.line.as<unsigned>()) });
-    else
-        _explicitSize = true;
 
-    // Safe to set _explicitSize first: reshape() reads its arguments and the buffer's own geometry,
-    // never _size or canvasSize().
     reshape(unbox<unsigned>(_size.width), unbox<unsigned>(_size.height));
+
+    resolvePainted(_paintedBottom);
+}
+
+void SixelImageBuilder::resolvePainted(unsigned rows)
+{
+    auto const registers = registerPixels();
+    auto const rowBytes = size_t { _stride } * 4;
+    for (auto const row:
+         std::views::iota(size_t { 0 }, size_t { std::min({ rows, _paintedBottom, _allocatedHeight }) }))
+        resolveRegisters(std::span { _buffer }.subspan(row * rowBytes, size_t { _paintedRight } * 4),
+                         registers);
+}
+
+void SixelImageBuilder::releaseStorage() noexcept
+{
+    _buffer = {};
+    _stride = 0;
+    _allocatedHeight = 0;
+    _size = {};
+    _paintedBottom = 0;
+    _paintedRight = 0;
+}
+
+SixelBackground SixelImageBuilder::background(ImageSize surface,
+                                              Height cellHeight,
+                                              SixelScrolls scrolls) const noexcept
+{
+    if (_backgroundSelect == SixelBackgroundSelect::Keep)
+        return {};
+
+    auto const surfaceHeight = unbox<unsigned>(surface.height);
+    auto const top = backgroundTop();
+    auto result = SixelBackground {
+        .width = std::min(_backgroundSize.width.value_or(unbox<unsigned>(surface.width)),
+                          unbox<unsigned>(surface.width)),
+        .from = std::min(top, surfaceHeight),
+        .to = std::min(top + std::min(_backgroundSize.height.value_or(surfaceHeight), surfaceHeight),
+                       surfaceHeight),
+    };
+
+    auto const bandTop = _bandTop.as<uint64_t>();
+    auto const bandHeight = sixelBandHeight();
+    auto const bandBottom = bandTop + bandHeight;
+    if (scrolls == SixelScrolls::Yes && (_bandsFrom || bandBottom > surfaceHeight))
+    {
+        auto const cell = uint64_t { unbox<unsigned>(cellHeight) };
+        auto const phase = bandTop % bandHeight;
+        auto const bandsThatFit = surfaceHeight > phase ? (surfaceHeight - phase) / bandHeight : 0;
+        result.bandsFrom =
+            _bandsFrom.value_or(std::max(top, static_cast<unsigned>(phase + (bandsThatFit * bandHeight))));
+        result.bandsTo = static_cast<unsigned>((bandBottom + cell - 1) / cell * cell);
+    }
+    return result;
+}
+
+namespace
+{
+    /// @return @p pixels rounded up to whole cells of @p cell pixels.
+    [[nodiscard]] constexpr unsigned wholeCells(unsigned pixels, unsigned cell) noexcept
+    {
+        return (pixels + cell - 1) / cell * cell;
+    }
+
+    /// @return @p value less @p amount, but not below zero.
+    [[nodiscard]] constexpr unsigned less(unsigned value, unsigned amount) noexcept
+    {
+        return value - std::min(value, amount);
+    }
+} // namespace
+
+SixelPiece SixelImageBuilder::copyPiece(SixelBackground const& background,
+                                        ImageSize cellSize,
+                                        unsigned rows) const
+{
+    auto const copiedRows = std::min(_paintedBottom, rows);
+    auto const width = wholeCells(_paintedRight, unbox<unsigned>(cellSize.width));
+    auto const height = width != 0 ? wholeCells(copiedRows, unbox<unsigned>(cellSize.height)) : 0;
+    auto piece = SixelPiece { .data = Buffer(static_cast<size_t>(width) * height * 4),
+                              .size = ImageSize { Width(width), Height(height) },
+                              .background = background,
+                              .lastBandTop = _bandTop.as<unsigned>(),
+                              .bandHeight = sixelBandHeight() };
+    if (height == 0)
+        piece.size = ImageSize {};
+
+    auto const pixels = std::span { piece.data };
+    for (auto const row: std::views::iota(0u, height != 0 ? copiedRows : 0))
+        std::copy_n(_buffer.data() + (static_cast<size_t>(row) * _stride * 4),
+                    static_cast<size_t>(std::min(width, _stride)) * 4,
+                    pixels.subspan(static_cast<size_t>(row) * width * 4).data());
+    return piece;
+}
+
+SixelPiece SixelImageBuilder::takeAll(SixelBackground const& background, ImageSize cellSize)
+{
+    // What is drawn already has the image's layout, so nothing needs to be copied.
+    auto const isWholeCells =
+        wholeCells(_paintedRight, unbox<unsigned>(cellSize.width)) == _paintedRight
+        && wholeCells(_paintedBottom, unbox<unsigned>(cellSize.height)) == _paintedBottom;
+    auto const hasLayout =
+        isWholeCells && _paintedBottom != 0 && _stride == _paintedRight && _allocatedHeight == _paintedBottom;
+    auto piece = hasLayout ? SixelPiece { .data = std::move(_buffer),
+                                          .size = _size,
+                                          .background = background,
+                                          .lastBandTop = _bandTop.as<unsigned>(),
+                                          .bandHeight = sixelBandHeight() }
+                           : copyPiece(background, cellSize, _paintedBottom);
+    releaseStorage();
+    return piece;
+}
+
+std::optional<SixelPiece> SixelImageBuilder::takeRows(SixelBackground const& background, ImageSize cellSize)
+{
+    auto const cellHeight = unbox<unsigned>(cellSize.height);
+    auto const rows = _bandTop.as<unsigned>() / cellHeight * cellHeight;
+    if (rows == 0)
+        return std::nullopt;
+
+    resolvePainted(rows);
+    auto piece = copyPiece(background.above(rows), cellSize, rows);
+
+    // The storage stays as it is, so that painting on goes as fast as before.
+    auto const rowBytes = static_cast<size_t>(_stride) * 4;
+    auto const moved = std::min(rows, _allocatedHeight);
+    std::ranges::copy(std::span { _buffer }.subspan(moved * rowBytes), _buffer.begin());
+    std::ranges::fill(std::span { _buffer }.last(moved * rowBytes), uint8_t { 0 });
+
+    _paintedBottom = less(_paintedBottom, rows);
+    _bandTop = LineOffset::cast_from(less(_bandTop.as<unsigned>(), rows));
+    _sixelCursor.line = LineOffset::cast_from(less(_sixelCursor.line.as<unsigned>(), rows));
+    // Until the first sixel there is no background to take any of.
+    if (_backgroundTop)
+    {
+        if (_backgroundSize.height)
+            _backgroundSize.height = less(*_backgroundSize.height, less(rows, *_backgroundTop));
+        _backgroundTop = less(*_backgroundTop, rows);
+    }
+    if (_backgroundTop && background.bandsFrom < background.bandsTo)
+        _bandsFrom = less(background.bandsFrom, rows);
+    return piece;
 }
 
 void SixelImageBuilder::reshape(unsigned newStride, unsigned newRows)
@@ -711,24 +893,13 @@ void SixelImageBuilder::reshape(unsigned newStride, unsigned newRows)
     auto const pixelsPerRow = std::min(newStride, _stride);
     auto const rowBytes = static_cast<size_t>(newStride) * 4;
 
-    // Every byte is written at most once: carried-over pixels are copied, and only genuinely new
-    // area is background-filled. Filling the whole buffer first would re-do the copied region --
-    // and background, not std::vector's zero-fill, is what newly exposed image area must show.
     for (auto const row: std::views::iota(0u, rowsToCopy))
     {
         auto* const dst = tempBuffer.data() + (row * rowBytes);
         std::copy_n(_buffer.data() + (static_cast<size_t>(row) * _stride * 4),
                     static_cast<size_t>(pixelsPerRow) * 4,
                     dst);
-        if (pixelsPerRow < newStride)
-            fillRun({ dst + (static_cast<size_t>(pixelsPerRow) * 4),
-                      static_cast<size_t>(newStride - pixelsPerRow) * 4 },
-                    _fillColor);
     }
-
-    if (rowsToCopy < newRows)
-        fillRun({ tempBuffer.data() + (rowsToCopy * rowBytes), (newRows - rowsToCopy) * rowBytes },
-                _fillColor);
 
     _buffer.swap(tempBuffer);
     _stride = newStride;
@@ -753,9 +924,8 @@ void SixelImageBuilder::reserve(unsigned columns, unsigned rows)
     if (columns <= _stride && rows <= _allocatedHeight)
         return;
 
-    auto const canvas = canvasSize();
-    reshape(std::max(_stride, grownTo(_stride, columns, unbox<unsigned>(canvas.width))),
-            std::max(_allocatedHeight, grownTo(_allocatedHeight, rows, unbox<unsigned>(canvas.height))));
+    reshape(std::max(_stride, grownTo(_stride, columns, unbox<unsigned>(_maxSize.width))),
+            std::max(_allocatedHeight, grownTo(_allocatedHeight, rows, unbox<unsigned>(_maxSize.height))));
 }
 
 } // namespace vtbackend

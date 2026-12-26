@@ -22,7 +22,8 @@ inline constexpr std::size_t InFlightTailRetainedCapacity = std::size_t { 4 } * 
 enum class TailCompleteness : uint8_t
 {
     Complete = 0, ///< Every byte in flight is kept; an empty tail when the parser is at rest.
-    Overflowed,   ///< The sequence in flight outgrew the limit: its bytes are dropped, and so is a handover.
+    Overflowed,   ///< The sequence in flight outgrew the limit or cannot be replayed: its bytes are dropped,
+                  ///< and so is a handover.
 };
 
 /// Where the DCS whose payload is in flight was hooked: what the hook decided may depend on it.
