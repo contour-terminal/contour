@@ -535,6 +535,17 @@ constexpr StringLiteral SecureInputConfig {
     "\n"
 };
 
+constexpr StringLiteral ConfirmCloseConfig {
+    "{comment} When closing a pane, a tab, a workspace or a window, or quitting, asks first (ignore-case).\n"
+    "{comment}   running = while a program other than an idle shell runs in what would end, and only then.\n"
+    "{comment}   sidebar = always from the sidebar's menus; Backspace on a tab, and closing a workspace,\n"
+    "{comment}             while a program runs; any other way of closing never asks.\n"
+    "{comment}   never   = never. `off`, `false` and `no` read as `never`.\n"
+    "{comment} Closing a window whose shells a daemon keeps running ends nothing, and never asks.\n"
+    "confirm_close: {}\n"
+    "\n"
+};
+
 constexpr StringLiteral WindowControlStyleConfig {
     "{comment} How the window's own minimize/maximize/close controls are drawn, and which side of\n"
     "{comment} the tab bar they sit on (ignore-case). Only applies while the native title bar is\n"
@@ -3194,6 +3205,24 @@ constexpr StringLiteral SecureInputWeb {
     "\n"
 };
 
+constexpr StringLiteral ConfirmCloseWeb {
+    "\n"
+    "When closing a pane, a tab, a workspace or a window, or quitting, asks first. Valid values "
+    "(ignore-case):\n"
+    "\n"
+    "- `running` — while a program other than an idle shell runs in what would end, and only then. One "
+    "question for the whole action, naming what still runs. This is the default of "
+    "`defaults_edition: native2026`.\n"
+    "- `sidebar` — closing from the sidebar's menus always asks; Backspace on a tab, and closing a "
+    "workspace, ask while a program runs; any other way of closing never asks. This is the default of the "
+    "Classic edition, which every configuration written before 0.9.0 is.\n"
+    "- `never` — nothing asks. `off`, `false` and `no` read as `never`.\n"
+    "\n"
+    "Closing a window whose shells a daemon keeps running ends nothing, and never asks. Nor does logging out "
+    "or shutting down. See [Closing and pasting safely](../safety.md).\n"
+    "\n"
+};
+
 constexpr StringLiteral WindowControlStyleWeb {
     "\n"
     "Selects how the window's own minimize/maximize/close controls are drawn, and which side of the tab "
@@ -4439,6 +4468,10 @@ struct Text<ChromeDensity>: DocumentationEntry<ChromeDensityConfig, ChromeDensit
 };
 template <>
 struct Text<SecureInput>: DocumentationEntry<SecureInputConfig, SecureInputWeb>
+{
+};
+template <>
+struct Text<ConfirmClose>: DocumentationEntry<ConfirmCloseConfig, ConfirmCloseWeb>
 {
 };
 template <>

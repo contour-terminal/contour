@@ -26,6 +26,7 @@
 #include <contour/session/TerminalSessionManager.hpp>
 #include <contour/window/AttentionJump.hpp>
 #include <contour/window/CloseDialogTable.hpp>
+#include <contour/window/ClosePolicy.hpp>
 #include <contour/window/ContextMenuModel.hpp>
 #include <contour/window/DaemonDriftModel.hpp>
 #include <contour/window/DaemonExtensionConsentModel.hpp>
@@ -2220,33 +2221,118 @@ void WindowController::closeTabAskingIfBusy(int row)
     auto* tab = tabAtRow(row);
     if (tab == nullptr)
         return;
-
-    auto activities = std::vector<window::PaneActivity> {};
-    auto program = std::string {};
-    tab->rootPane()->walkTree([&](vtworkspace::Pane& pane) {
-        if (!pane.isLeaf())
-            return;
-        auto const* session = _manager.sessionForId(pane.session());
-        auto const activity = session != nullptr ? session->paneActivity() : window::PaneActivity::Unknown;
-        activities.push_back(activity);
-        if (activity == window::PaneActivity::Running && program.empty())
-            program = session->foregroundProcessName();
-    });
-
-    if (window::closeConfirmationFor(activities) == window::CloseConfirmation::None)
+    auto const policy = _manager.app().config().confirmClose.value();
+    if (policy != config::ConfirmClose::Sidebar)
     {
-        closeTabAtIndex(row);
+        closeTabAtIndex(row); // one question, worded as every other way of closing the tab
+        return;
+    }
+
+    auto const panes = session::TerminalSessionManager::programsOf(_manager.sessionsOfTab(tab));
+    if (window::closeConfirmationFor(policy, CloseDoor::IfBusy, panes) == window::CloseConfirmation::None)
+    {
+        _manager.closeTabAtIndex(_displayed, row);
         return;
     }
     auto* active = _manager.sessionForId(tab->activePane()->session());
-    emit closeTabConfirmationRequested(
-        tab->id().value, resolvedTabLabel(tab, active, row), QString::fromStdString(program));
+    emit closeTabConfirmationRequested(tab->id().value,
+                                       resolvedTabLabel(tab, active, row),
+                                       QString::fromStdString(window::firstProgramOf(panes)));
 }
 
 void WindowController::confirmCloseTab(quint64 tab)
 {
     if (auto const row = rowOfTab(vtworkspace::TabId { tab }); row >= 0)
-        closeTabAtIndex(row);
+        _manager.closeTabAtIndex(_displayed, row);
+}
+
+window::CloseConfirmation WindowController::askBeforeClosing(CloseQuestion question)
+{
+    auto const policy = _manager.app().config().confirmClose.value();
+    if (closeConfirmationFor(policy, question.door, question.panes) == CloseConfirmation::None)
+        return CloseConfirmation::None;
+
+    question.subject.running = runningSentence(question.panes);
+    auto const text = closeDialogText(question.kind, question.subject);
+    // A question asked while another is open takes its place: the window has one, and what it closes is
+    // always what it names.
+    _closeQuestion = std::move(question);
+    if (_closeQuestion->kind == CloseKind::Application && _osWindow != nullptr)
+    {
+        // Asked of the application, by its menu or the Dock: this window may be minimised, or behind others.
+        _osWindow->setWindowStates(_osWindow->windowStates() & ~Qt::WindowStates { Qt::WindowMinimized });
+        _osWindow->raise();
+        _osWindow->requestActivate();
+    }
+    emit closeQuestionRequested(
+        { { QStringLiteral("heading"), QString::fromStdString(text.heading) },
+          { QStringLiteral("message"), QString::fromStdString(text.message) },
+          { QStringLiteral("acceptText"), QString::fromStdString(text.acceptText) } });
+    return CloseConfirmation::Ask;
+}
+
+void WindowController::closeOrAsk(CloseQuestion question)
+{
+    auto const close = question.close;
+    if (askBeforeClosing(std::move(question)) == CloseConfirmation::None)
+        close();
+}
+
+void WindowController::confirmRequestedClose()
+{
+    // Taken out first: closing may end this window, or withdraw the question.
+    if (auto const question = std::exchange(_closeQuestion, std::nullopt))
+        question->close();
+}
+
+bool WindowController::askBeforeClosingWindow()
+{
+    // Already closing, or closed by a quit the user confirmed: nothing to ask.
+    if (_closing || _manager.quitConsent() == session::TerminalSessionManager::QuitConsent::Given)
+        return false;
+    // Closing a window detaches what a daemon hosts, which lives on: only this process's own panes end.
+    auto ending = std::vector<session::TerminalSession*> {};
+    auto tabs = size_t { 0 };
+    for (auto const workspace: _owned)
+    {
+        auto const* const held = _manager.model().workspace(workspace);
+        if (held == nullptr)
+            continue;
+        for (auto const row: std::views::iota(0, held->tabCount()))
+        {
+            auto const before = ending.size();
+            std::ranges::copy_if(_manager.sessionsOfTab(held->tabAt(row)),
+                                 std::back_inserter(ending),
+                                 &session::TerminalSession::endsWithThisProcess);
+            if (ending.size() > before)
+                ++tabs;
+        }
+    }
+    return askBeforeClosing({ .kind = CloseKind::Window,
+                              .door = CloseDoor::Direct,
+                              .subject = { .label = {}, .tabs = tabs, .panes = ending.size(), .program = {} },
+                              .panes = session::TerminalSessionManager::programsOf(ending),
+                              .tab = std::nullopt,
+                              .close = [this] { closeWindow(); } })
+           == CloseConfirmation::Ask;
+}
+
+std::vector<PaneProgram> WindowController::programsListed(std::span<DirectoryTab const> tabs) const
+{
+    auto programs = std::vector<PaneProgram> {};
+    for (auto const& tab: tabs)
+        for (auto const& pane: tab.panes)
+            programs.push_back(programListed(pane.key));
+    return programs;
+}
+
+PaneProgram WindowController::programListed(PaneKey key) const
+{
+    for (auto const workspace: _owned)
+        for (auto const* const session: _manager.sessionsOfWindow(workspace))
+            if (_manager.paneKeyOf(session->modelSessionId()) == key)
+                return session->paneProgram();
+    return {};
 }
 // }}}
 
@@ -2257,17 +2343,69 @@ void WindowController::confirmCloseWorkspace(quint64 workspace)
 
 void WindowController::closeTabAtIndex(int index)
 {
-    _manager.closeTabAtIndex(_displayed, index);
+    if (auto const* const tab = tabAtRow(index))
+        std::ignore = closeTabAskingFirst(tab->id());
+}
+
+bool WindowController::closeTabAskingFirst(vtworkspace::TabId id)
+{
+    auto const row = rowOfTab(id);
+    auto* const tab = tabAtRow(row);
+    if (tab == nullptr)
+        return false;
+    auto const sessions = _manager.sessionsOfTab(tab);
+    auto* const active = _manager.sessionForId(tab->activePane()->session());
+    closeOrAsk({ .kind = CloseKind::Tab,
+                 .door = CloseDoor::Direct,
+                 .subject = { .label = resolvedTabLabel(tab, active, row).toStdString(),
+                              .tabs = 1,
+                              .panes = sessions.size(),
+                              .program = {} },
+                 .panes = session::TerminalSessionManager::programsOf(sessions),
+                 .tab = id,
+                 // By its id: rows shift while the question is open, and a tab that went closes nothing.
+                 .close = [this, id] { confirmCloseTab(id.value); } });
+    return true;
+}
+
+void WindowController::closeTabsAskingFirst(CloseKind kind, int index)
+{
+    auto const* const held = window();
+    auto const* const anchor = tabAtRow(index);
+    if (held == nullptr || anchor == nullptr)
+        return;
+    auto sessions = std::vector<session::TerminalSession*> {};
+    auto tabs = size_t { 0 };
+    for (auto const row: std::views::iota(0, held->tabCount()))
+        if (kind == CloseKind::TabsToRight ? row > index : row != index)
+        {
+            ++tabs;
+            std::ranges::copy(_manager.sessionsOfTab(held->tabAt(row)), std::back_inserter(sessions));
+        }
+    closeOrAsk({ .kind = kind,
+                 .door = CloseDoor::Direct,
+                 .subject = { .label = {}, .tabs = tabs, .panes = sessions.size(), .program = {} },
+                 .panes = session::TerminalSessionManager::programsOf(sessions),
+                 .tab = anchor->id(),
+                 .close = [this, kind, id = anchor->id()] {
+                     auto const row = rowOfTab(id);
+                     if (row < 0)
+                         return;
+                     if (kind == CloseKind::TabsToRight)
+                         _manager.closeTabsToRight(_displayed, row);
+                     else
+                         _manager.closeOtherTabs(_displayed, row);
+                 } });
 }
 
 void WindowController::closeOtherTabs(int index)
 {
-    _manager.closeOtherTabs(_displayed, index);
+    closeTabsAskingFirst(CloseKind::OtherTabs, index);
 }
 
 void WindowController::closeTabsToRight(int index)
 {
-    _manager.closeTabsToRight(_displayed, index);
+    closeTabsAskingFirst(CloseKind::TabsToRight, index);
 }
 
 QVariantList WindowController::tabColorPalette() const
@@ -4042,8 +4180,42 @@ void WindowController::askToClose(CloseKind kind, SidebarRowKey const& key)
         label = QString::fromStdString(shown.title);
         program = QString::fromStdString(shown.program);
     }
+    if (_manager.app().config().confirmClose.value() != config::ConfirmClose::Sidebar)
+    {
+        closeOrAsk(sidebarCloseQuestion(kind, key, label));
+        return;
+    }
     emit sidebarCloseConfirmationRequested(
         static_cast<int>(kind), key.workspace, key.tab, key.pane.value, label, program);
+}
+
+WindowController::CloseQuestion WindowController::sidebarCloseQuestion(CloseKind kind,
+                                                                       SidebarRowKey const& key,
+                                                                       QString const& label)
+{
+    auto const directory =
+        _directorySource != nullptr ? _directorySource->directory() : WorkspaceDirectory {};
+    auto const* const listed = findWorkspace(directory, key.workspace);
+    auto panes = std::vector<PaneProgram> {};
+    if (kind == CloseKind::Pane)
+        panes.push_back(programListed(key.pane));
+    else if (listed != nullptr && kind == CloseKind::Workspace)
+        panes = programsListed(listed->tabs);
+    else if (auto const* const tab = listed != nullptr ? findTab(*listed, key.tab) : nullptr)
+        panes = programsListed({ tab, 1 });
+    auto const paneCount = panes.size();
+    return { .kind = kind,
+             .door = CloseDoor::SidebarMenu,
+             .subject = { .label = label.toStdString(),
+                          .tabs = listed != nullptr ? listed->tabs.size() : 0,
+                          .panes = paneCount,
+                          .program = {} },
+             .panes = std::move(panes),
+             // The directory's ids, which for a daemon's window are not the model's.
+             .tab = std::nullopt,
+             .close = [this, kind, key] {
+                 confirmClose(static_cast<int>(kind), key.workspace, key.tab, key.pane.value);
+             } };
 }
 
 QVariantMap WindowController::closeConfirmation(
@@ -4092,6 +4264,11 @@ void WindowController::confirmClose(int kind, quint64 workspace, quint64 tab, qu
                                                   .pane = PaneKey { pane } },
                                   actions::Action { actions::ClosePane {} });
             break;
+        // Asked by closeQuestionRequested(), and answered by confirmRequestedClose().
+        case CloseKind::OtherTabs:
+        case CloseKind::TabsToRight:
+        case CloseKind::Window:
+        case CloseKind::Application: break;
     }
 }
 
@@ -4124,9 +4301,18 @@ void WindowController::runSidebarActionShown(SidebarRowKey const& row, actions::
         if (row.kind == SidebarRowKind::Tab)
         {
             if (auto const* const tab = activeModelTab())
-                runTabAction(tab->id(), action);
+            {
+                // A close gets here once it was confirmed: it must not ask again.
+                if (std::holds_alternative<actions::CloseTab>(action))
+                    confirmCloseTab(tab->id().value);
+                else
+                    runTabAction(tab->id(), action);
+            }
         }
-        else if (auto* const session = activeSession())
+        else if (auto* const session = activeSession();
+                 session != nullptr && std::holds_alternative<actions::ClosePane>(action))
+            _manager.closeActivePane(session, session::SessionEnd::Destroy);
+        else if (session != nullptr)
             session->executeAction(action);
         _sidebarActionRow.reset();
         return RowActionOutcome::Done;
@@ -4803,7 +4989,14 @@ void WindowController::onTabAdded(int)
 void WindowController::onTabAboutToBeRemoved(int index)
 {
     if (auto const* tab = tabAtRow(index); tab != nullptr)
+    {
         emit closeTabConfirmationWithdrawn(tab->id().value);
+        if (_closeQuestion && _closeQuestion->tab == tab->id())
+        {
+            _closeQuestion.reset();
+            emit closeQuestionWithdrawn();
+        }
+    }
     // The tab well's focus belongs to a tab, not to a row: the tab itself going ends it.
     if (_chromeArea == window::ChromeArea::Tabs && _focusedTab && tabIdAtRow(index) == _focusedTab)
         _focusedTabRemoval = FocusedTabRemoval::Pending;

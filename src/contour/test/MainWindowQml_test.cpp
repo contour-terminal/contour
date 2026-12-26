@@ -5506,6 +5506,75 @@ TEST_CASE("keys in the tab well reach the controller (offscreen)",
     CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
 }
 
+TEST_CASE("the window's close question is shown as worded, answered once, and withdrawn (offscreen)",
+          "[contour][gui][qml][mainwindow][close]")
+{
+    QQmlEngine engine;
+    MockMainController controller { MainWindowScene { .tabCount = 2 } };
+    contour::test::QmlMessageCapture warnings;
+    auto root = loadMainWindow(engine, controller, warnings, rowSetup(ChromeStyle::MacOS));
+    showWindow(*root);
+    activated(*root);
+    auto* dialog = root->findChild<QObject*>(QStringLiteral("closeConfirmation"));
+    REQUIRE(dialog != nullptr);
+    auto const answers = [&] {
+        return controller.calls.filter(QStringLiteral("confirmRequestedClose"));
+    };
+
+    emit controller.closeQuestionRequested(
+        { { QStringLiteral("heading"), QStringLiteral("Quit Contour?") },
+          { QStringLiteral("message"), QStringLiteral("“vim” is still running.") },
+          { QStringLiteral("acceptText"), QStringLiteral("Quit") } });
+    REQUIRE(QTest::qWaitFor([&] { return dialog->property("opened").toBool(); }, 2000));
+    CHECK(dialog->property("heading").toString() == QStringLiteral("Quit Contour?"));
+    CHECK(dialog->property("message").toString() == QStringLiteral("“vim” is still running."));
+    CHECK(dialog->property("acceptText").toString() == QStringLiteral("Quit"));
+    // Cancel is what Enter takes.
+    CHECK(dialog->property("defaultButton").toInt() == 1);
+
+    SECTION("yes")
+    {
+        REQUIRE(QMetaObject::invokeMethod(dialog, "accept"));
+        CHECK(answers().size() == 1);
+    }
+
+    SECTION("Cancel")
+    {
+        REQUIRE(QMetaObject::invokeMethod(dialog, "reject"));
+        REQUIRE(QTest::qWaitFor([&] { return !dialog->property("opened").toBool(); }, 2000));
+        CHECK(answers().isEmpty());
+    }
+
+    SECTION("what it was about goes")
+    {
+        emit controller.closeQuestionWithdrawn();
+        REQUIRE(QTest::qWaitFor([&] { return !dialog->property("opened").toBool(); }, 2000));
+        CHECK(answers().isEmpty());
+    }
+    CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
+}
+
+TEST_CASE("the window's close button waits for the question (offscreen)",
+          "[contour][gui][qml][mainwindow][close]")
+{
+    QQmlEngine engine;
+    MockMainController controller { MainWindowScene { .tabCount = 1 } };
+    contour::test::QmlMessageCapture warnings;
+    auto root = loadMainWindow(engine, controller, warnings, rowSetup(ChromeStyle::MacOS));
+    showWindow(*root);
+    auto& window = activated(*root);
+
+    controller.asksBeforeClosing = true;
+    CHECK_FALSE(window.close());
+    CHECK(window.isVisible());
+    CHECK_FALSE(controller.calls.contains(QStringLiteral("closeWindow")));
+
+    controller.asksBeforeClosing = false;
+    CHECK(window.close());
+    CHECK(controller.calls.contains(QStringLiteral("closeWindow")));
+    CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
+}
+
 TEST_CASE("closing a busy tab asks first, and Cancel keeps it (offscreen)",
           "[contour][gui][qml][mainwindow][chromefocus]")
 {

@@ -22,6 +22,7 @@
 #include <contour/platform/ExecutionPolicySource.hpp>
 #include <contour/platform/ExternalLauncher.hpp>
 #include <contour/platform/KnownFolders.hpp>
+#include <contour/platform/QuitGate.hpp>
 #include <contour/platform/Registry.hpp>
 #include <contour/platform/ShellRcEditor.hpp>
 #include <contour/platform/SpeechSynthesizer.hpp>
@@ -439,6 +440,12 @@ class ContourGuiApp:
     /// Quits when no window keeps the app running: the quick terminal keeps it only while it is on screen
     /// (ruling D1), so hiding it after the last ordinary window closed ends the process.
     void quitIfNothingKeepsAppAlive();
+    /// How long after the system announced its logout or shutdown the windows close without a question.
+    static constexpr auto SystemQuitConsentTime = std::chrono::minutes { 1 };
+    /// What becomes of a quit no window was asked for: held back while the one question about it is up.
+    /// @param origin Who asked; the system is never kept waiting.
+    /// @return Whether the application may quit now.
+    [[nodiscard]] platform::QuitVerdict decideQuit(platform::QuitOrigin origin);
 
     /// The quick terminal's hotkey is registered: the problem shown for an earlier refusal goes.
     void reportQuickTerminalHotkeyBound();

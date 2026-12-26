@@ -2259,7 +2259,7 @@ void NativeController::onSessionEvent(RemoteScreen const& screen, vthost::proto:
             binding->second.pty->setInputEcho(value);
         return;
     }
-    // The same way: read when the user closes the pane (TerminalSession::paneActivity).
+    // The same way: read when the user closes the pane (TerminalSession::paneProgram).
     if (auto const* foreground = std::get_if<vthost::proto::SessionForeground>(&event))
     {
         auto activity = vthost::foregroundFromWire(*foreground);

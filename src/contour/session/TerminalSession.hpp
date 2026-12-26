@@ -34,6 +34,7 @@
 #include <contour/session/SizeIndicator.hpp>
 #include <contour/session/SwitchPermission.hpp>
 #include <contour/window/ChromeKeys.hpp>
+#include <contour/window/ClosePolicy.hpp>
 #include <contour/window/DroppedText.hpp>
 #include <contour/window/HostChipState.hpp>
 #include <contour/window/PaneState.hpp>
@@ -1253,12 +1254,14 @@ class TerminalSession: public QAbstractItemModel, public vtbackend::Terminal::Ev
     ///         a pane whose foreground process is not reported. Empty when the profile names none.
     [[nodiscard]] std::string shellProgramName() const;
 
-    /// Whether a program other than the shell is in front of this session's shell, which decides if closing
-    /// its tab asks first. GUI thread; one query of the process table.
-    /// @return Unknown for a remote-hosted pane or a device that cannot name its foreground process; closing
-    /// a
-    ///         tab asks about such a pane, since it may be running anything.
-    [[nodiscard]] window::PaneActivity paneActivity() const;
+    /// What is in front of this session's shell, which decides if closing it asks first: as the device says
+    /// (vtpty::Pty::foregroundActivity()), else as a shell with integration reports its commands. GUI thread;
+    /// one query of the process table. Takes the terminal lock where the device cannot tell.
+    /// @return Idle for an ended session, too: nothing is lost with it. Unknown where neither can tell.
+    [[nodiscard]] window::PaneProgram paneProgram() const;
+    /// @return Whether the session's program runs in this process's own device, and so ends when its window
+    ///         closes; one a daemon or a tmux server hosts lives on.
+    [[nodiscard]] bool endsWithThisProcess() const noexcept { return _hosting == SessionHosting::Local; }
 
     /// What this session's tab hover card says of its commands (tabHoverLines()): the running command as
     /// the shell reported it, else the foreground program when it is not the shell, and the last one that

@@ -9,6 +9,7 @@
 #include <contour/config/ConfigDocumentationTags.hpp>
 #include <contour/config/ConfigEnum.hpp>
 #include <contour/config/ConfigFwd.hpp>
+#include <contour/config/ConfirmClose.hpp>
 #include <contour/config/DaemonExtensionConfig.hpp>
 #include <contour/config/DefaultsEdition.hpp>
 #include <contour/config/FinishNotificationConfig.hpp>
@@ -1005,6 +1006,7 @@ struct EditionDefaults
     ScrollBarModePreference scrollBarMode;          ///< The profile's `scrollbar.mode`.
     vtbackend::PreeditStyle preeditStyle;           ///< How an input method's preedit is drawn.
     SecureInputMode secureInput;                    ///< `secure_input`: the lock and Secure Keyboard Entry.
+    ConfirmClose confirmClose;                      ///< `confirm_close`: when closing asks first.
     vtbackend::ScrollbarMarkSources scrollBarMarks; ///< The profile's `scrollbar.marks`.
 };
 
@@ -1325,6 +1327,9 @@ struct Config
     // which profile asks for it cannot be the answer. Off in Classic, which never showed the lock.
     ConfigEntry<SecureInputMode, documentation::SecureInput> secureInput {
         editionDefaults(defaultsEdition).secureInput
+    };
+    ConfigEntry<ConfirmClose, documentation::ConfirmClose> confirmClose {
+        editionDefaults(defaultsEdition).confirmClose
     };
     // Empty / 0 mean "inherit the default profile's regular font", which is what makes the
     // terminal-style chrome match the grid below it. Resolved in UiStyleProvider, not here, because

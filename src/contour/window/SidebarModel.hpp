@@ -98,7 +98,7 @@ enum class RowActivation : uint8_t
     Shown,       ///< What the row names is shown.
 };
 
-/// What a close confirmation is about (@see window::CloseKind, which it mirrors).
+/// What a close confirmation of the sidebar is about (@see window::CloseKind, whose first values it mirrors).
 enum class CloseKind : uint8_t
 {
     Workspace = 0, ///< A workspace.
