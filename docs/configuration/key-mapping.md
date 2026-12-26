@@ -316,8 +316,8 @@ is not bound to a key by default.
 
 ## Workspace sidebar
 
-The [workspace sidebar](../sidebar.md) is shown and started by the `native2026` defaults (`defaults_edition`),
-which also bind its chords. A configuration with `defaults_edition: classic` binds none of them but
+The [workspace sidebar](../sidebar.md) is hidden at first. The `native2026` defaults (`defaults_edition`) bind
+its chords. A configuration with `defaults_edition: classic` binds none of them but
 `MoveWorkspaceUp`/`Down`, which every edition binds beside `CycleWorkspace`. A `native2026` configuration written
 before the sidebar existed still gets them, unless it binds the same chord itself.
 

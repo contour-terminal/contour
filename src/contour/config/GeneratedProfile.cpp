@@ -80,6 +80,12 @@ namespace
         SupersededDefault { .key = "status_line.indicator.middle",
                             .value = "{Title:Left= « ,Right= » }",
                             .lastShippedIn = Release::Contour060 },
+        // No release: only builds of master between 0.8.0 and 0.9.0 generated it. They count as 0.8.0, whose
+        // other superseded defaults are Classic's.
+        SupersededDefault { .key = "terminal_size.columns",
+                            .value = "100",
+                            .lastShippedIn = Release::Contour080,
+                            .edition = DefaultsEdition::Native2026 },
     };
 
     /// The top-level keys every release above generated: a profile without one of them was not generated.
