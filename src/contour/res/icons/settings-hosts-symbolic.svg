@@ -1,0 +1,2 @@
+<!-- SPDX-License-Identifier: Apache-2.0. Drawn for Contour on the freedesktop 16x16 symbolic grid: the Settings sidebar's Hosts (a globe). -->
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.25" fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M1.75 8h12.5M8 1.75c-1.9 1.7-2.75 3.8-2.75 6.25s.85 4.55 2.75 6.25c1.9-1.7 2.75-3.8 2.75-6.25S9.9 3.45 8 1.75Z" fill="none" stroke="#2e3436" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>

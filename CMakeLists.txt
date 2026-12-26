@@ -452,6 +452,11 @@ if(CONTOUR_TESTING)
         contour_add_lint_gate(check_qml_sizes check-qml-sizes.py)
         contour_add_lint_gate(check_qml_sizes_selftest check-qml-sizes.py --self-test)
 
+        # ...and its faces from chromeStyle.type or the session: a family named in QML ("monospace") is one
+        # the platform may not have, and macOS and Windows substitute a proportional face for it.
+        contour_add_lint_gate(check_qml_fonts check-qml-fonts.py)
+        contour_add_lint_gate(check_qml_fonts_selftest check-qml-fonts.py --self-test)
+
         # The compile-time measurement script's aggregator, checked on embedded fixture traces in both
         # Source event shapes Clang emits; the measurement itself is run by hand (docs/internals/build-times.md).
         contour_add_lint_gate(measure_compile_times_selftest measure-compile-times.py --self-test)

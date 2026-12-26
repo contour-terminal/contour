@@ -162,6 +162,7 @@ struct SidebarRow
     std::string program;                         ///< The program the reason is about; empty when unknown.
     std::string folder;                          ///< The pane's working directory; empty when unknown.
     std::string fullFolder;                      ///< The hover card's folder: whole, to MaxFullReasonLength.
+    std::string place;                           ///< `Pane 2` where a pane row reads as a sibling does.
     std::string gitText;                         ///< Workspace rows: `feat/billing ↑2 ↓1`.
     TimeText time;                               ///< The right-hand side.
     Urgency urgency = Urgency::Idle;             ///< Rolled up over the panes beneath a parent row.
@@ -320,21 +321,22 @@ enum class SecondLine : uint8_t
 };
 
 /// @param row The row.
-/// @return Status when the row has a reason; else Idle when it is a tab or pane row that knows its folder
-///         or its program; None for a workspace row and for one that knows neither.
+/// @return Status when the row has a reason; else Idle when it is a tab or pane row that knows its folder,
+///         its program or its place; None for a workspace row and for one that knows none of them.
 [[nodiscard]] constexpr SecondLine secondLineOf(SidebarRow const& row) noexcept
 {
     if (row.depth == 0)
         return SecondLine::None;
     if (!row.reason.empty())
         return SecondLine::Status;
-    return row.folder.empty() && row.program.empty() ? SecondLine::None : SecondLine::Idle;
+    return row.folder.empty() && row.program.empty() && row.place.empty() ? SecondLine::None
+                                                                          : SecondLine::Idle;
 }
 
-/// The second line of a tab or pane row with no reason to show (`~/src · claude`).
+/// The second line of a tab or pane row with no reason to show (`~/src · claude`, `Pane 2`).
 /// @param row The row.
-/// @return The idle line: folder, then program, joined by LabelSeparator; a missing part is left out
-///         with its separator; empty for a workspace row and when both are empty.
+/// @return The idle line: place, folder, then program, joined by LabelSeparator; a missing part is left
+///         out with its separator; empty for a workspace row and when all are empty.
 [[nodiscard]] std::string idleLineOf(SidebarRow const& row);
 
 /// The index of the row @p row hangs under.

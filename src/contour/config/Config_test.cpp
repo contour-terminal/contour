@@ -44,6 +44,7 @@
 #include <fstream>
 #include <map>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -128,6 +129,26 @@ TEST_CASE("Config: the generated config documents renderer.gpu with a value", "[
 {
     // A comment-only template is never serialized; the value line proves it round-trips.
     CHECK(contour::config::defaultConfigString().contains("    gpu: auto\n"));
+}
+
+TEST_CASE("Config: the default word delimiters name each character once", "[config]")
+{
+    // The default is a plain string, not a format string: braces are written once, and no character twice.
+    auto const config = contour::config::Config {};
+    for (auto const& delimiters: { config.wordDelimiters.value(), config.extendedWordDelimiters.value() })
+    {
+        CHECK(delimiters.contains("{}"));
+        CHECK(!delimiters.contains("{{"));
+        auto const ascii = std::ranges::to<std::string>(
+            delimiters | std::views::filter([](char c) { return c > ' ' && c < 0x7F; }));
+        auto sorted = ascii;
+        std::ranges::sort(sorted);
+        CHECK(std::ranges::adjacent_find(sorted) == sorted.end());
+    }
+    // The generated contour.yml spells the same default.
+    auto const generated = contour::config::defaultConfigString();
+    CHECK(generated.contains("[]{}?|"));
+    CHECK(!generated.contains("{{}}"));
 }
 
 TEST_CASE("Config: the desktop-notification close timeout defaults to ten seconds", "[config]")

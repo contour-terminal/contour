@@ -380,3 +380,50 @@ TEST_CASE("findBarShortcutText spells the find bar's own keys in either style", 
 
     CHECK_FALSE(findBarShortcutText("NoSuchKey", ShortcutStyle::Text).has_value());
 }
+
+TEST_CASE("matchModesText says the modes a binding needs in words", "[contour][settings]")
+{
+    using vtbackend::MatchModes;
+    CHECK(matchModesText(MatchModes {}).empty());
+
+    auto offAltScreen = MatchModes {};
+    offAltScreen.disable(MatchModes::AlternateScreen);
+    CHECK(matchModesText(offAltScreen) == "Not in a full-screen app");
+
+    // In the table's order, whatever order they were set in, and never the config's spelling.
+    auto insertOrSelect = MatchModes {};
+    insertOrSelect.enable(MatchModes::Select);
+    insertOrSelect.enable(MatchModes::Insert);
+    auto const words = matchModesText(insertOrSelect);
+    CHECK(words == "Insert mode, Selecting");
+    CHECK(!words.contains('~'));
+    CHECK(!words.contains('|'));
+}
+
+TEST_CASE("matchModesText names every mode, set and unset, apart", "[contour][settings]")
+{
+    // Two modes that read the same would make two different bindings look alike.
+    for (auto const& row: MatchModeWordsTable)
+    {
+        CHECK(!row.whenEnabled.empty());
+        CHECK(!row.whenDisabled.empty());
+        CHECK(row.whenEnabled != row.whenDisabled);
+        for (auto const& other: MatchModeWordsTable)
+            if (other.flag != row.flag)
+                CHECK(other.whenEnabled != row.whenEnabled);
+    }
+}
+
+TEST_CASE("mouseChordText spells a mouse chord as the shortcut column spells a key", "[contour][settings]")
+{
+    using vtbackend::MouseButton;
+    CHECK(mouseChordText(Modifiers {}, MouseButton::Right, ShortcutStyle::Text) == "Right Click");
+    CHECK(mouseChordText(Modifiers { Modifier::Control }, MouseButton::Left, ShortcutStyle::Text)
+          == "Ctrl+Left Click");
+    CHECK(mouseChordText(Modifiers { Modifier::Super }, MouseButton::Left, ShortcutStyle::MacGlyphs)
+          == "⌘ Left Click");
+    CHECK(mouseChordText(Modifiers {}, MouseButton::WheelUp, ShortcutStyle::MacGlyphs) == "Wheel Up");
+    // Every button has words of its own.
+    for (auto const& row: MouseButtonWordsTable)
+        CHECK(!row.words.empty());
+}

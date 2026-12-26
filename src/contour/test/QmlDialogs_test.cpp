@@ -620,14 +620,17 @@ TEST_CASE("PermissionDialog: an extension's consent sets apart what can run comm
     CHECK_FALSE(lines[1]->property("font").value<QFont>().bold());
     CHECK(lines[2]->property("font").value<QFont>().bold());
     auto* const remember = host.part("permissionRemember");
-    CHECK(remember->property("checked").toBool());
+    // Unticked at first, so Allow is not offered until the user ticks the box themselves.
+    CHECK_FALSE(remember->property("checked").toBool());
     CHECK(remember->property("text").toString() == "Remember for this extension");
 
     auto* const accept = host.part("kitDialogAccept");
-    CHECK(accept->property("enabled").toBool());
+    CHECK_FALSE(accept->property("enabled").toBool());
 
-    SECTION("Allow, remembered")
+    SECTION("ticked, Allow, remembered")
     {
+        remember->setProperty("checked", true);
+        CHECK(accept->property("enabled").toBool());
         REQUIRE(QMetaObject::invokeMethod(accept, "clicked"));
         REQUIRE(session.lastPermissionAnswer.has_value());
         CHECK(session.lastPermissionAnswer->id == QuestionId);
@@ -666,6 +669,17 @@ TEST_CASE("PermissionDialog: its lines and checkbox read on its surface everywhe
         auto const* remember = host.part("permissionRemember")->property("contentItem").value<QQuickItem*>();
         REQUIRE(remember != nullptr);
         CHECK(contrastOn(remember, fill) >= 4.5);
+        // The unticked box is the only sign there is a box: its edge holds the non-text floor (3:1).
+        auto const* box = host.part("permissionRememberBox");
+        REQUIRE(box != nullptr);
+        if (box->property("visible").toBool())
+        {
+            auto const* border = box->property("border").value<QObject*>();
+            REQUIRE(border != nullptr);
+            CHECK(vtbackend::contrastRatio(
+                      contour::platform::toRGBColor(border->property("color").value<QColor>()), fill)
+                  >= 3.0);
+        }
     });
 }
 
@@ -958,7 +972,7 @@ TEST_CASE("Save Layout: the Terminal row's Replace reads on its fill (offscreen)
     REQUIRE(provider != nullptr);
     auto const danger = contour::window::UiStyleProvider::statusDanger();
     CHECK(vtbackend::contrastRatio(contour::platform::toRGBColor(provider->onStatusColor(danger)),
-                                   contour::platform::toRGBColor(provider->statusColor(danger)))
+                                   contour::platform::toRGBColor(provider->statusFill(danger)))
           >= 4.5);
     // And the button paints exactly that pair.
     auto* const accept = host.part(QStringLiteral("kitDialogAccept"));
@@ -3081,7 +3095,9 @@ TEST_CASE("AskpassDialog: a host key is shown verbatim, selectable, and defaults
         CHECK(verbatim->property("selectByMouse").toBool());
         CHECK(verbatim->property("text").toString().contains(
             "SHA256:abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"));
-        CHECK(verbatim->property("font").value<QFont>().family() == "monospace");
+        // The platform's fixed face, never a family the platform may lack.
+        CHECK(verbatim->property("font").value<QFont>()
+              == contour::test::chromeTypeFont(*host.engine.rootContext(), "monospaceFootnote"));
         CHECK_FALSE(host.part(QStringLiteral("askpassSecret"))->isVisible());
         // The default button, the one Enter takes, is No.
         CHECK(host.dialog->property("defaultButton").toInt() == 1);
@@ -3176,7 +3192,7 @@ TEST_CASE("AskpassDialog: a new daemon's fingerprint is selectable, on one line,
                                 ->contextProperty(QStringLiteral("chromeStyle"))
                                 .value<contour::window::UiStyleProvider*>();
         REQUIRE(style != nullptr);
-        auto const accent = style->statusColor(contour::window::UiStyleProvider::statusRunning());
+        auto const accent = style->statusFill(contour::window::UiStyleProvider::statusRunning());
         auto const fillOfPart = [&](char const* name) {
             auto const* fill =
                 host.part(QString::fromLatin1(name))->property("background").value<QQuickItem*>();
@@ -3186,7 +3202,7 @@ TEST_CASE("AskpassDialog: a new daemon's fingerprint is selectable, on one line,
         CHECK(fillOfPart("kitDialogReject") == accent);
         auto const trustFill = fillOfPart("kitDialogAccept");
         CHECK(trustFill != accent);
-        CHECK(trustFill != style->statusColor(contour::window::UiStyleProvider::statusDanger()));
+        CHECK(trustFill != style->statusFill(contour::window::UiStyleProvider::statusDanger()));
         QTest::keyClick(qobject_cast<QWindow*>(host.window.get()), Qt::Key_Return);
         REQUIRE(host.waitOpened(false));
         REQUIRE(host.replies.size() == 1);

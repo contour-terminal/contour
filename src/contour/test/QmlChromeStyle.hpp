@@ -160,6 +160,19 @@ inline void installChromeStyle(
     return value;
 }
 
+/// Reads a `chromeStyle.type` font.
+/// @param context The context the chrome style is visible in.
+/// @param name    The token's name, such as `monospace` or `monospaceFootnote`.
+/// @return The font the token publishes.
+[[nodiscard]] inline QFont chromeTypeFont(QQmlContext const& context, char const* name)
+{
+    auto const* style = context.contextProperty(QStringLiteral("chromeStyle")).value<QObject*>();
+    REQUIRE(style != nullptr);
+    auto const* type = style->property("type").value<QObject*>();
+    REQUIRE(type != nullptr);
+    return type->property(name).value<QFont>();
+}
+
 /// Forces the application's palette and color scheme to one appearance for the lifetime of the scope.
 ///
 /// The suite never pins a scheme (see test_main.cpp), so the destructor gives back the palette it found

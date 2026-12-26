@@ -73,6 +73,11 @@ Rectangle {
         "statusline": qsTr("Status Line")
     })
 
+    /// Gives the sidebar's search field the keyboard focus: where it stands when the window opens.
+    function focusSearch() {
+        sidebar.focusSearch();
+    }
+
     /// Opens the page @p id names.
     /// @return Whether it opened it: a page or a profile this release does not know leaves the page as it is.
     function openPage(id) {
@@ -171,17 +176,17 @@ Rectangle {
             root.currentPage = "profile:" + root.controller.editingProfile;
     }
 
-    /// Opens the page a section's link, or a search result for one, names.
-    /// @param target A link's target, as `controller.sections` and the search results spell it.
-    function openLink(target) {
-        if (target === "default-profile-status-line")
-            root.openPage("profile:" + root.controller.defaultProfile + ":statusline");
+    /// Opens the default profile's sub-page a section's link, or a search result for one, names.
+    /// @param subpage A link's `subpage`, as `controller.sections` and the search results carry it.
+    function openLink(subpage) {
+        if (subpage.length > 0)
+            root.openPage("profile:" + root.controller.defaultProfile + ":" + subpage);
     }
 
     /// Opens a search result's page and shows its row.
     function openResult(result) {
         if (result.target !== undefined) {
-            root.openLink(result.target);
+            root.openLink(result.subpage);
             return;
         }
         if (result.scope === "profile") {
@@ -352,7 +357,9 @@ Rectangle {
 
                 RowLayout {
                     anchors.fill: parent
-                    anchors.leftMargin: chromeStyle.space.s8
+                    // The title starts where the page's group titles and rows do (SettingsGroupsPage.textInset).
+                    anchors.leftMargin: pageLoader.item && pageLoader.item.textInset !== undefined
+                                        ? pageLoader.item.textInset : chromeStyle.space.s8
                     anchors.rightMargin: chromeStyle.space.s8
                     spacing: chromeStyle.space.s6
 
@@ -389,24 +396,22 @@ Rectangle {
                     }
 
                     // A host's page opens a window attached to it, as Attach to Host does.
-                    Button {
+                    KitButton {
                         objectName: "attachHostButton"
                         visible: root._isHostPage
                         enabled: root.controller !== null && root.controller.hostAttachable
                         text: qsTr("Attach")
-                        font: chromeStyle.type.body
                         Accessible.name: qsTr("Attach to %1").arg(root._hostName)
                         onClicked: root.controller.requestAttachHost(root._hostName)
                     }
 
-                    // Every change applies as it is made; this puts back what the session changed.
-                    Button {
+                    // Every change applies as it is made; this puts back what the session changed. With
+                    // nothing changed it is dimmed and takes no press.
+                    KitButton {
                         objectName: "revertChangesButton"
                         visible: !root._locked
                         enabled: root.controller !== null && root.controller.hasChanges
                         text: qsTr("Revert Changes")
-                        font: chromeStyle.type.body
-                        Accessible.name: text
                         onClicked: root.controller.revertChanges()
                     }
 
@@ -426,7 +431,7 @@ Rectangle {
                 objectName: "lockedBanner"
                 Layout.fillWidth: true
                 dismissible: false
-                glyph: "⚿"
+                icon: chromeStyle.layout.lockIcon
                 text: root._locked ? qsTr("Settings are locked: gui_config_locked is set in contour.yml.") : ""
             }
 
@@ -444,7 +449,7 @@ Rectangle {
                 dismissible: false
                 actionName: "duplicateToEditButton"
                 actionText: qsTr("Duplicate to Edit")
-                glyph: "⚿"
+                icon: chromeStyle.layout.lockIcon
                 text: !_shown ? "" : (_origin && _origin.origin === "builtin")
                                      ? qsTr("Built in · Duplicate to Edit")
                                      : qsTr("Defined in contour.yml · Duplicate to Edit")
@@ -501,7 +506,7 @@ Rectangle {
             controller: root.controller
             sectionId: root._kind === "section" ? root._parts[1] : "general"
             onProfileRequested: name => root.openPage("profile:" + name)
-            onLinkRequested: target => root.openLink(target)
+            onLinkRequested: subpage => root.openLink(subpage)
             onHostRequested: name => root.openPage("host:" + name)
             onAddHostRequested: {
                 root.controller.addHost();

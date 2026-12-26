@@ -274,7 +274,10 @@ ThemedWindow
         // it never takes room from the content (effectiveHeight 0) and is visible only while it reveals,
         // or still fading out.
         presence: appWindow.band.band
-        centre: appWindow.band.centre
+        // Nothing in the middle until `win` resolves: the band decided without it is a guess (no sidebar, no
+        // placement, every tab count alike), and a strip built for that guess was thrown away mid-incubation as
+        // the real band arrived ("Object or context destroyed during incubation").
+        centre: appWindow.win ? appWindow.band.centre : "empty"
         // A concealed "reveal" band leaves the screen and the accessibility tree once it has slid away (or,
         // under Reduce Motion, faded out). A "pinned" one overlays the top rows like a revealed one, held there
         // while the remote connection is interrupted.
@@ -336,16 +339,18 @@ ThemedWindow
         role: "tabs"
         // Below the content, so the bar meets it along its top edge.
         footOnTop: true
-        // The OS window colour, as a bar holding only the tabs has always been, with tab_style.bar_fill
-        // laid over it as over the band's (bandFillColor of the palette fill, 0). Reads paletteRevision
-        // first, since the fill reads the palette.
-        fill: chromeStyle.paletteRevision < 0 ? "transparent" : chromeStyle.bandFillColor(0)
+        // The row's resting fill -- the OS window colour, as a bar holding only the tabs has always been, or
+        // the Terminal row's scheme bar -- with tab_style.bar_fill laid over it as over the band's. Reads
+        // paletteRevision first, since the fill reads the palette.
+        fill: chromeStyle.paletteRevision < 0 ? "transparent"
+              : chromeStyle.bandFillColor(chromeStyle.restingBandFill)
         anchors.left: parent.left
         anchors.right: parent.right
         y: parent.height - tabsBar.height
         presence: appWindow.band.tabBar
-        // Its tabs exist only while it is shown, so a hidden one holds no second strip or tab menu.
-        centre: presence === "shown" ? "tabs" : "empty"
+        // Its tabs exist only while it is shown, so a hidden one holds no second strip or tab menu; and, as the
+        // band's, only once `win` resolves.
+        centre: appWindow.win && presence === "shown" ? "tabs" : "empty"
         visible: presence === "shown"
         height: visible ? implicitHeight : 0
         readonly property real effectiveHeight: height
@@ -406,6 +411,7 @@ ThemedWindow
             // `|| ""` for the reason the gates above use `!!`: a lightweight mock `win` lacks the property.
             text: (appWindow.win && appWindow.win.hostingNotice) || ""
             onDismissed: appWindow.win.dismissHostingNotice()
+            onAnswered: appWindow.restoreTerminalFocus()
         }
 
         // Offers the newest defaults to a configuration that predates them (window::NewDefaultsNotice).
@@ -420,6 +426,7 @@ ThemedWindow
             dismissText: qsTr("Keep Mine")
             onActionTriggered: newDefaultsBanner.notice.useNew()
             onDismissed: newDefaultsBanner.notice.keepMine()
+            onAnswered: appWindow.restoreTerminalFocus()
         }
 
         // This window's notice banner (window::NoticeModel): a configuration that failed to reload, until a
@@ -434,6 +441,7 @@ ThemedWindow
             actionText: notices !== null ? notices.bannerActionText : ""
             onActionTriggered: noticeBanner.notices.triggerBannerAction()
             onDismissed: noticeBanner.notices.dismissBanner()
+            onAnswered: appWindow.restoreTerminalFocus()
         }
     }
 
@@ -509,31 +517,29 @@ ThemedWindow
 
     }
 
-    // This window's toast (window::NoticeModel): centred, in the title band while a band at the top can hold
-    // it, else at the content's top -- or its bottom, while the cursor is in the rows the top one would
-    // cover, or at the top again over an ended pane's footer. Where it goes is decided as it shows
-    // (WindowController.toastHost: "titleBand", "contentTop" or "contentBottom"); a hovered toast stays. Not an
-    // alert to a screen reader: the window's NoticeModel says each notice once, and an AlertMessage would
-    // have it said twice.
+    // This window's toast (window::NoticeModel): centred in the content, below the band and any banner --
+    // never over the band's title, tabs and controls -- at the content's top, or its bottom while the cursor
+    // is in the rows the top one would cover, or at the top again over an ended pane's footer. Where it goes
+    // is decided as it shows (WindowController.toastHost: "contentTop" or "contentBottom"); a hovered toast
+    // stays. Not an alert to a screen reader: the window's NoticeModel says each notice once, and an
+    // AlertMessage would have it said twice.
     Toast {
         id: noticeToast
         objectName: "noticeToast" // so offscreen tests can findChild() it
         readonly property var notices: appWindow.win && appWindow.win.notices ? appWindow.win.notices : null
-        property string host: "titleBand"
+        property string host: "contentTop"
         text: notices !== null ? notices.toastText : ""
         glyph: notices !== null ? notices.toastGlyph : ""
         shown: notices !== null && notices.toastShown
         x: (parent.width - width) / 2
-        y: host === "titleBand" ? titleBar.y + (titleBar.height - height) / 2
-                                : host === "contentTop" ? content.y + chromeStyle.space.s4
-                                                        : content.y + content.height - height - chromeStyle.space.s4
+        y: host === "contentTop" ? content.y + chromeStyle.space.s4
+                                 : content.y + content.height - height - chromeStyle.space.s4
         Accessible.role: Accessible.StaticText
         z: 20
 
         function placeHost() {
             if (noticeToast.shown && appWindow.win && appWindow.win.toastHost)
-                noticeToast.host = appWindow.win.toastHost(appWindow.band.band, appWindow.band.bandEdge,
-                                                           titleBar.height, chromeStyle.size.toast);
+                noticeToast.host = appWindow.win.toastHost();
         }
 
         onShownChanged: placeHost()

@@ -61,11 +61,12 @@ Item {
     readonly property bool isOverlay: policy.placement === "overlay"
     readonly property string name: chromeStyle.paneHeaderName(session ? session.foregroundProcessName : "",
                                                                session ? session.title : "")
-    readonly property string workingDirectory: session ? session.displayWorkingDirectory : ""
     // Who draws the pane, for a daemon-scoped extension's served tab (TerminalSession.servedStrip, decided by
     // window::servedChromeOf); empty for a program's pane. Shown, it holds the name's slot.
     readonly property string servedStrip: session ? (session.servedStrip ?? "") : ""
     readonly property bool servedShown: servedStrip !== ""
+    /// The working directory beside the name; none where the name already shows it (`user@host:~/src`).
+    readonly property string workingDirectory: session ? chromeStyle.paneHeaderFolder(name, session.displayWorkingDirectory) : ""
     /// The sticky command header, `{ glyph, command, detail, statusRole, jumpLabel, ... }`; empty while the
     /// pane's header is not where it lives, or there is nothing to show.
     readonly property var sticky: session && session.stickyHeader !== undefined ? session.stickyHeader : ({})
@@ -171,7 +172,8 @@ Item {
         background: header.background
         mark: chromeStyle.paletteRevision < 0 ? "transparent" : chromeStyle.accentColor
         ink: header.dimmedText
-        lineFamily: header.session && header.session.fontFamily ? header.session.fontFamily : "monospace"
+        lineFamily: header.session && header.session.fontFamily ? header.session.fontFamily
+                                                                : chromeStyle.type.monospace.family
     }
 
     // The drag's carrier; the pane itself stays put, and the OS cursor shows the card.
@@ -408,6 +410,9 @@ Item {
                 extent: chromeStyle.size.paneHeaderAction
                 activeFocusOnTab: true
                 glyph: modelData
+                // The row's drawn icon where it has one, so the four buttons are one set of one size.
+                iconName: chromeStyle.layout.paneActionIcons[index].name
+                iconSource: chromeStyle.layout.paneActionIcons[index].source
                 glyphFont: chromeStyle.type.paneHeaderAction
                 glyphColor: header.text
                 // By the pane's own tone, as the text is: the band's hover fill follows the chrome's.

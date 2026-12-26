@@ -254,7 +254,9 @@ set(_header_files
     window/SidebarToggle.hpp
     window/PopupAnchor.hpp
     window/Utf16Offsets.hpp
+    window/ScrollTicks.hpp
     window/SidebarTree.hpp
+    window/TitleText.hpp
     window/SidebarTabColor.hpp
     window/SidebarWorkspaceColor.hpp
     window/SwitcherStatus.hpp
@@ -324,6 +326,8 @@ if(CONTOUR_FRONTEND_GUI)
         window/SettingsFields.hpp
         window/ProfileRules.hpp
         window/SettingsControls.hpp
+        window/SettingsPlatformNotes.hpp
+        window/SettingsIcons.hpp
         window/SettingsSearch.hpp
         window/ColorContrastReadout.hpp
         window/SettingsSections.hpp
@@ -536,6 +540,7 @@ if(CONTOUR_FRONTEND_GUI)
         qml/SidebarFooter.qml
         qml/ConfirmClose.qml
         qml/ToolbarButton.qml
+        qml/IconOrGlyph.qml
         qml/FocusRing.qml
         qml/SymbolicIcon.qml
         qml/TabStrip.qml
@@ -581,6 +586,7 @@ if(CONTOUR_FRONTEND_GUI)
         qml/ContourMenu.qml
         qml/ContourMenuItem.qml
         qml/PopupSurface.qml
+        qml/PopoverSurface.qml
         qml/ColorSchemesPage.qml
         qml/SchemeCard.qml
         qml/StatusLineIndicatorEditor.qml
@@ -606,6 +612,8 @@ if(CONTOUR_FRONTEND_GUI)
         qml/KitSwitch.qml
         qml/KitSegmented.qml
         qml/KitStepper.qml
+        qml/KitButton.qml
+        qml/KitFieldBackground.qml
         qml/KitSlider.qml
         qml/KitPopUp.qml
         qml/KitColorWell.qml
@@ -1853,6 +1861,8 @@ if(CONTOUR_TESTING)
         window/ProgramStatusBadge_test.cpp
         window/RemoteChrome_test.cpp
         window/ServedChrome_test.cpp
+        window/ScrollTicks_test.cpp
+        window/TitleText_test.cpp
         window/SecureInputPolicy_test.cpp
         window/SecureLockPlacement_test.cpp
         window/HostChipState_test.cpp
@@ -1862,6 +1872,8 @@ if(CONTOUR_TESTING)
         window/WorkspaceDirectory_test.cpp
         window/TabBadge_test.cpp
         window/TabIcon_test.cpp
+        window/TabMarkPaint_test.cpp
+        window/TabStripWindow_test.cpp
         window/StatusUrgency_test.cpp
         window/AttentionJump_test.cpp
         window/SidebarTree.cpp
@@ -1894,6 +1906,8 @@ if(CONTOUR_TESTING)
         window/ProfileRules_test.cpp
         window/SettingsControls_test.cpp
         window/SettingsSearch_test.cpp
+        window/SettingsPlatformNotes_test.cpp
+        window/SettingsIcons_test.cpp
         window/ColorContrastReadout_test.cpp
         window/SettingsSections_test.cpp
         window/HeaderBarLayout_test.cpp

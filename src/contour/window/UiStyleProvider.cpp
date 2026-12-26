@@ -2,6 +2,7 @@
 #include <contour/command/Shortcut.hpp>
 #include <contour/config/ChromeTokenRows.hpp>
 #include <contour/config/Config.hpp>
+#include <contour/config/HighlightPair.hpp>
 #include <contour/geometry/WindowGeometry.hpp>
 #include <contour/platform/ColorConversion.hpp>
 #include <contour/platform/GuiTheme.hpp>
@@ -17,6 +18,7 @@
 #include <contour/window/PopupAnchor.hpp>
 #include <contour/window/QmlEnumIndex.hpp>
 #include <contour/window/QtString.hpp>
+#include <contour/window/ScrollTicks.hpp>
 #include <contour/window/SecureInputPolicy.hpp>
 #include <contour/window/SecureLockPlacement.hpp>
 #include <contour/window/SidebarControls.hpp>
@@ -26,9 +28,12 @@
 #include <contour/window/SidebarWorkspaceColor.hpp>
 #include <contour/window/SplitChrome.hpp>
 #include <contour/window/TabBadge.hpp>
+#include <contour/window/TabMarkPaint.hpp>
+#include <contour/window/TabStripWindow.hpp>
 #include <contour/window/TabWellLayout.hpp>
 #include <contour/window/TitleBandLayout.hpp>
 #include <contour/window/TitleBandSurface.hpp>
+#include <contour/window/TitleText.hpp>
 #include <contour/window/UiStyleProvider.hpp>
 
 #include <vtbackend/vt/ProgressState.hpp>
@@ -573,6 +578,15 @@ QVariantMap UiStyleProvider::tabWellLayout(qreal available, int tabCount) const
     return tabWellLayoutMap(layoutTabWell(available, tabCount, tabWellMetrics()));
 }
 
+QVariantMap UiStyleProvider::tabStripWindow(QList<QRectF> const& spans, qreal viewLeft, qreal viewRight) const
+{
+    auto const window = wholeTabWindow(tabSpansOf(spans), viewLeft, viewRight);
+    return { { QStringLiteral("left"), window.left },
+             { QStringLiteral("right"), window.right },
+             { QStringLiteral("before"), window.before == TabsBeyond::Some },
+             { QStringLiteral("after"), window.after == TabsBeyond::Some } };
+}
+
 QVariantMap UiStyleProvider::allocateBand(QVariantMap const& widths, int tabCount, qreal room) const
 {
     return allocateBandFor(widths, tabCount, room, ChipSegments::DaemonAndWorkspace);
@@ -857,6 +871,11 @@ qreal UiStyleProvider::bandHeight() const noexcept
     return _metrics.chromeHeight;
 }
 
+int UiStyleProvider::restingBandFill() const noexcept
+{
+    return static_cast<int>(restingBandFillOf(_inputs.row));
+}
+
 QColor UiStyleProvider::bandFill(int frame, int mode, QString const& centre) const
 {
     return bandFillColor(bandSurfaceFill(frame, mode, centre));
@@ -866,7 +885,7 @@ int UiStyleProvider::bandSurfaceFill(int frame, int mode, QString const& centre)
 {
     auto const bandCentre = barCentreNamed(centre.toStdString());
     if (!inRange(frame, WindowFrameCount) || !inRange(mode, WindowModeCount) || !bandCentre)
-        return static_cast<int>(config::BandFill::Palette);
+        return restingBandFill();
 
     return static_cast<int>(resolveTitleBandSurface(TitleBandSurfaceInputs {
                                                         .style = _inputs.row,
@@ -944,6 +963,8 @@ QColor UiStyleProvider::rowBandFillColor(int fill) const
         case config::BandFill::GlassTint:
             return platform::atOpacity(orPaletteWindow(legibleBandTint(background, tone)),
                                        config::bandFillOpacityPercent(static_cast<config::BandFill>(fill)));
+        case config::BandFill::SchemeBar:
+            return platform::toQColor(_inputs.scheme.bySlot[static_cast<size_t>(config::SchemeSlot::Bar)]);
     }
     return paletteWindow;
 }
@@ -977,10 +998,26 @@ QColor UiStyleProvider::statusInk(config::StatusColorRole role,
     return QColor::fromRgb(tone == ChromeTone::Dark ? hues.dark : hues.light);
 }
 
-QColor UiStyleProvider::markOn(QColor const& mark, QColor const& background) const
+QVariantMap UiStyleProvider::tabMarkPaint(QColor const& tabColor, bool active, QColor const& ground) const
 {
-    return platform::toQColor(config::legibleShadeOn(
-        platform::toRGBColor(mark), platform::toRGBColor(background), config::MinimumMarkContrast));
+    auto const tone =
+        window::tabMarkToneOf(tabColor.alpha() > 0 ? window::TabColouring::Own : window::TabColouring::None,
+                              active ? window::TabStanding::Active : window::TabStanding::Background);
+    auto const mark = [&]() -> QColor {
+        switch (tone)
+        {
+            case window::TabMarkTone::Own: return tabColor;
+            case window::TabMarkTone::Accent: return accentColor();
+            case window::TabMarkTone::Quiet: break;
+        }
+        return _bandColors.tabTextDimmed();
+    }();
+    auto const paint = window::tabMarkPaint(
+        tone,
+        vtbackend::RGBAColor(platform::toRGBColor(mark), static_cast<uint8_t>(mark.alpha())),
+        platform::toRGBColor(ground));
+    return { { QStringLiteral("fill"), platform::toQColor(paint.fill) },
+             { QStringLiteral("initial"), platform::toQColor(paint.initial) } };
 }
 
 QColor UiStyleProvider::statusMarkOn(int role, QColor const& background) const
@@ -1017,6 +1054,8 @@ QColor UiStyleProvider::accentColor() const
 {
     if (auto const& accent = _inputs.appearance.accent)
         return platform::toQColor(*accent);
+    // macOS supplies controlAccentColor through the appearance (CocoaPlatformAppearance), so the palette's
+    // Highlight, the pale text-selection blue there, is only the fallback for hosts that report none.
     return QGuiApplication::palette().color(QPalette::Highlight);
 }
 
@@ -1025,9 +1064,33 @@ QColor UiStyleProvider::onColor(QColor const& background) const
     return platform::toQColor(config::monoInkOn(platform::toRGBColor(background)));
 }
 
+QColor UiStyleProvider::statusFill(int role) const
+{
+    if (!inRange(role, config::StatusColors.size()))
+        return { Qt::transparent };
+    return platform::toQColor(statusFillPair(static_cast<config::StatusColorRole>(role)).fill);
+}
+
 QColor UiStyleProvider::onStatusColor(int role) const
 {
-    return onColor(statusColor(role));
+    if (!inRange(role, config::StatusColors.size()))
+        return { Qt::transparent };
+    return platform::toQColor(statusFillPair(static_cast<config::StatusColorRole>(role)).text);
+}
+
+config::HighlightPair UiStyleProvider::statusFillPair(config::StatusColorRole role) const
+{
+    // Resolved once per role and palette: a button asks for its fill and its ink on every binding, and the
+    // pair's lightness search would otherwise run twice for each.
+    if (std::exchange(_statusFillPairsRevision, _paletteRevision) != _paletteRevision)
+        _statusFillPairs.fill(std::nullopt);
+    auto& cached = _statusFillPairs[static_cast<size_t>(role)];
+    if (!cached)
+        // A fill is a surface, not text on the chrome: it takes the light appearance's hue, the saturated one
+        // (macOS's dark-mode text red #FF6961 is a pastel no white reads on), in either appearance.
+        cached = config::onAccentPairOf(
+            platform::toRGBColor(statusInk(role, config::StatusInkUse::Text, ChromeTone::Light)));
+    return *cached;
 }
 
 QColor UiStyleProvider::paneDimColor() const
@@ -1225,14 +1288,31 @@ QString UiStyleProvider::paneHeaderName(QString const& processName, QString cons
     return QString::fromStdString(window::paneHeaderName(processName.toStdString(), title.toStdString()));
 }
 
-QVariantMap UiStyleProvider::findBarPlacement(
-    int header, qreal paneWidth, qreal paneHeight, qreal matchTop, qreal matchBottom) const
+bool UiStyleProvider::scrollTicksShown(bool engaged) const
+{
+    return scrollTicksOf(engaged ? ScrollbarEngagement::Engaged : ScrollbarEngagement::Resting)
+           == ScrollTicks::Shown;
+}
+
+QString UiStyleProvider::paneHeaderFolder(QString const& name, QString const& folder) const
+{
+    // folderBeside() returns a view of the folder, which lives to the end of this full expression.
+    return toQString(window::folderBeside(name.toStdString(), folder.toStdString()));
+}
+
+QVariantMap UiStyleProvider::findBarPlacement(int header,
+                                              qreal paneWidth,
+                                              qreal paneHeight,
+                                              qreal matchTop,
+                                              qreal matchBottom,
+                                              qreal statusTop,
+                                              qreal statusBottom) const
 {
     if (!inRange(header, PaneHeaderPresenceCount))
         return {};
-    auto const currentMatch = matchBottom > matchTop
-                                  ? std::optional { RowBand { .top = matchTop, .bottom = matchBottom } }
-                                  : std::nullopt;
+    auto const bandOf = [](qreal top, qreal bottom) {
+        return bottom > top ? std::optional { RowBand { .top = top, .bottom = bottom } } : std::nullopt;
+    };
     auto const placement = placeFindBar(FindBarInputs { .host = _groups.layout.findBar,
                                                         .header = static_cast<PaneHeaderPresence>(header),
                                                         .paneWidth = paneWidth,
@@ -1241,7 +1321,8 @@ QVariantMap UiStyleProvider::findBarPlacement(
                                                         .barHeight = _size.findBar(),
                                                         .insetX = _space.findBarInset(),
                                                         .insetY = _space.findBarInsetRows(),
-                                                        .currentMatch = currentMatch });
+                                                        .currentMatch = bandOf(matchTop, matchBottom),
+                                                        .statusLine = bandOf(statusTop, statusBottom) });
     return { { QStringLiteral("anchor"), nameOf(findBarAnchorName(placement.anchor)) },
              { QStringLiteral("x"), placement.x },
              { QStringLiteral("y"), placement.y },
@@ -1299,16 +1380,10 @@ qreal UiStyleProvider::tooltipEdgeWidth(qreal devicePixelRatio) const
 
 qreal UiStyleProvider::unfocusedDim(qreal profileDim) const
 {
-    auto dim = profileDim;
-    switch (_inputs.density)
-    {
-        case config::ChromeDensity::Minimal: {
-            auto const& floor = _groups.dim;
-            dim = std::max(dim, (paletteIsDark() ? floor.darkPercent : floor.lightPercent) / 100.0);
-            break;
-        }
-        case config::ChromeDensity::Comfortable: break;
-    }
+    // Dimming the others is how a split shows its focus on every density (native-chrome.md: "focus is shown
+    // by dimming the others, not by an outline"), so the kit's dim is a floor under the profile's.
+    auto const& floor = _groups.dim;
+    auto dim = std::max(profileDim, (paletteIsDark() ? floor.darkPercent : floor.lightPercent) / 100.0);
     if (auto const cap = _groups.contrast.paneDimPercent)
         dim = std::min(dim, *cap / 100.0);
     return dim;

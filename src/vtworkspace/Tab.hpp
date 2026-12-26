@@ -10,7 +10,6 @@
 #include <optional>
 #include <ranges>
 #include <string>
-#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -57,10 +56,6 @@ class Tab
     /// Resolves a session's own (program-driven) title, given its SessionId. Supplied by the host
     /// because the title source (vtbackend::Terminal) lives outside this Qt-free model.
     using SessionTitleResolver = std::function<std::string(SessionId)>;
-
-    /// The label used for a tab whose active pane is part of a multi-pane split and which has no
-    /// name. Mirrors Windows Terminal's "MultiplePanes".
-    static constexpr std::string_view MultiplePanesLabel = "Multiple panes";
 
     /// Constructs a tab with a single leaf pane.
     Tab(TabId id, PaneId rootPaneId, SessionId session):
@@ -265,24 +260,17 @@ class Tab
 
     // {{{ Title
 
-    /// Whether the tab is labeled with the MultiplePanesLabel placeholder rather than named after a
-    /// session: it holds more than one pane AND is not zoomed, since a zoomed tab shows exactly one
-    /// pane and naming that pane beats the placeholder.
-    ///
-    /// The rule lives here, not in each consumer, because there is more than one: title() below, and
-    /// hosts that template their own label from the same precedence (the Qt tab strip does — it needs
-    /// the raw template, not the resolved string, so it cannot just call title()). Duplicating the rule
-    /// is how the tab strip and the status line came to disagree about what a zoomed tab is called.
-    [[nodiscard]] bool usesMultiplePanesLabel() const noexcept { return hasMultiplePanes() && !_zoomed; }
-
-    /// What names the tab on screen, in precedence order:
+    /// What names the tab on screen, in precedence order (vtworkspace::tabNameOf):
     ///   1. the user-given name, if set;
     ///   2. programTitle().
+    ///
+    /// The one rule every place that names a tab follows -- the status line, the control API, and the GUI's
+    /// strip, breadcrumb and sidebar (contour::window::chromeTabTitle): a split tab is named after its
+    /// focused pane, as a single-pane tab is, never after a placeholder such as "Multiple panes".
     [[nodiscard]] std::string title(SessionTitleResolver const& resolver) const;
 
-    /// The tab's title as its programs make it, never the user's name: "Multiple panes" if
-    /// usesMultiplePanesLabel(), else the active leaf session's own title, via @p resolver. What the control
-    /// API states as a tab's title, beside its name.
+    /// The tab's title as its programs make it, never the user's name: the active leaf session's own title,
+    /// via @p resolver, split or not. What the control API states as a tab's title, beside its name.
     [[nodiscard]] std::string programTitle(SessionTitleResolver const& resolver) const;
 
     /// @return The tab's user-given name, which names it over everything else; empty when it has none.

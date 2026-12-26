@@ -14,10 +14,12 @@ components, not an afterthought.
 
 1. **The chrome is data-driven.** Every extent, radius, colour role, type size, duration and glyph comes
    from a token row (`src/contour/config/UiStyle.hpp`, `src/contour/config/ChromeTokenGroups.hpp`) or
-   from the terminal's colour scheme. QML interprets tokens and holds no literals. Two lint gates
-   enforce this: `scripts/check-qml-colors.py` (no hex colours, no all-literal `Qt.rgba`) and
+   from the terminal's colour scheme. QML interprets tokens and holds no literals. Three lint gates
+   enforce this: `scripts/check-qml-colors.py` (no hex colours, no all-literal `Qt.rgba`),
    `scripts/check-qml-sizes.py` (no numeric size literals, with a shrinking baseline in
-   `scripts/qml-size-literal-baseline.txt`). Both run under `ctest -L lint`.
+   `scripts/qml-size-literal-baseline.txt`) and `scripts/check-qml-fonts.py` (no font family names: a
+   fixed-pitch face is `chromeStyle.type.monospace`, the platform's fixed font). All run under
+   `ctest -L lint`.
 2. **There is one component tree.** Platforms differ through token rows plus a handful of layout
    switches (`LayoutTokens`: caption buttons, tab shape, header-bar arrangement, profile dropdown,
    Settings layout, and a few more). There are no per-platform QML forks. A visual change lands in the
@@ -100,7 +102,9 @@ Rules for token groups:
 
 `resolveChromeTokens(style, accessibilityPreferences, density, materialSupport)` applies, in order:
 the Minimal density sub-row, Reduce Motion (durations collapse to a short cross-fade, travel to zero),
-Reduce Transparency or an OS that cannot draw the material (materials become `Solid`), and Increased
+Reduce Transparency or an OS that cannot draw the material (materials become `Solid`; Windows' Mica and
+Acrylic are granted only where the OS said it draws them, `isMaterialGranted`, so a macOS or Linux host
+gets the Fluent band solid), and Increased
 Contrast (separators double, the active pane card gets a ring, the pane dim drops). It is a pure
 `constexpr` function with a test row per rule (`ChromeTokenGroups_test.cpp`).
 
@@ -183,10 +187,19 @@ The tabs, beyond the section:
   `window::tabIconOf` (`TabIcon.hpp`). `auto` takes the initial of the program in front of the shell
   (`runningProgramOf`). `WindowController` publishes it as `IconRole`, a `{ kind, text }` map
   (`tabIconVariant`), and `TabIconMark.qml` draws it in the strip and on the sidebar's tab rows. The
-  square is shaded away from a tab its colour or the accent fills (`UiStyleProvider::markOn`, which is
-  `config::legibleShadeOn` at mark contrast). `tab_icon` is the one profile key that is not inherited
+  square's paint is `window::tabMarkPaint` (`TabMarkPaint.hpp`, through `UiStyleProvider::tabMarkPaint`): a
+  coloured tab's colour or the active tab's accent, shaded away from the tab it would vanish into
+  (`config::legibleShadeOn` at mark contrast); every other tab's square is quiet, the dimmed label ink at a
+  third of its own alpha, so it recedes behind the label instead of standing as a solid black or white
+  block. `tab_icon` is the one profile key that is not inherited
   from the default profile: `loadProfileBody` resets it to `auto` before reading the profile's own value,
   because an icon copied into every profile identifies none of them.
+- **Overflow.** Below the minimum width the pills keep their labels at the minimum and the well scrolls
+  (`window::layoutTabWell`, `TabWellLayout.hpp`), as wide as the whole pills it shows; icon-only pills are
+  left for a well too narrow for even one labelled pill. Every strip that scrolls -- the well, the Flat and
+  Joined strips -- shows whole tabs only: `window::wholeTabWindow` (`TabStripWindow.hpp`) narrows the clip
+  past a tab its edge would cut, and names the sides tabs lie beyond, where the strip shades its edge
+  (`tabOverflowBefore`, `tabOverflowAfter`). The wheel over the strip and the keyboard reach the rest.
 - **Motion.** The strip's `ListView` fades a new tab in and slides the tabs beside one opened or closed
   (`add`, `displaced`, `moveDisplaced`). The active tab's indicator is one line for the strip
   (`tabSlidingIndicator`), which slides to the tab made active; a tab draws its own line only where the
@@ -251,10 +264,18 @@ bar), `window/TabWellLayout.hpp` and `window/TitleBandGeometry.hpp`. Keep the ke
   The daemon drift chip lives in the band's trailing area, never over the cells.
 - **Notices**: `window/NoticeModel.hpp` queues `Toast` (a transient pill) and `Banner` (a band below the
   title band that pushes the content down once). Config reload errors, "Copied N lines" and restore
-  summaries all arrive here. Toasts persist while hovered and are announced politely through
-  `platform/Announcer.hpp`.
+  summaries all arrive here. A toast sits in the content below the band and any banner, never on the band
+  (`window/ToastPlacement.hpp`), with the popovers' edge. Toasts persist while hovered and are announced
+  politely through `platform/Announcer.hpp`.
 - **Dialogs** are `KitDialog.qml`, an in-scene sheet-styled `Dialog` (a Quick Controls `Dialog` never
-  becomes an NSWindow sheet, so it is styled as one). Placement is a token (`layout.dialog`).
+  becomes an NSWindow sheet, so it is styled as one), on the palette's surface with `radii.popover` and
+  `elevation.e3`. Placement is a token (`layout.dialog`), and so is where the default button stands
+  (`layout.dialogDefault`: trailing on macOS, GNOME and Terminal, leading on Windows). Every dialog, banner,
+  card and flyout button is `KitButton.qml`: secondary on the control fill, primary filled in its status
+  role under the one on-accent ink (`config::onAccentPairOf`: white on the accent, shaded just enough to
+  read at 4.5:1; black only on a hue too light for white). A fill takes its role's light-appearance hue
+  in either appearance, so a destructive default does not flip its ink with the appearance; the macOS row's
+  emphasized selection (palette, Settings and sidebar) is the same pair over the platform accent.
 - **Menus** are data: `command/MenuTree.hpp`, `command/ContextMenu.hpp`, `command/TabMenus.hpp`,
   `command/MenuBarTable.hpp`, `command/BlockMenu.hpp`. `layout.menu` picks the presenter:
   `Native` realises the tree as a `QMenu` (an NSMenu on macOS), `InScene` uses the QML menus. The

@@ -139,6 +139,44 @@ inline constexpr auto BareBandSurface = TitleBandSurface {
     .growth = config::TitleBarGrowth::None,
 };
 
+/// One row whose band is a single surface whatever its material, density, frame or mode.
+struct RestingTitleBandSurface
+{
+    config::ChromeStyle style {}; ///< The chrome row it applies to.
+    TitleBandSurface surface {};  ///< Its band, always.
+};
+
+/// The rows whose band is one surface throughout; any other rests on today's band (@c TitleBandSurface {}).
+///
+/// The Terminal row draws its chrome from the scheme alone: the sidebar, the palette, the tabs and every ink
+/// on the band are chosen against the scheme's bar (ANSI colour 0), so its band paints that bar too. Painted
+/// in the palette's window colour instead, a light appearance put the bar's white ink on a light band.
+inline constexpr auto RestingTitleBandSurfaces = std::array {
+    RestingTitleBandSurface { .style = config::ChromeStyle::Terminal,
+                              .surface = { .backdrop = config::BandBackdrop::Client,
+                                           .fill = config::BandFill::SchemeBar,
+                                           .growth = config::TitleBarGrowth::None } },
+};
+
+/// @param style The chrome row.
+/// @return The row's band where it is one surface throughout, else std::nullopt.
+[[nodiscard]] constexpr std::optional<TitleBandSurface> restingTitleBandSurfaceOf(
+    config::ChromeStyle style) noexcept
+{
+    auto const row = std::ranges::find(RestingTitleBandSurfaces, style, &RestingTitleBandSurface::style);
+    if (row == RestingTitleBandSurfaces.end())
+        return std::nullopt;
+    return row->surface;
+}
+
+/// What a bar paints where no band decision reaches it (the bar that holds only the tabs, an unknown centre).
+/// @param style The chrome row.
+/// @return The resting row's fill, else @c BandFill::Palette.
+[[nodiscard]] constexpr config::BandFill restingBandFillOf(config::ChromeStyle style) noexcept
+{
+    return restingTitleBandSurfaceOf(style).value_or(TitleBandSurface {}).fill;
+}
+
 /// Decides the band's surface.
 ///
 /// A native frame has no band of ours (R-e). Under Minimal, a row's band whose middle is empty is the bare
@@ -148,10 +186,13 @@ inline constexpr auto BareBandSurface = TitleBandSurface {
 /// would show it in an NSToolbarFullScreenWindow strip of its own over the window's top, which takes the
 /// clicks there (final review finding 3, measured).
 /// @param inputs What the surface depends on.
-/// @return The surface; @c TitleBandSurface {} where no row matches or the frame is native.
+/// @return The row's resting surface (RestingTitleBandSurfaces) where it has one; else
+///         @c TitleBandSurface {} where no row matches or the frame is native.
 [[nodiscard]] constexpr TitleBandSurface resolveTitleBandSurface(
     TitleBandSurfaceInputs const& inputs) noexcept
 {
+    if (auto const resting = restingTitleBandSurfaceOf(inputs.style))
+        return *resting;
     if (inputs.frame == WindowFrame::NativeFrame)
         return {};
 

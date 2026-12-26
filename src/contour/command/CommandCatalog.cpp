@@ -20,7 +20,9 @@ namespace
     constexpr auto ActionCategories = std::array {
         ActionCategory { .name = "CancelSelection", .category = CommandCategory::Edit },
         ActionCategory { .name = "ChangeProfile", .category = CommandCategory::Profiles },
-        ActionCategory { .name = "ClearHistoryAndReset", .category = CommandCategory::Shell },
+        ActionCategory { .name = "ClearHistoryAndReset",
+                         .category = CommandCategory::Shell,
+                         .impact = CommandImpact::Destructive },
         ActionCategory { .name = "CopyPreviousMarkRange", .category = CommandCategory::Blocks },
         ActionCategory { .name = "CopySelection", .category = CommandCategory::Edit },
         ActionCategory { .name = "CreateDebugDump", .category = CommandCategory::Shell },
@@ -42,9 +44,12 @@ namespace
         ActionCategory { .name = "OpenSelection", .category = CommandCategory::Edit },
         ActionCategory { .name = "PasteClipboard", .category = CommandCategory::Edit },
         ActionCategory { .name = "PasteSelection", .category = CommandCategory::Edit },
-        ActionCategory { .name = "Quit", .category = CommandCategory::Contour },
+        ActionCategory {
+            .name = "Quit", .category = CommandCategory::Contour, .impact = CommandImpact::Destructive },
         ActionCategory { .name = "ReloadConfig", .category = CommandCategory::Contour },
-        ActionCategory { .name = "ResetConfig", .category = CommandCategory::Contour },
+        ActionCategory { .name = "ResetConfig",
+                         .category = CommandCategory::Contour,
+                         .impact = CommandImpact::Destructive },
         ActionCategory { .name = "ResetFontSize", .category = CommandCategory::View },
         ActionCategory { .name = "ScreenshotVT", .category = CommandCategory::Shell },
         ActionCategory { .name = "SaveScreenshot", .category = CommandCategory::Shell },
@@ -88,7 +93,8 @@ namespace
         ActionCategory { .name = "ViNormalMode", .category = CommandCategory::Shell },
         ActionCategory { .name = "WriteScreen", .category = CommandCategory::Shell },
         ActionCategory { .name = "CreateNewTab", .category = CommandCategory::Tab },
-        ActionCategory { .name = "CloseTab", .category = CommandCategory::Tab },
+        ActionCategory {
+            .name = "CloseTab", .category = CommandCategory::Tab, .impact = CommandImpact::Destructive },
         ActionCategory { .name = "MoveTabTo", .category = CommandCategory::Tab },
         ActionCategory { .name = "MoveTabToLeft", .category = CommandCategory::Tab },
         ActionCategory { .name = "MoveTabToRight", .category = CommandCategory::Tab },
@@ -99,7 +105,8 @@ namespace
         ActionCategory { .name = "RenameTab", .category = CommandCategory::Tab },
         ActionCategory { .name = "SplitVertical", .category = CommandCategory::Pane },
         ActionCategory { .name = "SplitHorizontal", .category = CommandCategory::Pane },
-        ActionCategory { .name = "ClosePane", .category = CommandCategory::Pane },
+        ActionCategory {
+            .name = "ClosePane", .category = CommandCategory::Pane, .impact = CommandImpact::Destructive },
         ActionCategory { .name = "FocusPaneLeft", .category = CommandCategory::Pane },
         ActionCategory { .name = "FocusPaneRight", .category = CommandCategory::Pane },
         ActionCategory { .name = "FocusPaneUp", .category = CommandCategory::Pane },
@@ -128,7 +135,9 @@ namespace
         ActionCategory { .name = "CopyHyperlink", .category = CommandCategory::Edit },
         ActionCategory { .name = "SetTabColor", .category = CommandCategory::Tab },
         ActionCategory { .name = "ResetTabColor", .category = CommandCategory::Tab },
-        ActionCategory { .name = "CloseAllTabs", .category = CommandCategory::Window },
+        ActionCategory { .name = "CloseAllTabs",
+                         .category = CommandCategory::Window,
+                         .impact = CommandImpact::Destructive },
         ActionCategory { .name = "SetTabBarVisibility", .category = CommandCategory::Tab },
         ActionCategory { .name = "SetTabBarPosition", .category = CommandCategory::Tab },
         ActionCategory { .name = "SpeakSelection", .category = CommandCategory::Edit },
@@ -138,10 +147,16 @@ namespace
         ActionCategory { .name = "CopyCommandLine", .category = CommandCategory::Blocks },
         ActionCategory { .name = "RerunCommand", .category = CommandCategory::Blocks },
         ActionCategory { .name = "ToggleCommandFold", .category = CommandCategory::Blocks },
-        ActionCategory { .name = "ClearToPrompt", .category = CommandCategory::Blocks },
+        ActionCategory { .name = "ClearToPrompt",
+                         .category = CommandCategory::Blocks,
+                         .impact = CommandImpact::Destructive },
         ActionCategory { .name = "OpenCommandOutput", .category = CommandCategory::Blocks },
-        ActionCategory { .name = "CloseOtherTabs", .category = CommandCategory::Tab },
-        ActionCategory { .name = "CloseTabsToRight", .category = CommandCategory::Tab },
+        ActionCategory { .name = "CloseOtherTabs",
+                         .category = CommandCategory::Tab,
+                         .impact = CommandImpact::Destructive },
+        ActionCategory { .name = "CloseTabsToRight",
+                         .category = CommandCategory::Tab,
+                         .impact = CommandImpact::Destructive },
         ActionCategory { .name = "MoveTabToNewWindow", .category = CommandCategory::Tab },
         ActionCategory { .name = "ShowAbout", .category = CommandCategory::Contour },
         ActionCategory { .name = "MinimizeWindow", .category = CommandCategory::Window },
@@ -157,7 +172,9 @@ namespace
         ActionCategory { .name = "RenameWorkspace", .category = CommandCategory::Window },
         ActionCategory { .name = "MoveWorkspaceUp", .category = CommandCategory::Window },
         ActionCategory { .name = "MoveWorkspaceDown", .category = CommandCategory::Window },
-        ActionCategory { .name = "CloseWorkspace", .category = CommandCategory::Window },
+        ActionCategory { .name = "CloseWorkspace",
+                         .category = CommandCategory::Window,
+                         .impact = CommandImpact::Destructive },
         ActionCategory { .name = "SetWorkspaceColor", .category = CommandCategory::Window },
         ActionCategory { .name = "ResetWorkspaceColor", .category = CommandCategory::Window },
         ActionCategory { .name = "GoToPane", .category = CommandCategory::Pane },
@@ -202,16 +219,22 @@ namespace
         auto const& entry = actions::catalogEntry(action);
         auto const arguments = commandArguments(action);
         auto const category = commandCategory(action);
+        auto const impact = commandImpact(action);
+        auto id =
+            arguments.id.empty() ? std::string(entry.name) : std::format("{}:{}", entry.name, arguments.id);
+        auto const* presentation = commandPresentation(id);
+        auto title = presentedTitle(presentation, entry.name, arguments.title);
 
         return Command {
-            .id = arguments.id.empty() ? std::string(entry.name)
-                                       : std::format("{}:{}", entry.name, arguments.id),
-            .title = splitCamelCase(entry.name) + arguments.title,
+            .id = std::move(id),
+            .title = std::move(title),
             .description = std::string(entry.documentation),
             .action = std::move(action),
             .category = category,
             .argument = argumentOf(arguments.title),
             .placement = PalettePlacement::UnderItsAction,
+            .impact = impact,
+            .keywords = presentation != nullptr ? presentation->keywords : std::string_view {},
         };
     }
 
@@ -237,6 +260,11 @@ std::span<ActionCategory const> actionCategories() noexcept
 CommandCategory commandCategory(actions::Action const& action) noexcept
 {
     return ActionCategories[action.index()].category;
+}
+
+CommandImpact commandImpact(actions::Action const& action) noexcept
+{
+    return ActionCategories[action.index()].impact;
 }
 
 std::vector<Command> collectCommands(std::span<CommandSource const* const> sources)

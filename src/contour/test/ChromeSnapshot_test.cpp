@@ -149,7 +149,8 @@ namespace
             .mode = row.mode == SnapshotWindowMode::FullScreenRevealed
                         ? contour::window::WindowMode::FullScreen
                         : contour::window::WindowMode::Windowed,
-            .strip = contour::config::isTabBarShown(look.tabBarVisibility, row.tabCount)
+            .strip = contour::config::isTabBarShown(row.tabBarVisibility.value_or(look.tabBarVisibility),
+                                                    row.tabCount)
                          ? TabStripGate::Shown
                          : TabStripGate::Hidden,
             .position = contour::config::TabBarPosition::Top,
@@ -907,20 +908,20 @@ TEST_CASE("Every snapshot script builds on the macOS and Terminal rows (offscree
                 break;
             }
             case SnapshotScript::Toast: {
-                // Posted through the window's notices: Main.qml's toast shows it, in the band where the band
-                // holds it (the macOS row's always does).
+                // Posted through the window's notices: Main.qml's toast shows it, in the content below the
+                // band, never on it.
                 auto const* toast = scene.root().findChild<QQuickItem*>(QStringLiteral("noticeToast"));
                 REQUIRE(toast != nullptr);
                 CHECK(toast->property("shown").toBool());
                 // Fully shown: the picture is taken once its fade-in ran out.
                 CHECK(toast->opacity() == 1.0);
                 CHECK(toast->property("text").toString() == QStringLiteral("Copied 3 lines"));
-                if (variant.row == contour::config::ChromeStyle::MacOS)
                 {
                     auto const laidOut = toast->parentItem()->mapRectToScene(
                         QRectF { toast->position(), QSizeF { toast->width(), toast->height() } });
-                    CHECK(titleBar->mapRectToScene(QRectF { 0, 0, titleBar->width(), titleBar->height() })
-                              .contains(laidOut.center()));
+                    CHECK_FALSE(
+                        titleBar->mapRectToScene(QRectF { 0, 0, titleBar->width(), titleBar->height() })
+                            .intersects(laidOut));
                 }
                 break;
             }
@@ -1040,15 +1041,6 @@ TEST_CASE("Every snapshot script builds on the macOS and Terminal rows (offscree
                     scene.root().findChild<QQuickItem*>(QStringLiteral("leadingWindowControls"));
                 REQUIRE(leading != nullptr);
                 CHECK(leading->width() == 0);
-                break;
-            }
-            case SnapshotScript::BandSolid: {
-                // Reduce Transparency: the band is the solid tint, opaque wherever it is drawn.
-                auto const* background =
-                    scene.root().findChild<QQuickItem*>(QStringLiteral("bandBackground"));
-                REQUIRE(background != nullptr);
-                if (variant.row == contour::config::ChromeStyle::MacOS)
-                    CHECK(background->property("color").value<QColor>().alphaF() == 1.0);
                 break;
             }
             case SnapshotScript::MacOSHost: {

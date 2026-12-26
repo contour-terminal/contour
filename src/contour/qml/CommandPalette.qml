@@ -42,7 +42,9 @@ PickerPopup {
     groupCount: root.paletteModel ? root.paletteModel.groupCount : 0
     levelTitle: root.inLevel ? root.paletteModel.levelTitle : ""
     hintText: qsTr("Type a command or search…")
-    emptyText: qsTr("No matching commands")
+    // An empty list says what to do next (ui-ux 6.4).
+    emptyText: qsTr("No matching commands. Try fewer letters or another word.")
+    defaultRow: root.paletteModel ? root.paletteModel.defaultRow : 0
     footerDescription: root.list.currentItem ? root.list.currentItem.description : ""
     footerHints: root.list.currentItem ? root.list.currentItem.footerHints : ""
     fieldName: qsTr("Command")

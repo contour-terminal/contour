@@ -62,6 +62,10 @@ struct FakeSidebarHost final: window::ISidebarHost
     std::vector<QPointF> menuPositions; ///< Where each menu was asked for, in the window's coordinates.
 
     [[nodiscard]] window::IWorkspaceDirectorySource* directorySource() const override { return source; }
+    [[nodiscard]] window::WorkspaceDirectory directory() const override
+    {
+        return source != nullptr ? source->directory() : window::WorkspaceDirectory {};
+    }
     [[nodiscard]] window::HostIdentity hostIdentity() const override { return identity; }
     [[nodiscard]] window::HostMoves hostMoves() const override { return moves; }
     [[nodiscard]] std::optional<window::TabRef> displayedTab(

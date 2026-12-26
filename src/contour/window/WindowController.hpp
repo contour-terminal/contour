@@ -810,18 +810,10 @@ class WindowController:
     /// @return This window's notices, as the `notices` property hands them to QML.
     [[nodiscard]] NoticeModel* noticesForQml() noexcept { return &_notices; }
 
-    /// Where this window's toast goes now (placeToast()), from the band QML shows and the active pane's
-    /// cursor row: asked as a toast shows.
-    /// @param band The band's presence, by the name UiStyleProvider::titleBand() gives it ("shown", ...).
-    /// @param edge Its edge, by name ("top" or "bottom").
-    /// @param bandHeight The band's height, in logical pixels.
-    /// @param toastHeight The toast's height (size.toast), in logical pixels.
-    /// @return Where it goes, by name (toastHostName(): "titleBand", "contentTop" or "contentBottom"). The
-    ///         band comes in, and the host goes out, as the band's QML vocabulary has them: names.
-    [[nodiscard]] Q_INVOKABLE QString toastHost(QString const& band,
-                                                QString const& edge,
-                                                int bandHeight,
-                                                int toastHeight) const;
+    /// Where this window's toast goes now (placeToast()), from the active pane's cursor row and footer: asked
+    /// as a toast shows.
+    /// @return Where it goes in the content, by name (toastHostName(): "contentTop" or "contentBottom").
+    [[nodiscard]] Q_INVOKABLE QString toastHost() const;
 
     /// Rebuilds the palette against the CURRENT state — live tabs, the configured profiles/layouts and
     /// the key bindings as they stand after any reload — and asks the QML to show it.
@@ -1717,7 +1709,7 @@ class WindowController:
     [[nodiscard]] QString applicationVersion() const;
 
     /// The OS window title for the active session's @p sessionTitle: prefixed with the host for a remote
-    /// window. @see remoteWindowTitle
+    /// window, followed by the application's name. @see remoteWindowTitle, osWindowTitle
     /// @param sessionTitle The active session's title.
     /// @return The window title.
     Q_INVOKABLE [[nodiscard]] QString windowTitle(QString const& sessionTitle) const;
@@ -1943,6 +1935,9 @@ class WindowController:
     /// @return Its active pane's session, found through the panes this window holds; null for a tab whose
     ///         panes the window does not hold.
     [[nodiscard]] session::TerminalSession* sessionForDirectoryTab(DirectoryTab const& tab) const;
+    /// @return The source's directory with every tab this window holds named as the strip names it (its
+    ///         TitleRole), found by its panes; what the sidebar lists (ISidebarHost::directory()).
+    [[nodiscard]] WorkspaceDirectory sidebarDirectory() const;
     /// @return What names the other machine this window's daemon runs on (a saved host, or the chrome's label
     /// for
     ///         a `--connect-tcp` daemon); empty for a daemon on this machine and a local window.

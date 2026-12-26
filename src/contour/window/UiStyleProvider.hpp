@@ -4,6 +4,7 @@
 #include <contour/config/AccessibilityPreferences.hpp>
 #include <contour/config/ChromeDensity.hpp>
 #include <contour/config/ChromeTokenGroups.hpp>
+#include <contour/config/HighlightPair.hpp>
 #include <contour/config/TabStyle.hpp>
 #include <contour/config/UiStyle.hpp>
 #include <contour/geometry/SidebarGeometry.hpp>
@@ -19,6 +20,7 @@
 #include <contour/window/TitleBandLayout.hpp>
 #include <contour/window/TitleBandSurface.hpp>
 
+#include <QtCore/QList>
 #include <QtCore/QObject>
 #include <QtCore/QRectF>
 #include <QtCore/QString>
@@ -28,7 +30,9 @@
 #include <QtGui/QColor>
 #include <QtGui/QFont>
 
+#include <array>
 #include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -256,6 +260,9 @@ class UiStyleProvider: public QObject
     /// The title band's height: @c size.titleBar under the @c Pill shape, else today's strip height
     /// (@c chromeHeight), so the Flat rows keep their geometry while @c size.titleBar records the kit's.
     Q_PROPERTY(qreal bandHeight READ bandHeight CONSTANT)
+    /// What a bar paints where no band decision reaches it -- the bar that holds only the tabs: the row's
+    /// resting fill (window::restingBandFillOf), a config::BandFill as its underlying value.
+    Q_PROPERTY(int restingBandFill READ restingBandFill CONSTANT)
     /// Whether the pills sit in a well (a QML-facing bool, the documented carve-out). @see hasTabWell().
     Q_PROPERTY(bool hasTabWell READ hasTabWell CONSTANT)
     /// The gap between two pills, and the padding at either end of them. @see wellGap(), wellPadding().
@@ -549,6 +556,18 @@ class UiStyleProvider: public QObject
     /// @return @p processName unless empty, else @p title.
     [[nodiscard]] Q_INVOKABLE QString paneHeaderName(QString const& processName, QString const& title) const;
 
+    /// Whether a pane's scrollbar draws its tick marks (window::scrollTicksOf): only with its track.
+    /// @param engaged Whether the pointer hovers or presses the bar (a QML-facing bool: the carve-out).
+    /// @return Whether the ticks are drawn.
+    [[nodiscard]] Q_INVOKABLE bool scrollTicksShown(bool engaged) const;
+
+    /// The working directory a pane header shows beside its name (window::folderBeside): none where the name
+    /// already shows it, as a shell's `user@host:~/src` title does.
+    /// @param name   The name the header shows (paneHeaderName()).
+    /// @param folder The pane's working directory as shown.
+    /// @return @p folder, or empty where @p name already shows it.
+    [[nodiscard]] Q_INVOKABLE QString paneHeaderFolder(QString const& name, QString const& folder) const;
+
     /// The words beside a lock, and its accessible name (window::secureInputStateText): a claim about the one
     /// pane or tab, so it says "on" only where the OS has secure keyboard entry on for it.
     ///
@@ -596,10 +615,17 @@ class UiStyleProvider: public QObject
     /// @param paneHeight  The pane's height in logical pixels.
     /// @param matchTop    The top of the current match's rows, in the pane's coordinates.
     /// @param matchBottom Their bottom; not below @p matchTop means there is no current match.
+    /// @param statusTop    The top of the status line's rows, in the pane's coordinates.
+    /// @param statusBottom Their bottom; not below @p statusTop means the pane shows no status line.
     /// @return `{ anchor, x, y, width }`, the anchor as window::findBarAnchorName names it; empty for an
     ///         out-of-range @p header.
-    [[nodiscard]] Q_INVOKABLE QVariantMap
-    findBarPlacement(int header, qreal paneWidth, qreal paneHeight, qreal matchTop, qreal matchBottom) const;
+    [[nodiscard]] Q_INVOKABLE QVariantMap findBarPlacement(int header,
+                                                           qreal paneWidth,
+                                                           qreal paneHeight,
+                                                           qreal matchTop,
+                                                           qreal matchBottom,
+                                                           qreal statusTop,
+                                                           qreal statusBottom) const;
 
     /// The colour of @p role on a pane whose own background is @p background.
     ///
@@ -643,12 +669,12 @@ class UiStyleProvider: public QObject
     /// @return The border width in logical pixels.
     [[nodiscard]] Q_INVOKABLE qreal tooltipEdgeWidth(qreal devicePixelRatio) const;
 
-    /// How strongly an unfocused pane dims (R-g).
+    /// How strongly an unfocused pane of a split dims (R-g).
     ///
-    /// Under Minimal, where dimming is the only focus cue (D5), at least the kit's @c pane.dim for the
-    /// chrome's tone; under Comfortable @p profileDim. Either is capped at @c contrast.paneDimPercent
-    /// where Increased Contrast sets it. Reads the palette, so a binding over it also reads
-    /// @ref paletteRevision.
+    /// At least the kit's @c pane.dim for the chrome's tone, on every density: dimming the others is how a
+    /// split shows its focus (native-chrome.md), and under Minimal it is the only cue (D5). Capped at
+    /// @c contrast.paneDimPercent where Increased Contrast sets it, whose ring shows the focus instead.
+    /// Reads the palette, so a binding over it also reads @ref paletteRevision.
     /// @param profileDim The profile's @c dim_unfocused, 0 to 1.
     /// @return The dim, 0 to 1.
     [[nodiscard]] Q_INVOKABLE qreal unfocusedDim(qreal profileDim) const;
@@ -875,6 +901,17 @@ class UiStyleProvider: public QObject
     ///         the well scrolls (a QML-facing bool, the documented carve-out).
     [[nodiscard]] Q_INVOKABLE QVariantMap tabWellLayout(qreal available, int tabCount) const;
 
+    /// What part of a scrolled tab strip shows (window::wholeTabWindow): whole tabs only, never a sliver of
+    /// one at the strip's edge, and on each side whether tabs lie beyond -- the strip's overflow cue.
+    /// @param spans     Every tab's span in the list's content coordinates, in order; width 0 for a tab the
+    ///                  list has not laid out.
+    /// @param viewLeft  Where the list's view starts (its contentX).
+    /// @param viewRight Where it ends.
+    /// @return `{ left, right, before, after }`: the stretch to show, and whether tabs are hidden past it.
+    [[nodiscard]] Q_INVOKABLE QVariantMap tabStripWindow(QList<QRectF> const& spans,
+                                                         qreal viewLeft,
+                                                         qreal viewRight) const;
+
     /// The width a Text item lays @p text out in: what the chrome budgets a label by, so a budget equals the
     /// label drawn. Not FontMetrics.advanceWidth(), which Qt measures apart from the layout and which falls
     /// short of it for some faces (a bold one at exactly weight 700, by a pixel).
@@ -1058,6 +1095,9 @@ class UiStyleProvider: public QObject
     /// @return The title band's height in logical pixels. @see bandHeight
     [[nodiscard]] qreal bandHeight() const noexcept;
 
+    /// @return The row's resting band fill as a config::BandFill value. @see restingBandFill
+    [[nodiscard]] int restingBandFill() const noexcept;
+
     /// The title band's tokens as this provider resolves them: its row, the row's resolved title-band
     /// material, the band's height -- @c size.bareBand for a band whose middle is empty, else bandHeight() --
     /// on the Terminal row one cell's height (0 elsewhere), and the density.
@@ -1146,13 +1186,16 @@ class UiStyleProvider: public QObject
     /// @return The ink; transparent for a role outside the table.
     [[nodiscard]] Q_INVOKABLE QColor statusMarkOn(int role, QColor const& background) const;
 
-    /// @p mark where it stands out from @p background as a mark must (config::MinimumMarkContrast), else
-    /// shaded away from it until it does (config::legibleShadeOn()): a tab's icon square in the accent on a
-    /// tab the accent fills, say, which would otherwise vanish into it.
-    /// @param mark       The colour the mark would be drawn in.
-    /// @param background The opaque fill it is drawn on.
-    /// @return The mark's colour.
-    [[nodiscard]] Q_INVOKABLE QColor markOn(QColor const& mark, QColor const& background) const;
+    /// How a kit tab's icon square is painted (window::tabMarkPaint): its colour where it has one, the
+    /// accent while it is active, else a quiet wash of the dimmed label ink -- each read against the tab.
+    /// @param tabColor The tab's colour; transparent for a tab without one (WindowController's ColorRole).
+    /// @param active   Whether the tab is the active one. A bool, the QML-facing carve-out: converted to
+    ///                 window::TabActivity at this boundary.
+    /// @param ground   The opaque colour of the tab under the square.
+    /// @return `{ fill, initial }`: the square's colour and the ink of the initial set in it.
+    [[nodiscard]] Q_INVOKABLE QVariantMap tabMarkPaint(QColor const& tabColor,
+                                                       bool active,
+                                                       QColor const& ground) const;
 
     /// statusMarkOn()'s counterpart for words: the text ink of @p role (config::StatusInkUse::Text) for text
     /// drawn on @p background, shaded away from the background where it falls short of
@@ -1164,9 +1207,17 @@ class UiStyleProvider: public QObject
     /// @return The ink; transparent for a role outside the table.
     [[nodiscard]] Q_INVOKABLE QColor statusTextOn(int role, QColor const& background) const;
 
-    /// The text colour to draw on statusColor(@p role).
+    /// What a control filled in a status role is filled with -- a default button, the exited footer's Run
+    /// Again: the role's light-appearance hue darkened just enough for white to read on it
+    /// (config::onAccentPairOf).
     /// @param role A config::StatusColorRole as its underlying value.
-    /// @return Black or white, see onColor().
+    /// @return The fill; transparent for a role out of range.
+    [[nodiscard]] Q_INVOKABLE QColor statusFill(int role) const;
+
+    /// The text colour to draw on statusFill(@p role): white, as every platform labels its accent, or black
+    /// on a hue too light for white (config::onAccentPairOf). Reads at 4.5:1.
+    /// @param role A config::StatusColorRole as its underlying value.
+    /// @return White or black.
     [[nodiscard]] Q_INVOKABLE QColor onStatusColor(int role) const;
 
     /// The colour this style says "this failed" in: @c statusColor(Danger).
@@ -1176,7 +1227,8 @@ class UiStyleProvider: public QObject
     [[nodiscard]] QColor errorColor() const;
 
     /// The accent the chrome highlights with, and the colour of @c Running.
-    /// @return The platform accent when the OS publishes one, else the palette's Highlight.
+    /// @return The platform accent when the OS publishes one, else the palette's Accent (which is its
+    ///         Highlight where the platform sets no accent).
     [[nodiscard]] QColor accentColor() const;
 
     /// The token groups for QML. Non-const because QML receives them as mutable QObject pointers; the
@@ -1304,6 +1356,11 @@ class UiStyleProvider: public QObject
                                    config::StatusInkUse use,
                                    ChromeTone tone) const;
 
+    /// The fill and ink of a control filled in @p role (statusFill(), onStatusColor()).
+    /// @param role A status role inside config::StatusColors.
+    /// @return The role's light-appearance hue, as config::onAccentPairOf shades it, and its ink.
+    [[nodiscard]] config::HighlightPair statusFillPair(config::StatusColorRole role) const;
+
     // By value rather than by reference: the rows have static storage duration, but a reference member
     // would delete move-assignment for no gain -- the row is a handful of ints and string_views.
     ChromeInputs _inputs; ///< What this provider was built from.
@@ -1345,6 +1402,11 @@ class UiStyleProvider: public QObject
     ChromeDropZoneNames _dropZones;
     ChromeDropPayloadNames _dropPayloads;
     int _paletteRevision = 0;
+    /// Each status role's fill and ink (statusFillPair()), as resolved for the palette of
+    /// _statusFillPairsRevision; none where not yet asked for.
+    mutable std::array<std::optional<config::HighlightPair>, config::StatusColorRoleCount>
+        _statusFillPairs {};
+    mutable int _statusFillPairsRevision = -1; ///< The palette revision _statusFillPairs was resolved for.
 };
 
 /// The font @p config says the chrome should be drawn with.

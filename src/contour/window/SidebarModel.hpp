@@ -192,6 +192,12 @@ class ISidebarHost
     ///         window's source is replaced when it switches daemons.
     [[nodiscard]] virtual IWorkspaceDirectorySource* directorySource() const = 0;
 
+    /// What the window lists: its source's directory, with every tab the window holds named as its strip
+    /// names it (window::chromeTabTitle, through the profile's template), so a row and a filter say what the
+    /// strip says. A tab it does not hold keeps the directory's name (DirectoryTab::name).
+    /// @return The directory; empty while the window has no source.
+    [[nodiscard]] virtual WorkspaceDirectory directory() const = 0;
+
     /// @return Who hosts the window's sessions, as a drag names it: the id space its pane keys and workspace
     ///         ids are in. A drop from another host names ids of that host's, which mean nothing here.
     [[nodiscard]] virtual HostIdentity hostIdentity() const = 0;
@@ -330,15 +336,15 @@ struct FooterRoom
 };
 
 /// Decides whether the footer's chord stays: the counts are what the footer is for and the chord only a
-/// shortcut to act on them, so the chord is dropped before the counts lose a word to an ellipsis.
+/// shortcut to act on them, so the chord is dropped before the counts lose a word to an ellipsis -- and while
+/// there are no counts, when it would stand alone, a shortcut with nothing to jump to and nothing saying so.
 /// @param room The text widths and the room for them.
-/// @return Shown when the counts and the chord both fit whole, Dropped otherwise.
+/// @return Shown when there are counts and they and the chord both fit whole, Dropped otherwise.
 [[nodiscard]] constexpr sidebarrows::FooterChord footerChordFor(FooterRoom const& room) noexcept
 {
-    if (room.chordWidth <= 0)
+    if (room.chordWidth <= 0 || room.countsWidth <= 0)
         return sidebarrows::FooterChord::Dropped;
-    auto const needed =
-        room.countsWidth > 0 ? room.countsWidth + room.gap + room.chordWidth : room.chordWidth;
+    auto const needed = room.countsWidth + room.gap + room.chordWidth;
     return needed <= room.available ? sidebarrows::FooterChord::Shown : sidebarrows::FooterChord::Dropped;
 }
 
@@ -656,6 +662,7 @@ class SidebarModel: public QAbstractListModel
 
     [[nodiscard]] SidebarRow const* rowAt(int row) const noexcept;
     [[nodiscard]] WorkspaceDirectory directory() const;
+    /// @param directory What the window lists, its held tabs named by the window (ISidebarHost::directory()).
     [[nodiscard]] Rebuilt build(WorkspaceDirectory const& directory) const;
     /// Replaces the rows with @p next in one model reset: the first build's.
     void resetRows(std::vector<SidebarRow> next);

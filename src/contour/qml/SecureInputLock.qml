@@ -36,9 +36,10 @@ Item {
         visible: !root.drawsText
         anchors.centerIn: parent
         display: IconLabel.IconOnly
-        // The theme's own lock where the desktop has one (Linux), the bundled outline everywhere else.
-        icon.name: "changes-prevent-symbolic"
-        icon.source: "qrc:/contour/icons/lock-symbolic.svg"
+        // The chrome's one lock (config::LockIcon): the theme's own where the row draws themed icons
+        // (Linux), the bundled outline everywhere else.
+        icon.name: chromeStyle.layout.lockIcon.name
+        icon.source: chromeStyle.layout.lockIcon.source
         icon.width: root.edge
         icon.height: root.edge
         icon.color: root.color

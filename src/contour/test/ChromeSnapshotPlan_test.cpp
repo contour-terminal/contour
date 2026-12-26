@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <contour/command/BlockMenu.hpp>
 #include <contour/command/Shortcut.hpp>
+#include <contour/config/ChromeTokenRows.hpp>
 #include <contour/session/EndReason.hpp>
 #include <contour/test/ChromeSnapshotPlan.hpp>
 #include <contour/test/TestEnvironment.hpp>
 #include <contour/window/SidebarTree.hpp>
+#include <contour/window/TitleBandLayout.hpp>
 
 #include <core/testing/Environment.hpp>
 
@@ -18,12 +20,29 @@
 #include <iterator>
 #include <ranges>
 #include <set>
+#include <span>
 #include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
 
 using vtbackend::operator""_rgb;
+
+namespace
+{
+/// How many pictures the matrix over @p rows holds: each script on the rows and editions it reaches, in
+/// every appearance.
+[[nodiscard]] std::size_t reachedPictures(std::span<contour::config::ChromeStyle const> rows)
+{
+    using namespace contour::test::snapshot;
+    auto count = std::size_t { 0 };
+    for (auto const& script: SnapshotScripts)
+        for (auto const row: rows)
+            for (auto const edition: SnapshotEditions)
+                count += reaches(script.script, row, edition) ? SnapshotAppearances.size() : 0;
+    return count;
+}
+} // namespace
 
 TEST_CASE("snapshot.scriptTable", "[snapshot]")
 {
@@ -71,13 +90,6 @@ TEST_CASE("snapshot.scriptTable", "[snapshot]")
     CHECK(scriptRow(SnapshotScript::NativeTitleBar).name == "native-title-bar");
     CHECK(scriptRow(SnapshotScript::FullScreenReveal).mode == SnapshotWindowMode::FullScreenRevealed);
     CHECK(scriptRow(SnapshotScript::FullScreenReveal).name == "full-screen-reveal");
-    // The solid band: single-tab under Reduce Transparency, and the only row built so.
-    CHECK(scriptRow(SnapshotScript::BandSolid).name == "band-solid");
-    CHECK(scriptRow(SnapshotScript::BandSolid).transparency
-          == contour::config::TransparencyPreference::Reduced);
-    CHECK(scriptRow(SnapshotScript::BandSolid).tabCount == scriptRow(SnapshotScript::SingleTab).tabCount);
-    CHECK(scriptRow(SnapshotScript::BandSolid).frame == SnapshotFrame::ClientBand);
-    CHECK(scriptRow(SnapshotScript::BandSolid).mode == SnapshotWindowMode::Windowed);
     // The macOS host: three-tabs with every row on macOS, and the only row that moves a row off its host.
     CHECK(scriptRow(SnapshotScript::MacOSHost).name == "macos-host");
     CHECK(scriptRow(SnapshotScript::MacOSHost).tabCount == scriptRow(SnapshotScript::ThreeTabs).tabCount);
@@ -116,8 +128,10 @@ TEST_CASE("snapshot.scriptTable", "[snapshot]")
         CHECK((row.frame == SnapshotFrame::NativeFrame) == (row.script == SnapshotScript::NativeTitleBar));
         CHECK((row.mode == SnapshotWindowMode::FullScreenRevealed)
               == (row.script == SnapshotScript::FullScreenReveal));
-        CHECK((row.transparency == contour::config::TransparencyPreference::Reduced)
-              == (row.script == SnapshotScript::BandSolid));
+        // No script reduces transparency: what it changes is the backdrop the OS draws behind the band (Mica,
+        // vibrancy), which a grab of the window never holds -- every row's band is the same solid tint in the
+        // picture either way. ChromeTokenGroups_test and MainWindowQml_test cover the decision.
+        CHECK(row.transparency == contour::config::TransparencyPreference::Allowed);
         // A host label names an attached host; the default daemon and an in-process window name none (the
         // chip then reads `local`, or has no daemon segment).
         CHECK(row.hostLabel.empty()
@@ -266,13 +280,74 @@ TEST_CASE("snapshot.matrixAndNames", "[snapshot]")
         ChromeStyle::MacOS, ChromeStyle::Fluent, ChromeStyle::ContourLinux, ChromeStyle::Terminal
     };
     auto const matrix = snapshotMatrix(all);
+    CHECK(matrix.size() == reachedPictures(all));
     CHECK(matrix.size()
-          == SnapshotScripts.size() * all.size() * SnapshotEditions.size() * SnapshotAppearances.size());
+          < SnapshotScripts.size() * all.size() * SnapshotEditions.size() * SnapshotAppearances.size());
     CHECK(snapshotFileName(matrix.front()) == "single-tab.macos.classic.dark.png");
     CHECK(snapshotFileName(matrix.back())
           == std::format("{}.terminal.native2026.light.png", SnapshotScripts.back().name));
-    CHECK(snapshotMatrix(rowsRenderableUnder("ContourTui")).size()
-          == SnapshotScripts.size() * SnapshotEditions.size() * SnapshotAppearances.size());
+    auto const tui = rowsRenderableUnder("ContourTui");
+    CHECK(snapshotMatrix(tui).size() == reachedPictures(tui));
+    CHECK(std::ranges::all_of(matrix, [](SnapshotVariant const& variant) {
+        return reaches(variant.script, variant.row, variant.edition);
+    }));
+}
+
+TEST_CASE("snapshot plan: every script sets up a window no other script does", "[snapshot]")
+{
+    using namespace contour::test::snapshot;
+    // A script identical to another but for its name renders the other's pictures under a second name.
+    auto const setupOf = [](SnapshotScriptRow row) {
+        row.script = {};
+        row.name = {};
+        row.reach = {};
+        return row;
+    };
+    for (auto const index: std::views::iota(std::size_t { 0 }, SnapshotScripts.size()))
+        for (auto const& other: SnapshotScripts | std::views::drop(index + 1))
+        {
+            auto const& row = SnapshotScripts[index];
+            INFO(row.name << " and " << other.name);
+            CHECK(setupOf(row) != setupOf(other));
+        }
+}
+
+TEST_CASE("snapshot plan: the one-tab band scripts hide the strip, on the rows whose band then differs",
+          "[snapshot]")
+{
+    using contour::config::ChromeDensity;
+    using contour::config::ChromeStyle;
+    using contour::window::BarCentre;
+    using contour::window::BarPresence;
+    using contour::window::TabStripGate;
+    using namespace contour::test::snapshot;
+    // The band a script's window resolves on a row, as Main.qml asks for it.
+    auto const bandOf = [](SnapshotScriptRow const& script, ChromeStyle row) {
+        auto const visibility =
+            script.tabBarVisibility.value_or(snapshotLook(SnapshotEditions.front(), {}).tabBarVisibility);
+        auto const& layout = contour::config::ChromeTokenRows[static_cast<std::size_t>(row)].layout;
+        return contour::window::resolveTitleBand(
+            contour::window::titleBandRowOf(layout, script.density),
+            contour::window::TitleBandInputs { .strip =
+                                                   contour::config::isTabBarShown(visibility, script.tabCount)
+                                                       ? TabStripGate::Shown
+                                                       : TabStripGate::Hidden });
+    };
+    auto const& single = scriptRow(SnapshotScript::SingleTab);
+    auto const& minimal = scriptRow(SnapshotScript::SingleTabMinimal);
+    auto const& sticky = scriptRow(SnapshotScript::StickyTitleBand);
+    for (auto const row:
+         { ChromeStyle::MacOS, ChromeStyle::Fluent, ChromeStyle::ContourLinux, ChromeStyle::Terminal })
+    {
+        INFO(contour::config::chromeStyleName(row));
+        // Minimal changes a lone tab's band only once the strip is hidden: shown, Comfortable's rows decide.
+        CHECK(minimal.density == ChromeDensity::Minimal);
+        CHECK(bandOf(minimal, row) != bandOf(single, row));
+        // The band holds a sticky header only where it shows the title, which a shown strip takes.
+        auto const stickyBand = bandOf(sticky, row);
+        auto const titled = stickyBand.band != BarPresence::Hidden && stickyBand.centre == BarCentre::Title;
+        CHECK(titled == reaches(SnapshotScript::StickyTitleBand, row, SnapshotEditions.front()));
+    }
 }
 
 TEST_CASE("snapshot.lookPerEdition", "[snapshot]")
@@ -478,11 +553,10 @@ TEST_CASE("snapshot.scriptTable.overlays", "[snapshot]")
         CHECK((row.action == ScriptAction::ShowRestoreSummary)
               == (row.script == SnapshotScript::RestoreSummary));
     }
-    // The matrix grows by the rows on every row, edition and appearance.
+    // The matrix grows by the rows on every row, edition and appearance they reach.
     auto const rows =
         std::array { contour::config::ChromeStyle::MacOS, contour::config::ChromeStyle::Terminal };
-    CHECK(snapshotMatrix(rows).size()
-          == SnapshotScripts.size() * rows.size() * SnapshotEditions.size() * SnapshotAppearances.size());
+    CHECK(snapshotMatrix(rows).size() == reachedPictures(rows));
 }
 
 TEST_CASE("snapshot.scriptTable.secureInput", "[snapshot][secureinput]")
@@ -804,9 +878,12 @@ TEST_CASE("snapshot.scriptTable.linuxHeaderBar", "[snapshot]")
           == WindowButtonLayout { .leading = { Close, Minimize, Maximize }, .trailing = {} });
     CHECK(buttonLayoutOf(SnapshotButtons::None) == WindowButtonLayout {});
 
-    // The rows render on the ContourLinux row too, every edition and appearance.
-    CHECK(snapshotMatrix(rowsRenderableUnder("ContourLinux")).size()
-          == SnapshotScripts.size() * SnapshotEditions.size() * SnapshotAppearances.size());
+    // The rows render on the ContourLinux row too, which every button script reaches.
+    auto const linuxRows = rowsRenderableUnder("ContourLinux");
+    CHECK(snapshotMatrix(linuxRows).size() == reachedPictures(linuxRows));
+    for (auto const script:
+         { SnapshotScript::ButtonsLeading, SnapshotScript::NoButtons, SnapshotScript::MainMenu })
+        CHECK(reaches(script, contour::config::ChromeStyle::ContourLinux, SnapshotEditions.back()));
 }
 
 TEST_CASE("snapshot plan: the quick terminal is one Minimal tab in the panel's frame", "[snapshot]")

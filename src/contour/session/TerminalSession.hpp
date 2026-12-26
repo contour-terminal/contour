@@ -425,6 +425,12 @@ class TerminalSession: public QAbstractItemModel, public vtbackend::Terminal::Ev
     Q_INVOKABLE void searchBarOpened();
     Q_INVOKABLE void searchBarClosed();
 
+    /// The user dismissed the find bar (Escape, its close button): the search it ran ends with it -- the
+    /// pattern, the match highlights and the status line's "Search:" echo, as every find bar's dismissal
+    /// does. Not called when the bar is merely handed over to another session (searchBarClosed() alone),
+    /// which keeps the outgoing session's search for when the user comes back to it.
+    Q_INVOKABLE void endSearch();
+
     /// Steps to the next/previous match, updating the summary's ordinal.
     Q_INVOKABLE void searchNext();
     Q_INVOKABLE void searchPrevious();

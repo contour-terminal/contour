@@ -1383,7 +1383,7 @@ TEST_CASE("TerminalSession: a vi yank tells its window once, outside the termina
         if (!controller->notices().toastShown())
             return;
         ++toasts;
-        std::ignore = controller->toastHost(QStringLiteral("hidden"), QStringLiteral("top"), 0, 0);
+        std::ignore = controller->toastHost();
     });
 
     vtbackend::test::failOnDeadlock(std::chrono::seconds(10), [&] {

@@ -13,9 +13,12 @@ namespace contour::config
 /// can name it without pulling in the token rows.
 enum class MaterialSupport : uint8_t
 {
-    Unknown = 0, //!< Not published: changes nothing (every OS but Windows).
-    Supported,   //!< The OS draws them.
-    Unsupported, //!< The OS cannot (Windows before 11 22H2): a material resolves to Solid.
+    /// Not published (every OS but Windows): the materials an OS draws for itself (vibrancy, KWin's blur)
+    /// stay, but Windows' system backdrops (Mica, Acrylic) resolve to Solid -- only a Windows that says it
+    /// draws them is granted them, so a band is never cleared over a backdrop nobody paints.
+    Unknown = 0,
+    Supported,   //!< The OS draws them, Windows' system backdrops included.
+    Unsupported, //!< The OS cannot (Windows before 11 22H2): every material resolves to Solid.
 };
 
 /// Number of @c MaterialSupport enumerators, derived from the last one.

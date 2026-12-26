@@ -817,6 +817,203 @@ TEST_CASE("search finds a row on another page", "[contour][gui][qml][settings]")
     CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
 }
 
+TEST_CASE("the Settings window opens with the focus in its search field", "[contour][gui][qml][settings]")
+{
+    // Typing at once searches, and the arrows move between the pages, with no click first.
+    contour::test::QmlMessageCapture const warnings;
+    auto fx = PageFixture(OneProfile);
+    auto window = fx.activeWindow(QSize(1000, 800));
+    fx.settle();
+
+    auto* search = fx.byName("settingsSearchField");
+    REQUIRE(search != nullptr);
+    CHECK(search->hasActiveFocus());
+    // The hint is drawn, not the field's placeholder, whose first letter the caret would stand on.
+    CHECK(search->property("placeholderText").toString().isEmpty());
+    CHECK(fx.byName("settingsSearchHint")->isVisible());
+
+    // Down from the empty field opens the next page and leaves the focus where it was.
+    CHECK(fx.page->property("currentPage").toString() == "section:general");
+    window.press(Qt::Key_Down);
+    fx.settle();
+    CHECK(fx.page->property("currentPage").toString() == "section:appearance");
+    CHECK(search->hasActiveFocus());
+    window.press(Qt::Key_Up);
+    window.press(Qt::Key_Up); // past the first row: it stays there
+    fx.settle();
+    CHECK(fx.page->property("currentPage").toString() == "section:general");
+
+    // A letter typed searches.
+    window.type("reflow");
+    fx.settle();
+    CHECK(search->property("text").toString() == "reflow");
+    CHECK(fx.byName("settingsSearchResults")->isVisible());
+    CHECK_FALSE(fx.byName("settingsSearchHint")->isVisible());
+    CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
+}
+
+TEST_CASE("the sidebar's arrows pass by Edit contour.yml…, and Home and End jump",
+          "[contour][gui][qml][settings]")
+{
+    contour::test::QmlMessageCapture const warnings;
+    auto fx = PageFixture(OneProfile);
+    auto window = fx.activeWindow(QSize(1000, 800));
+    fx.settle();
+
+    auto* sidebar = fx.byName("settingsSidebarList");
+    REQUIRE(sidebar != nullptr);
+    TestWindow::focus(*sidebar);
+    window.press(Qt::Key_End);
+    fx.settle();
+    // The last page's row, not the editor's.
+    CHECK(fx.page->property("currentPage").toString() == "section:hosts");
+    window.press(Qt::Key_Down);
+    fx.settle();
+    CHECK(fx.page->property("currentPage").toString() == "section:hosts");
+    CHECK(fx.configurationEdits == 0);
+    window.press(Qt::Key_Home);
+    fx.settle();
+    CHECK(fx.page->property("currentPage").toString() == "section:general");
+    CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
+}
+
+TEST_CASE("Revert Changes is dimmed and takes no press with nothing to revert",
+          "[contour][gui][qml][settings]")
+{
+    auto const row = GENERATE(config::ChromeStyle::MacOS, config::ChromeStyle::Terminal);
+    contour::test::QmlMessageCapture const warnings;
+    auto fx = PageFixture(OneProfile, nullptr, rowSetup(row));
+    auto window = fx.activeWindow(QSize(1000, 800));
+    fx.settle();
+
+    REQUIRE_FALSE(fx.controller->hasChanges());
+    auto& revert = required(fx.byName(QStringLiteral("revertChangesButton")));
+    CHECK(revert.isVisible());
+    CHECK_FALSE(revert.isEnabled());
+    auto const* style = fx.engine.rootContext()->contextProperty("chromeStyle").value<QObject*>();
+    auto const disabled = style->property("settings").value<QObject*>()->property("disabledOpacity").toReal();
+    CHECK(revert.opacity() == disabled);
+    CHECK(disabled < 1.0);
+    // Announced so.
+    auto* const accessible = QAccessible::queryAccessibleInterface(&revert);
+    REQUIRE(accessible != nullptr);
+    CHECK(accessible->state().disabled);
+
+    // A change enables it at full strength.
+    REQUIRE(fx.controller->setGlobalField("reflow_on_resize", false).has_value());
+    fx.settle();
+    CHECK(revert.isEnabled());
+    CHECK(revert.opacity() == 1.0);
+    CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
+}
+
+TEST_CASE("the sidebar's + − … show only where they act", "[contour][gui][qml][settings]")
+{
+    contour::test::QmlMessageCapture const warnings;
+    auto fx = PageFixture(OneProfile, nullptr, rowSetup(config::ChromeStyle::MacOS));
+    auto window = fx.activeWindow(QSize(1000, 800));
+    fx.settle();
+
+    auto& footer = required(fx.byName(QStringLiteral("settingsSidebarFooter")));
+    CHECK_FALSE(footer.isVisible());
+    REQUIRE(fx.open("section:profiles"));
+    CHECK(footer.isVisible());
+    // Nothing selected: "−" and "…" cannot act, and look it.
+    auto& remove = required(fx.byName(QStringLiteral("removeProfileButton")));
+    CHECK_FALSE(remove.isEnabled());
+    CHECK(remove.opacity() < 1.0);
+    REQUIRE(fx.open("profile:main"));
+    CHECK(remove.isEnabled());
+    CHECK(remove.opacity() == 1.0);
+    // On macOS the faces are the bundled icons, not text.
+    auto const icons = findDescendants(footer, [](QQuickItem const& item) {
+        return item.objectName() == QStringLiteral("toolbarButtonIcon") && item.isVisible();
+    });
+    CHECK(icons.size() == 3);
+    REQUIRE(fx.open("section:keyboard"));
+    CHECK_FALSE(footer.isVisible());
+    CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
+}
+
+TEST_CASE("a profile's row stands beneath its section, its name level with the section's",
+          "[contour][gui][qml][settings]")
+{
+    auto const row =
+        GENERATE(config::ChromeStyle::MacOS, config::ChromeStyle::Fluent, config::ChromeStyle::ContourLinux);
+    contour::test::QmlMessageCapture const warnings;
+    auto fx = PageFixture(OneProfile, nullptr, rowSetup(row));
+    auto window = fx.activeWindow(QSize(1000, 800));
+    fx.settle();
+
+    // The leftmost text of a row: its title.
+    auto const textLeft = [](QQuickItem& sidebarRow, QString const& text) {
+        auto const labels = findDescendants(sidebarRow, [&](QQuickItem const& item) {
+            return item.property("text").toString() == text && item.isVisible();
+        });
+        REQUIRE(!labels.empty());
+        return labels.front()->mapToScene(QPointF(0, 0)).x();
+    };
+    auto& profiles = required(fx.byName(QStringLiteral("sidebarRow:profiles")));
+    auto& main = required(fx.byName(QStringLiteral("profileRow:main")));
+    auto& edit = required(fx.byName(QStringLiteral("editConfigRow")));
+    CHECK(textLeft(main, QStringLiteral("main")) == textLeft(profiles, QStringLiteral("Profiles")));
+    CHECK(textLeft(edit, QStringLiteral("Edit contour.yml…"))
+          == textLeft(profiles, QStringLiteral("Profiles")));
+    // Every section, and "Edit contour.yml…", shows an icon, drawn from the row's table.
+    for (auto* withIcon: { &profiles, &edit })
+    {
+        auto const icons = findDescendants(*withIcon, [](QQuickItem const& item) {
+            return item.objectName() == QStringLiteral("sidebarIcon") && item.isVisible();
+        });
+        CHECK(icons.size() == 1);
+    }
+    CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
+}
+
+TEST_CASE("the Keyboard page shows bindings in words under column headers", "[contour][gui][qml][settings]")
+{
+    contour::test::QmlMessageCapture const warnings;
+    auto fx = PageFixture(OneProfile);
+    REQUIRE(fx.open("section:keyboard"));
+    auto window = fx.activeWindow(QSize(1000, 800));
+    fx.settle();
+
+    auto& header = required(fx.byName(QStringLiteral("keybindingsHeader")));
+    CHECK(header.isVisible());
+    CHECK(header.property("chord").toString() == "Shortcut");
+    CHECK(header.property("title").toString() == "Action");
+    // No row reads as contour.yml spells it: no camel-cased action, no "~" or "|" mode.
+    auto const bindings = fx.controller->keybindings();
+    REQUIRE(!bindings.isEmpty());
+    for (auto const& raw: bindings)
+    {
+        auto const binding = raw.toMap();
+        INFO(binding.value("title").toString().toStdString());
+        CHECK(!binding.value("when").toString().contains('~'));
+        CHECK(!binding.value("when").toString().contains('|'));
+    }
+    CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
+}
+
+TEST_CASE("a long text field shows its value from the start", "[contour][gui][qml][settings]")
+{
+    contour::test::QmlMessageCapture const warnings;
+    auto fx = PageFixture(OneProfile);
+    fx.openGlobal(QStringLiteral("word_delimiters"));
+    auto window = fx.activeWindow(QSize(1000, 800));
+    fx.settle();
+
+    auto* control = fx.controlOf(QStringLiteral("word_delimiters"));
+    REQUIRE(control != nullptr);
+    auto const fields = findDescendants(*control, [](QQuickItem const& item) {
+        return item.property("cursorPosition").isValid() && item.property("text").toString().size() > 0;
+    });
+    REQUIRE(fields.size() == 1);
+    CHECK(fields.front()->property("cursorPosition").toInt() == 0);
+    CHECK(fields.front()->property("text").toString().startsWith(QStringLiteral(" /\\()")));
+    CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
+}
+
 TEST_CASE("the keyboard alone reaches every section and every control", "[contour][gui][qml][settings]")
 {
     // Review Focus 5.
@@ -828,7 +1025,8 @@ TEST_CASE("the keyboard alone reaches every section and every control", "[contou
     auto* sidebar = fx.byName("settingsSidebarList");
     REQUIRE(sidebar != nullptr);
     TestWindow::focus(*sidebar);
-    for ([[maybe_unused]] auto const press: std::views::iota(0, 5))
+    // From the page shown (General), four rows down.
+    for ([[maybe_unused]] auto const press: std::views::iota(0, 4))
         window.press(Qt::Key_Down);
     fx.settle();
     CHECK(fx.page->property("currentPage").toString() == "section:shell-integration");
@@ -1105,7 +1303,10 @@ TEST_CASE("every ink of the Settings page reads on what it sits on, on every row
     auto const box = over(token("controlFill"), sidebar);
     CHECK(colorOf(search->parentItem()) == token("controlFill"));
     CHECK(contrast(colorOf(search), box) >= TextContrast);
-    CHECK(contrast(search->property("placeholderTextColor").value<QColor>(), box) >= TextContrast);
+    // The hint is drawn by the page rather than as the field's placeholder (the field opens focused).
+    auto const* hint = fx.byName("settingsSearchHint");
+    REQUIRE(hint != nullptr);
+    CHECK(contrast(colorOf(hint), box) >= TextContrast);
     CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
 }
 
@@ -1239,7 +1440,7 @@ TEST_CASE("the other rows' profile pages have no such buttons", "[contour][gui][
     }
 }
 
-TEST_CASE("a profile page without a preview terminal still shows the frame, silently",
+TEST_CASE("a profile page without a preview terminal draws no empty frame, silently",
           "[contour][gui][qml][settings][preview]")
 {
     auto const row = GENERATE(config::ChromeStyle::MacOS, config::ChromeStyle::Terminal);
@@ -1249,10 +1450,10 @@ TEST_CASE("a profile page without a preview terminal still shows the frame, sile
 
     REQUIRE(fx.open("profile:main"));
 
+    // Nothing to preview: no bordered box with nothing in it at the top of the page.
     auto const* hero = fx.byName("settingsPreview");
     REQUIRE(hero != nullptr);
-    CHECK(hero->isVisible());
-    CHECK(hero->height() > 0);
+    CHECK_FALSE(hero->isVisible());
     CHECK(fx.byName("settingsPreviewCaption")->property("text").toString().isEmpty());
     CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
 }
@@ -1314,6 +1515,32 @@ TEST_CASE("the sidebar search finds the Status Line page and opens it",
 
     CHECK(fx.page->property("currentPage").toString() == "profile:main:statusline");
     CHECK(fx.byName("statusLinePage") != nullptr);
+    CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
+}
+
+TEST_CASE("the sidebar search finds a profile's Colors and Links pages by their names",
+          "[contour][gui][qml][settings]")
+{
+    contour::test::QmlMessageCapture const warnings;
+    auto fx = PageFixture(OneProfile);
+    for (auto const& [query, page]:
+         { std::pair { "colors", "profile:main:schemes" }, std::pair { "links", "profile:main:links" } })
+    {
+        INFO("query: " << query);
+        auto result = QVariantMap {};
+        for (auto const& raw: fx.controller->searchSettings(QString::fromLatin1(query)))
+            if (raw.toMap().contains("target"))
+                result = raw.toMap();
+        REQUIRE_FALSE(result.isEmpty());
+
+        REQUIRE(QMetaObject::invokeMethod(fx.page.get(), "openResult", Q_ARG(QVariant, QVariant { result })));
+        fx.settle();
+        CHECK(fx.page->property("currentPage").toString() == QString::fromLatin1(page));
+    }
+    // Colors is a row of the Appearance page as well; Links is found, never listed there.
+    REQUIRE(fx.open("section:appearance"));
+    CHECK(fx.byName("sectionLink:default-profile-colors") != nullptr);
+    CHECK(fx.byName("sectionLink:default-profile-links") == nullptr);
     CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
 }
 
@@ -1392,6 +1619,33 @@ TEST_CASE("a segment's label keeps the row spacing from its first chip, on every
     // The three rows' chips line up.
     CHECK(labelRights.at(0) == labelRights.at(1));
     CHECK(labelRights.at(1) == labelRights.at(2));
+    CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
+}
+
+TEST_CASE("a status line segment's Add and Edit as text are the kit's buttons, of one height",
+          "[contour][gui][qml][settings][statusline]")
+{
+    auto const row = GENERATE(
+        config::ChromeStyle::MacOS, config::ChromeStyle::ContourLinux, config::ChromeStyle::Terminal);
+    INFO("row: " << config::chromeStyleName(row));
+    contour::test::QmlMessageCapture const warnings;
+    auto fx = PageFixture(OneProfile, nullptr, rowSetup(row));
+    fx.addProfile();
+    REQUIRE(fx.open("profile:New Profile:statusline"));
+    auto window = fx.activeWindow(QSize(1000, 800));
+    fx.settle();
+
+    auto const& segment = required(fx.byName("indicatorSegmentLeft"));
+    auto const* add = findDescendant(
+        segment, [](QQuickItem const& item) { return item.objectName() == "indicatorAddButton"; });
+    auto const* raw = findDescendant(
+        segment, [](QQuickItem const& item) { return item.objectName() == "indicatorRawToggleButton"; });
+    REQUIRE(add != nullptr);
+    REQUIRE(raw != nullptr);
+    // A KitButton names its prominence; a Fusion Button has no such property.
+    CHECK(add->property("prominence").isValid());
+    CHECK(raw->property("prominence").isValid());
+    CHECK(add->height() == raw->height());
     CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
 }
 

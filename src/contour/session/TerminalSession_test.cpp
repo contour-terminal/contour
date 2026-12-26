@@ -1262,9 +1262,9 @@ TEST_CASE("TerminalSession: window title flows from OSC to title() and resolvedW
 
     session->terminal().writeToScreen("\033]0;my-title\033\\");
     CHECK(session->resolvedWindowTitle() == "my-title");
-    // title() decorates for the window frame ("<title> - Contour (DEBUG)" in debug builds);
-    // only the resolved-title prefix is contractual here.
-    CHECK(session->title().toStdString().starts_with("my-title"));
+    // title() is the session's own title, as the labels inside the window show it: only the OS window title
+    // adds the application's name (window::osWindowTitle).
+    CHECK(session->title() == QStringLiteral("my-title"));
 }
 
 TEST_CASE("TerminalSession: display-dependent requests are safe no-ops without a display",

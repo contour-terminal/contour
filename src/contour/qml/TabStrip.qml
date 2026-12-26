@@ -3,9 +3,11 @@
 //
 // Under the Pill shape (chromeStyle.layout.tabShape) the tabs sit in a rounded well, every pill as wide
 // as chromeStyle.tabWellLayout() says for the width the title bar leaves it: equal widths up to the
-// maximum, icon-only pills below the minimum, and a well that scrolls, keeping the active tab in view,
-// once even those do not fit. The Flat shape is today's strip, each tab as wide as its title, which scrolls
-// the same way once its tabs outgrow the width it is left. Under Pill the new-tab button is the title
+// maximum, and below the minimum labelled pills at the minimum in a well that scrolls, keeping the active
+// tab in view (icon-only only where not even one labelled pill fits). The Flat shape is today's strip, each
+// tab as wide as its title, which scrolls the same way once its tabs outgrow the width it is left. A strip
+// that scrolls shows whole tabs only (chromeStyle.tabStripWindow): a tab its edge would cut is hidden, and
+// that edge shades to say more tabs lie beyond it. Under Pill the new-tab button is the title
 // band's (TitleBar's ToolbarButton), so the strip draws neither "+" nor "▾" there. The Joined shape is the
 // Flat strip as the title bar: its tabs stand on the band's floor, and its "+" and "▾" are rounded buttons
 // just above it.
@@ -72,6 +74,23 @@ Row {
     }
 
     spacing: 0
+
+    /// One edge's overflow cue: a shade from the edge of the shown tabs inward, in the label's wash.
+    component OverflowCue: Rectangle {
+        id: cue
+        /// Whether it stands at the leading edge, shading rightward; else at the trailing one.
+        property bool leading: true
+        readonly property color shade: chromeStyle.wash(chromeStyle.bandColors.tabText)
+        z: 1
+        width: chromeStyle.space.s5
+        // Shaped as a pill's end where the tabs are pills, so it follows the well's rounding.
+        radius: root.pill ? chromeStyle.radii.tab : 0
+        gradient: Gradient {
+            orientation: Gradient.Horizontal
+            GradientStop { position: 0; color: cue.leading ? cue.shade : "transparent" }
+            GradientStop { position: 1; color: cue.leading ? "transparent" : cue.shade }
+        }
+    }
 
     // The keys of the tab well, offered to the controller while a tab holds keyboard focus (TabItem takes it
     // from focusTab()): a key the controller handles is accepted here, so it never reaches the shell. The
@@ -163,8 +182,32 @@ Row {
         // Over the strip from its entry (which reports at once) to its exit or drop.
         if (dropArea.nodePayload !== "")
             Qt.callLater(root.reportSpans)
+        Qt.callLater(root.updateStripWindow)
         root.scheduleGlassShapes()
     }
+
+    // What part of the scrolled tabs shows (UiStyleProvider::tabStripWindow): whole tabs only, and on each
+    // side whether tabs lie beyond -- { left, right, before, after } in the list's content coordinates.
+    // Kept rather than bound: it reads the delegates' places, which no binding can depend on.
+    property var stripWindow: ({ left: 0, right: 0, before: false, after: false })
+    function updateStripWindow() {
+        // Every tab fits: the whole view shows and nothing lies beyond, which needs no walk of the tabs.
+        if (list.contentWidth <= list.width) {
+            root.stripWindow = { left: list.contentX, right: list.contentX + list.width, before: false, after: false }
+            return
+        }
+        const spans = []
+        for (let i = 0; i < list.count; ++i) {
+            const tab = list.itemAtIndex(i)
+            spans.push(tab ? Qt.rect(tab.x, 0, tab.width, 0) : Qt.rect(0, 0, 0, 0))
+        }
+        root.stripWindow = chromeStyle.tabStripWindow(spans, list.contentX, list.contentX + list.width)
+    }
+    /// How much of the view each edge gives up so that no tab shows cut.
+    readonly property real trimLeft: Math.max(0, root.stripWindow.left - list.contentX)
+    readonly property real trimRight: Math.max(0, list.contentX + list.width - root.stripWindow.right)
+    onTrimLeftChanged: root.scheduleGlassShapes()
+    onTrimRightChanged: root.scheduleGlassShapes()
 
     // --- Tabs the operating system draws as glass (WindowController.tabsAreGlass, Liquid Glass on macOS 26) ---
     // The strip paints only their labels, and tells the controller where each tab's surface stands, in window
@@ -209,7 +252,10 @@ Row {
         target: list
         function onContentXChanged() { root.scheduleGlassShapes() }
         function onCountChanged() { root.scheduleGlassShapes() }
-        function onWidthChanged() { root.scheduleGlassShapes() }
+        function onWidthChanged() {
+            Qt.callLater(root.updateStripWindow)
+            root.scheduleGlassShapes()
+        }
     }
 
     // Where the insertion slot for gap @p index stands, in the drop area's coordinates: centred on the
@@ -256,11 +302,17 @@ Row {
         // What the tabs are clipped to: the well, or the strip. A pill's focus ring reaches past the pill, into
         // the well's own margin and a little beyond it, so the clip overhangs the well by the ring, or it
         // would cut the ring's top and bottom. The list inside it is clipped by this, not by itself.
+        //
+        // A scrolled strip's clip also stops short of a tab its edge would cut (trimLeft, trimRight), the list
+        // inside held where it was, so what shows is whole tabs only.
         Item {
             id: listClip
+            objectName: "tabListClip"   // findChild() handle for the GUI test
             anchors.fill: root.inWell ? well : parent
             anchors.topMargin: root.pill ? -chromeStyle.size.focusRing : 0
             anchors.bottomMargin: root.pill ? -chromeStyle.size.focusRing : 0
+            anchors.leftMargin: root.trimLeft
+            anchors.rightMargin: root.trimRight
             clip: true
 
             ListView {
@@ -270,8 +322,10 @@ Row {
                 // delegate it positions back at y 0, so a tab cannot centre itself in a taller list -- the list
                 // is placed instead. Pills are centred in the clip (and so in the well); joined tabs stand on
                 // the band's floor, at the strip's bottom; a Flat tab is the strip's height.
-                anchors.left: parent.left
-                anchors.right: parent.right
+                // As wide as the clip before its trim, and where it was: trimming the clip hides a cut tab but
+                // moves none.
+                x: -root.trimLeft
+                width: root.inWell ? well.width : listClip.parent.width
                 height: root.pill || root.joined ? chromeStyle.size.tab : parent.height
                 y: root.joined ? parent.height - height : (parent.height - height) / 2
                 // The well's padding at either end and between the pills (chromeStyle.wellPadding, wellGap -- the
@@ -483,6 +537,26 @@ Row {
                     color: tab ? tab.indicatorTint : "transparent"
                 }
             }
+        }
+
+        // The overflow cue: where tabs lie beyond the shown ones, that edge of the tabs shades away, as if the
+        // tabs ran on under it. The wheel over the strip, and the keyboard, reach them.
+        OverflowCue {
+            objectName: "tabOverflowBefore"   // findChild() handle for the GUI test
+            leading: true
+            visible: root.stripWindow.before
+            // Inside the well's padding, over the first pill's end rather than the well's rim.
+            x: listClip.x + (root.inWell ? chromeStyle.wellPadding : 0)
+            y: listClip.y + list.y
+            height: list.height
+        }
+        OverflowCue {
+            objectName: "tabOverflowAfter"   // findChild() handle for the GUI test
+            leading: false
+            visible: root.stripWindow.after
+            x: listClip.x + listClip.width - width - (root.inWell ? chromeStyle.wellPadding : 0)
+            y: listClip.y + list.y
+            height: list.height
         }
 
         // Horizontal wheel over the tabs switches tabs. A MouseArea rather than a WheelHandler: both

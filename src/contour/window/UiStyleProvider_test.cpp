@@ -10,6 +10,7 @@
 
 #include <contour/config/ChromeTokenRows.hpp>
 #include <contour/config/Config.hpp>
+#include <contour/config/HighlightPair.hpp>
 #include <contour/config/UiStyle.hpp>
 #include <contour/platform/ColorConversion.hpp>
 #include <contour/session/EndReason.hpp>
@@ -449,7 +450,8 @@ TEST_CASE("UiStyleProvider publishes the pane-dim, notice and font-scale tokens"
     CHECK(provider.headlineFont().pointSizeF() > font.pointSizeF());
 }
 
-TEST_CASE("UiStyleProvider.onStatusColor picks the more legible of black and white", "[contour][uistyle]")
+TEST_CASE("UiStyleProvider.onStatusColor is white on the status fill in either appearance",
+          "[contour][uistyle]")
 {
     using contour::config::StatusColorRole;
     auto const provider = contour::window::UiStyleProvider(rowOf(UiStyle::Native), QGuiApplication::font());
@@ -459,14 +461,13 @@ TEST_CASE("UiStyleProvider.onStatusColor picks the more legible of black and whi
         return vtbackend::contrastRatio(contour::platform::toRGBColor(a), contour::platform::toRGBColor(b));
     };
 
-    withWindowColor(QColor(0x1E, 0x1E, 0x1E), [&] {
-        CHECK(provider.onStatusColor(danger) == QColor(Qt::black));
-        CHECK(ratio(provider.onStatusColor(danger), provider.statusColor(danger)) >= 4.5);
-    });
-    withWindowColor(QColor(0xF6, 0xF6, 0xF6), [&] {
-        CHECK(provider.onStatusColor(danger) == QColor(Qt::white));
-        CHECK(ratio(provider.onStatusColor(danger), provider.statusColor(danger)) >= 4.5);
-    });
+    // A fill takes the light appearance's saturated hue in either one: the dark appearance's pastel text red
+    // would want black, and a destructive button would flip ink with the appearance.
+    for (auto const window: { QColor(0x1E, 0x1E, 0x1E), QColor(0xF6, 0xF6, 0xF6) })
+        withWindowColor(window, [&] {
+            CHECK(provider.onStatusColor(danger) == QColor(Qt::white));
+            CHECK(ratio(provider.onStatusColor(danger), provider.statusFill(danger)) >= 4.5);
+        });
 }
 
 TEST_CASE("chromeStyle names the status roles as properties in QML", "[contour][uistyle][qml]")
@@ -1224,6 +1225,117 @@ TEST_CASE("UiStyleProvider: progressColor is the accent while running", "[contou
     CHECK(provider.statusInk(static_cast<int>(contour::config::StatusColorRoleCount)).alpha() == 0);
 }
 
+TEST_CASE("UiStyleProvider: the Terminal row's band is its bar, in either appearance", "[contour][uistyle]")
+{
+    // Every chrome surface of the Terminal row takes its colours from the scheme's bar: the band too. Painted
+    // in the palette's window colour, a light appearance put the bar's white title, controls and status
+    // glyphs on a light band.
+    using contour::config::BandFill;
+    using contour::config::ChromeStyle;
+    using contour::config::SchemeSlot;
+    auto const appearance = GENERATE(vtbackend::ColorPreference::Light, vtbackend::ColorPreference::Dark);
+    auto const schemeName = GENERATE(as<std::string_view> {}, "contour-light", "contour-dark", "contour");
+    CAPTURE(static_cast<int>(appearance), schemeName);
+    contour::test::ScopedChromeAppearance const forced { appearance };
+    auto palette = vtbackend::ColorPalette {};
+    REQUIRE(vtbackend::defaultColorPalettes(std::string(schemeName), palette));
+    auto inputs = contour::window::chromeInputsFor(ChromeStyle::Terminal, QGuiApplication::font());
+    inputs.scheme = contour::config::chromeSchemeColorsOf(palette);
+    auto const terminal = contour::window::UiStyleProvider(inputs);
+    auto const bar = contour::platform::toQColor(inputs.scheme.bySlot[static_cast<size_t>(SchemeSlot::Bar)]);
+
+    // The band and the tabs-only bar paint the bar, for every frame, mode and centre.
+    CHECK(terminal.restingBandFill() == static_cast<int>(BandFill::SchemeBar));
+    CHECK(terminal.bandFillColor(terminal.restingBandFill()) == bar);
+    for (auto const frame: { 0, 1 })
+        for (auto const mode: { 0, 1 })
+            for (auto const* centre: { "empty", "tabs", "title" })
+            {
+                CAPTURE(frame, mode, centre);
+                CHECK(terminal.bandFill(frame, mode, QString::fromLatin1(centre)) == bar);
+            }
+
+    // What is drawn on it reads on it: the title and tabs at 4.5:1, the window's dots and status glyphs as
+    // marks at 3:1 at least (they keep 4.5:1, being inks of the bar), the inactive controls at 3:1.
+    auto const role = [&terminal](char const* name) {
+        return tokenOf(terminal, "colors", name).value<QColor>();
+    };
+    for (auto const* name: { "tabText", "windowButtonGlyph", "chipText", "paletteText" })
+    {
+        CAPTURE(name);
+        CHECK(contrastOf(role(name), bar) >= 4.5);
+    }
+    CHECK(contrastOf(role("captionGlyphInactive"), bar) >= 3.0);
+    for (auto const status: std::views::iota(0, static_cast<int>(contour::config::StatusColorRoleCount)))
+    {
+        CAPTURE(status);
+        CHECK(contrastOf(terminal.statusInk(status), bar) >= 4.5);
+    }
+    // The surfaces beside the band are the same bar: one palette per appearance.
+    for (auto const* name: { "sidebarFill", "paletteSurface", "paneHeaderFill", "bannerFill", "tabWellFill" })
+    {
+        CAPTURE(name);
+        CHECK(role(name) == bar);
+    }
+}
+
+TEST_CASE("UiStyleProvider: a status fill carries the one on-accent ink", "[contour][uistyle]")
+{
+    // A default button, the exited footer's Run Again: white on the accent wherever white can read on a shade
+    // of it, on every row and in either appearance -- never near-black on blue in one place and white in
+    // another.
+    using contour::config::ChromeStyle;
+    auto const appearance = GENERATE(vtbackend::ColorPreference::Light, vtbackend::ColorPreference::Dark);
+    auto const style =
+        GENERATE(ChromeStyle::MacOS, ChromeStyle::Fluent, ChromeStyle::ContourLinux, ChromeStyle::Terminal);
+    CAPTURE(static_cast<int>(appearance), static_cast<int>(style));
+    contour::test::ScopedChromeAppearance const forced { appearance };
+    auto const provider =
+        contour::window::UiStyleProvider(contour::window::chromeInputsFor(style, QGuiApplication::font()));
+    for (auto const role: std::views::iota(0, static_cast<int>(contour::config::StatusColorRoleCount)))
+    {
+        CAPTURE(role);
+        CHECK(contrastOf(provider.onStatusColor(role), provider.statusFill(role)) >= 4.5);
+    }
+    auto const running = contour::window::UiStyleProvider::statusRunning();
+    auto const danger = contour::window::UiStyleProvider::statusDanger();
+    CHECK(provider.onStatusColor(running) == QColor(Qt::white));
+    CHECK(provider.onStatusColor(danger) == QColor(Qt::white));
+    CHECK(provider.statusFill(-1).alpha() == 0);
+    CHECK(provider.onStatusColor(-1).alpha() == 0);
+}
+
+TEST_CASE("UiStyleProvider: the macOS row's emphasized selection is the accent under white",
+          "[contour][uistyle]")
+{
+    // Qt's Highlight on macOS is the pale text-selection blue; the palette's, the sidebar's and the Settings
+    // sidebar's selected row is the system accent (selectedContentBackgroundColor), as AppKit draws it.
+    using contour::config::ChromeStyle;
+    auto inputs = contour::window::chromeInputsFor(ChromeStyle::MacOS, QGuiApplication::font());
+    inputs.appearance.accent = vtbackend::RGBColor { 0x0A, 0x84, 0xFF };
+    auto const mac = contour::window::UiStyleProvider(inputs);
+    auto const role = [&mac](char const* name) {
+        return tokenOf(mac, "colors", name).value<QColor>();
+    };
+    auto const expected = contour::config::onAccentPairOf(vtbackend::RGBColor { 0x0A, 0x84, 0xFF });
+    for (auto const* fill: { "paletteSelectionFill", "sidebarSelectionFill", "settingsSelectionFill" })
+    {
+        CAPTURE(fill);
+        CHECK(role(fill) == contour::platform::toQColor(expected.fill));
+    }
+    for (auto const* ink: { "paletteSelectionText", "sidebarSelectionInk", "settingsSelectionText" })
+    {
+        CAPTURE(ink);
+        CHECK(role(ink) == QColor(Qt::white));
+        CHECK(contrastOf(role(ink), role("paletteSelectionFill")) >= 4.5);
+    }
+    // The other rows keep the platform palette's own selection.
+    auto const linuxRow = contour::window::UiStyleProvider(
+        contour::window::chromeInputsFor(ChromeStyle::ContourLinux, QGuiApplication::font()));
+    CHECK(tokenOf(linuxRow, "colors", "paletteSelectionFill").value<QColor>().rgb()
+          == QGuiApplication::palette().color(QPalette::Highlight).rgb());
+}
+
 TEST_CASE("UiStyleProvider: the Terminal row's inks stay legible on its bar", "[contour][uistyle]")
 {
     using contour::config::ChromeStyle;
@@ -1333,10 +1445,16 @@ TEST_CASE("UiStyleProvider: badgeLook, hostChipLook, titleBand and tabWellLayout
     CHECK(mac.titleBand(0, 0, 1, 0, {}, 0, 2, 0).isEmpty());
     CHECK(mac.titleBand(0, 0, 1, 0, {}, 0, 0, 2).isEmpty());
 
+    // Crowded, the pills keep their labels at the minimum and the well scrolls, showing two whole pills
+    // (2·2 + 2·120 + 2); icon-only only below one labelled pill.
     auto const crowded = mac.tabWellLayout(300, 12);
     CHECK(crowded.value("scrolls").toBool());
-    CHECK(crowded.value("label").toString() == QStringLiteral("iconOnly"));
-    CHECK(crowded.value("tabWidth").toReal() == 34.0);
+    CHECK(crowded.value("label").toString() == QStringLiteral("full"));
+    CHECK(crowded.value("tabWidth").toReal() == 120.0);
+    CHECK(crowded.value("wellWidth").toReal() == 246.0);
+    auto const cramped = mac.tabWellLayout(100, 12);
+    CHECK(cramped.value("label").toString() == QStringLiteral("iconOnly"));
+    CHECK(cramped.value("tabWidth").toReal() == 34.0);
     auto const roomy = mac.tabWellLayout(1000, 3);
     CHECK(!roomy.value("scrolls").toBool());
     CHECK(roomy.value("tabWidth").toReal() == 240.0);
@@ -2335,6 +2453,11 @@ TEST_CASE("UiStyleProvider: an unsupported material resolves the band solid", "[
     using contour::config::MaterialSupport;
     using contour::window::UiStyleProvider;
     auto inputs = contour::window::chromeInputsFor(ChromeStyle::Fluent, QGuiApplication::font());
+    // A host that never said it draws Mica -- macOS, Linux, the offscreen platform -- gets the solid band.
+    auto const unknown = UiStyleProvider(inputs);
+    CHECK(tokenOf(unknown, "material", "titleBand").toInt() == tokenOf(unknown, "material", "solid").toInt());
+
+    inputs.appearance.materials = MaterialSupport::Supported;
     auto const supported = UiStyleProvider(inputs);
     CHECK(tokenOf(supported, "material", "titleBand").toInt()
           == tokenOf(supported, "material", "mica").toInt());
@@ -2379,7 +2502,8 @@ TEST_CASE("UiStyleProvider: the pane dim is the kit's token", "[contour][uistyle
     CHECK(dark != light);
 }
 
-TEST_CASE("UiStyleProvider: unfocusedDim floors Minimal and caps Increased Contrast", "[contour][uistyle]")
+TEST_CASE("UiStyleProvider: unfocusedDim floors every density and caps Increased Contrast",
+          "[contour][uistyle]")
 {
     using contour::config::ChromeDensity;
     using contour::config::ChromeStyle;
@@ -2389,12 +2513,16 @@ TEST_CASE("UiStyleProvider: unfocusedDim floors Minimal and caps Increased Contr
     auto const comfortable = UiStyleProvider(densityInputs(ChromeStyle::MacOS, ChromeDensity::Comfortable));
     auto const minimal = UiStyleProvider(densityInputs(ChromeStyle::MacOS, ChromeDensity::Minimal));
     withWindowColor(QColor(DarkChrome), [&] {
-        CHECK(comfortable.unfocusedDim(0) == 0.0);
+        // Focus in a split is the others' dim, not an outline (native-chrome.md), whatever the profile says.
+        CHECK(comfortable.unfocusedDim(0) == Catch::Approx(0.15));
         CHECK(comfortable.unfocusedDim(0.3) == Catch::Approx(0.3));
         CHECK(minimal.unfocusedDim(0) == Catch::Approx(0.15));
         CHECK(minimal.unfocusedDim(0.3) == Catch::Approx(0.3));
     });
-    withWindowColor(QColor(LightChrome), [&] { CHECK(minimal.unfocusedDim(0) == Catch::Approx(0.10)); });
+    withWindowColor(QColor(LightChrome), [&] {
+        CHECK(minimal.unfocusedDim(0) == Catch::Approx(0.10));
+        CHECK(comfortable.unfocusedDim(0) == Catch::Approx(0.10));
+    });
 
     for (auto const density: std::views::iota(size_t { 0 }, contour::config::ChromeDensityCount))
     {
@@ -2475,8 +2603,9 @@ TEST_CASE("bandFill follows the material, the mode and the tone", "[contour][uis
             // A native frame has no band of ours: the palette, as today.
             CHECK(mac.bandFill(1, 0, tabs) == paletteWindow());
 
-            // Linux unchanged: every frame and mode paints the palette window colour.
-            for (auto const row: { ChromeStyle::ContourLinux, ChromeStyle::Terminal })
+            // Linux unchanged: every frame and mode paints the palette window colour. (The Terminal row
+            // paints its scheme's bar, tested apart.)
+            for (auto const row: { ChromeStyle::ContourLinux })
             {
                 CAPTURE(contour::config::chromeStyleName(row));
                 auto const provider = UiStyleProvider(bandInputs(row, pass.background));
@@ -2487,8 +2616,13 @@ TEST_CASE("bandFill follows the material, the mode and the tone", "[contour][uis
 
             // Windows: the band is cleared over Mica, the tint without it, and the palette under a native
             // frame.
-            auto const fluent = UiStyleProvider(bandInputs(ChromeStyle::Fluent, pass.background));
+            auto micaInputs = bandInputs(ChromeStyle::Fluent, pass.background);
+            micaInputs.appearance.materials = contour::config::MaterialSupport::Supported;
+            auto const fluent = UiStyleProvider(micaInputs);
             CHECK(fluent.bandFill(0, 0, tabs).alpha() == 0);
+            // A host that never said it draws Mica gets the tint.
+            CHECK(UiStyleProvider(bandInputs(ChromeStyle::Fluent, pass.background)).bandFill(0, 0, tabs)
+                  == tint);
             CHECK(fluent.bandFill(0, 1, tabs) == tint);
             CHECK(fluent.bandFill(1, 0, tabs) == paletteWindow());
             auto solidInputs = bandInputs(ChromeStyle::Fluent, pass.background);
@@ -2740,9 +2874,10 @@ TEST_CASE("UiStyleProvider: the command palette's inks read on every row, appear
             auto const* colors =
                 qobject_cast<contour::window::ChromeColorTokens const*>(groupOf(provider, "colors"));
             REQUIRE(colors != nullptr);
+            // The OS's highlight, or the accent the macOS row selects with: the hue is the platform's.
             auto const osPainted = [&](ChromeColorRole role) {
-                return provider.resolvedRow().colors[static_cast<size_t>(role)].kind
-                       == ColorSourceKind::PaletteHighlight;
+                auto const kind = provider.resolvedRow().colors[static_cast<size_t>(role)].kind;
+                return kind == ColorSourceKind::PaletteHighlight || kind == ColorSourceKind::AccentSelection;
             };
             // The desktop's selected-row pair: Breeze's #3DAEE9 under white (about 2.5:1), a pair that
             // already reads, and a saturated yellow under white.
@@ -2774,6 +2909,46 @@ TEST_CASE("UiStyleProvider: the command palette's inks read on every row, appear
     }
 }
 
+TEST_CASE("UiStyleProvider publishes the Settings sidebar's icons per row", "[contour][uistyle][settings]")
+{
+    using contour::config::ChromeStyle;
+    using contour::window::chromeInputsFor;
+    using contour::window::UiStyleProvider;
+    auto const font = QGuiApplication::font();
+    auto const iconOf = [](UiStyleProvider const& provider, contour::window::SettingsIcon icon) {
+        auto* layout = provider.property("layout").value<QObject*>();
+        auto result = QVariantMap {};
+        QMetaObject::invokeMethod(
+            layout, "settingsIcon", Q_RETURN_ARG(QVariantMap, result), Q_ARG(int, static_cast<int>(icon)));
+        return result;
+    };
+    using contour::window::SettingsIcon;
+
+    // macOS: the bundled SF-shaped icon, nothing for a theme, no glyph.
+    auto const mac = UiStyleProvider(chromeInputsFor(ChromeStyle::MacOS, font));
+    CHECK(iconOf(mac, SettingsIcon::Gear).value("source").toString()
+          == QStringLiteral("qrc:/contour/icons/settings-general-symbolic.svg"));
+    CHECK(iconOf(mac, SettingsIcon::Gear).value("glyph").toString().isEmpty());
+    CHECK(mac.property("layout").value<QObject*>()->property("settingsAddIcon").toMap().value("source")
+          == QStringLiteral("qrc:/contour/icons/settings-add-symbolic.svg"));
+    // The Linux header bar: the theme's icon first.
+    auto const header = UiStyleProvider(chromeInputsFor(ChromeStyle::ContourLinux, font));
+    CHECK(iconOf(header, SettingsIcon::Keyboard).value("name").toString()
+          == QStringLiteral("input-keyboard-symbolic"));
+    // The Terminal row: a glyph in a cell, no icon.
+    auto const terminal = UiStyleProvider(chromeInputsFor(ChromeStyle::Terminal, font));
+    CHECK(iconOf(terminal, SettingsIcon::Keyboard).value("source").toString().isEmpty());
+    CHECK(!iconOf(terminal, SettingsIcon::Keyboard).value("glyph").toString().isEmpty());
+    CHECK(terminal.property("layout").value<QObject*>()->property("settingsMoreIcon").toMap().value("glyph")
+          == QStringLiteral("…"));
+    // An icon out of range draws nothing.
+    auto* layout = mac.property("layout").value<QObject*>();
+    auto none = QVariantMap {};
+    QMetaObject::invokeMethod(layout, "settingsIcon", Q_RETURN_ARG(QVariantMap, none), Q_ARG(int, 99));
+    CHECK(none.value("source").toString().isEmpty());
+    CHECK(none.value("glyph").toString().isEmpty());
+}
+
 TEST_CASE("UiStyleProvider publishes the find bar's tokens and placement", "[contour][uistyle]")
 {
     using contour::config::ChromeStyle;
@@ -2785,16 +2960,36 @@ TEST_CASE("UiStyleProvider publishes the find bar's tokens and placement", "[con
     CHECK(tokenOf(mac, "size", "findBar").toReal() == 32.0);
     CHECK(tokenOf(mac, "size", "findBarWidth").toReal() == 380.0);
     CHECK(tokenOf(mac, "radii", "findBar").toReal() == 8.0);
-    auto const placement = mac.findBarPlacement(0, 800, 400, 10, 30);
+    auto const placement = mac.findBarPlacement(0, 800, 400, 10, 30, 0, 0);
     CHECK(placement.value("anchor").toString() == QStringLiteral("bottomRight"));
     CHECK(placement.value("x").toReal() == 412.0);
     CHECK(placement.value("y").toReal() == 360.0);
     CHECK(placement.value("width").toReal() == 380.0);
     // No current match (bottom not below top): the top right.
-    CHECK(mac.findBarPlacement(0, 800, 400, 0, 0).value("anchor").toString() == QStringLiteral("topRight"));
+    CHECK(mac.findBarPlacement(0, 800, 400, 0, 0, 0, 0).value("anchor").toString()
+          == QStringLiteral("topRight"));
+    // A status line in the bottom row: the bottom place stands above it.
+    CHECK(mac.findBarPlacement(0, 800, 400, 10, 30, 380, 400).value("y").toReal() == 340.0);
     // An out-of-range header presence answers nothing.
-    CHECK(mac.findBarPlacement(2, 800, 400, 0, 0).isEmpty());
+    CHECK(mac.findBarPlacement(2, 800, 400, 0, 0, 0, 0).isEmpty());
     CHECK(mac.property("findPreviousGlyph").toString() == QStringLiteral("▴"));
+    // The buttons' faces: the bundled chevrons and cross on macOS, nothing for the theme to resolve.
+    auto const layoutOf = [](UiStyleProvider const& provider) {
+        return provider.property("layout").value<QObject*>();
+    };
+    auto const iconOf = [&](UiStyleProvider const& provider, char const* button) {
+        return layoutOf(provider)->property(button).toMap();
+    };
+    CHECK(iconOf(mac, "findPreviousIcon").value("source").toString()
+          == QStringLiteral("qrc:/contour/icons/pan-up-symbolic.svg"));
+    CHECK(iconOf(mac, "findPreviousIcon").value("name").toString().isEmpty());
+    CHECK(iconOf(mac, "findNextIcon").value("source").toString()
+          == QStringLiteral("qrc:/contour/icons/pan-down-symbolic.svg"));
+    CHECK(iconOf(mac, "findCloseIcon").value("source").toString()
+          == QStringLiteral("qrc:/contour/icons/window-close-symbolic.svg"));
+    auto const header = UiStyleProvider(chromeInputsFor(ChromeStyle::ContourLinux, font));
+    CHECK(iconOf(header, "findPreviousIcon").value("name").toString() == QStringLiteral("go-up-symbolic"));
+    CHECK(iconOf(header, "findNextIcon").value("name").toString() == QStringLiteral("go-down-symbolic"));
     CHECK(mac.property("findNextGlyph").toString() == QStringLiteral("▾"));
 
     auto const terminal = UiStyleProvider(chromeInputsFor(ChromeStyle::Terminal, font));
@@ -2803,13 +2998,31 @@ TEST_CASE("UiStyleProvider publishes the find bar's tokens and placement", "[con
     // The two insets are a cell across and a row down (F16).
     CHECK(tokenOf(terminal, "space", "findBarInset").toReal() == Catch::Approx(terminal.widthQuantum()));
     CHECK(tokenOf(terminal, "space", "findBarInsetRows").toReal() == Catch::Approx(terminal.cellHeight()));
-    CHECK(terminal.findBarPlacement(1, 800, 400, 0, 0).value("anchor").toString()
+    CHECK(terminal.findBarPlacement(1, 800, 400, 0, 0, 0, 0).value("anchor").toString()
           == QStringLiteral("headerRow"));
     CHECK(terminal.property("findPreviousGlyph").toString() == QStringLiteral("↑"));
     CHECK(terminal.property("findNextGlyph").toString() == QStringLiteral("↓"));
+    // The Terminal row draws its glyphs: no icon.
+    CHECK(iconOf(terminal, "findPreviousIcon").value("source").toString().isEmpty());
+    CHECK(iconOf(terminal, "findCloseIcon").value("source").toString().isEmpty());
     // The toggles' brackets are the chips' (F22).
     CHECK(terminal.property("chipOpenGlyph").toString() == QStringLiteral("["));
     CHECK(terminal.property("chipCloseGlyph").toString() == QStringLiteral("]"));
+}
+
+TEST_CASE("UiStyleProvider publishes one pane header action icon per action", "[contour][uistyle]")
+{
+    using contour::config::ChromeStyle;
+    using contour::window::chromeInputsFor;
+    using contour::window::UiStyleProvider;
+    auto const font = QGuiApplication::font();
+
+    auto const provider = UiStyleProvider(chromeInputsFor(ChromeStyle::ContourLinux, font));
+    auto const icons = provider.property("layout").value<QObject*>()->property("paneActionIcons").toList();
+    // One `{ name, source }` map per action, never a list nested in a one-element list.
+    REQUIRE(icons.size() == static_cast<qsizetype>(contour::config::PaneHeaderActionCount));
+    for (auto const& icon: icons)
+        CHECK(icon.typeId() == QMetaType::QVariantMap);
 }
 
 TEST_CASE("UiStyleProvider: the find bar's text reads on what it sits on", "[contour][uistyle]")

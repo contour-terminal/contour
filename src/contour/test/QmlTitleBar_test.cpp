@@ -776,6 +776,48 @@ TEST_CASE("The find bar drives the session's search and restores focus (offscree
         CHECK(session.closeNotifications == 1);
     }
 
+    SECTION("dismissing the bar ends the search; closing it alone does not")
+    {
+        field->setProperty("text", QStringLiteral("needle"));
+        QCoreApplication::processEvents();
+        REQUIRE(session.searchPattern() == QStringLiteral("needle"));
+
+        // Escape in the field: the bar closes, and the search -- its highlights, the status line's echo --
+        // ends with it.
+        QMetaObject::invokeMethod(field, "forceActiveFocus");
+        QCoreApplication::processEvents();
+        auto* window = qobject_cast<QQuickWindow*>(host.window.get());
+        REQUIRE(window != nullptr);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QCoreApplication::processEvents();
+        CHECK_FALSE(host.bar->property("opened").toBool());
+        CHECK(session.endSearchCalls == 1);
+        CHECK(session.searchPattern().isEmpty());
+
+        // The close button, likewise.
+        QMetaObject::invokeMethod(host.bar, "open");
+        QCoreApplication::processEvents();
+        field->setProperty("text", QStringLiteral("needle"));
+        QCoreApplication::processEvents();
+        auto* close = host.bar->findChild<QQuickItem*>(QStringLiteral("searchBarClose"));
+        REQUIRE(close != nullptr);
+        QMetaObject::invokeMethod(close, "clicked");
+        QCoreApplication::processEvents();
+        CHECK_FALSE(host.bar->property("opened").toBool());
+        CHECK(session.endSearchCalls == 2);
+        CHECK(session.searchPattern().isEmpty());
+
+        // Closed without a dismissal -- as when the pane is torn down -- the pattern stays.
+        QMetaObject::invokeMethod(host.bar, "open");
+        QCoreApplication::processEvents();
+        field->setProperty("text", QStringLiteral("needle"));
+        QCoreApplication::processEvents();
+        QMetaObject::invokeMethod(host.bar, "close");
+        QCoreApplication::processEvents();
+        CHECK(session.endSearchCalls == 2);
+        CHECK(session.searchPattern() == QStringLiteral("needle"));
+    }
+
     SECTION("closing hands the keyboard back to the terminal")
     {
         auto const before = host.focusRestores();
@@ -1040,6 +1082,120 @@ TEST_CASE("The find bar follows the current match when a zoom moves the rows (of
     CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
 }
 
+TEST_CASE("The find bar's buttons draw the row's icons, or its glyphs on the Terminal row (offscreen)",
+          "[contour][gui][qml][search]")
+{
+    using contour::config::ChromeStyle;
+    struct Case
+    {
+        ChromeStyle row = ChromeStyle::MacOS;
+        std::array<QString, 3> sources; ///< Previous, next, close; empty draws the glyph.
+        std::array<QString, 3> names;   ///< The theme names, resolved on the Linux header bar alone.
+    };
+    auto const icons = std::array { QStringLiteral("qrc:/contour/icons/pan-up-symbolic.svg"),
+                                    QStringLiteral("qrc:/contour/icons/pan-down-symbolic.svg"),
+                                    QStringLiteral("qrc:/contour/icons/window-close-symbolic.svg") };
+    auto const none = std::array { QString {}, QString {}, QString {} };
+    for (auto const& row: { Case { .row = ChromeStyle::MacOS, .sources = icons, .names = none },
+                            Case { .row = ChromeStyle::Fluent, .sources = icons, .names = none },
+                            Case { .row = ChromeStyle::ContourLinux,
+                                   .sources = icons,
+                                   .names = { QStringLiteral("go-up-symbolic"),
+                                              QStringLiteral("go-down-symbolic"),
+                                              QStringLiteral("window-close-symbolic") } },
+                            Case { .row = ChromeStyle::Terminal, .sources = none, .names = none } })
+    {
+        INFO("row " << static_cast<int>(row.row));
+        contour::test::QmlMessageCapture const warnings;
+        QQmlEngine engine;
+        MockSession session;
+        auto const host = openSearchBar(engine, session, nullptr, windowsChromeOn(row.row));
+        REQUIRE(host.bar != nullptr);
+        auto const names = std::array { "searchBarPrevious", "searchBarNext", "searchBarClose" };
+        for (auto const index: std::views::iota(std::size_t { 0 }, names.size()))
+        {
+            INFO(names[index]);
+            auto* button = host.bar->findChild<QQuickItem*>(QString::fromUtf8(names[index]));
+            REQUIRE(button != nullptr);
+            auto* iconItem = button->findChild<QQuickItem*>(QStringLiteral("searchBarButtonIcon"));
+            auto* glyphItem = button->findChild<QQuickItem*>(QStringLiteral("searchBarButtonGlyph"));
+            REQUIRE(iconItem != nullptr);
+            REQUIRE(glyphItem != nullptr);
+            CHECK(iconItem->property("source").toUrl().toString() == row.sources[index]);
+            CHECK(iconItem->property("name").toString() == row.names[index]);
+            // One face or the other, never a glyph beside an icon.
+            CHECK(iconItem->isVisible() == !row.sources[index].isEmpty());
+            CHECK(glyphItem->isVisible() == row.sources[index].isEmpty());
+        }
+        CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
+    }
+}
+
+TEST_CASE("The find bar never covers the pane's status line (offscreen)", "[contour][gui][qml][search]")
+{
+    // Over the C++ stub, as the zoom case is: the status line comes and goes under an unmoved terminal, and
+    // only a Q_INVOKABLE shows whether the bar re-reads its band when it does.
+    qmlRegisterType<StubContourTerminal>("Contour.Terminal", 1, 0, "ContourTerminal");
+    contour::test::QmlMessageCapture const warnings;
+    QQmlEngine engine;
+    contour::test::installChromeStyle(
+        engine,
+        contour::test::ChromeSetup { .row = contour::config::ChromeStyle::MacOS,
+                                     .font = QGuiApplication::font(),
+                                     .windowControls = contour::config::WindowControlStyle::Windows });
+    MockSession session;
+    engine.rootContext()->setContextProperty("mockSession", &session);
+    QQmlComponent component(&engine);
+    // Two panes side by side, as a split lays them out; the bar belongs to the right one.
+    component.setData(
+        QByteArrayLiteral("import QtQuick\n"
+                          "import QtQuick.Window\n"
+                          "import Contour.Ui\n"
+                          "import Contour.Terminal\n"
+                          "Window {\n"
+                          "  width: 800; height: 400; visible: true\n"
+                          "  property alias display: displayItem\n"
+                          "  property alias bar: barItem\n"
+                          "  Item { id: leftPane; width: 400; height: 400 }\n"
+                          "  ContourTerminal { id: displayItem; x: 400; width: 400; height: 400 }\n"
+                          "  SearchBar { id: barItem; session: mockSession; displayItem: displayItem }\n"
+                          "}\n"),
+        QUrl(QStringLiteral("qrc:/qt/qml/Contour/Ui/SearchBarStatusLineHost.qml")));
+    while (component.status() == QQmlComponent::Loading)
+        QCoreApplication::processEvents();
+    INFO("errors: " << component.errorString().toStdString());
+    REQUIRE(component.isReady());
+    auto const window = std::unique_ptr<QObject>(component.create());
+    REQUIRE(window != nullptr);
+    auto* display = qobject_cast<StubContourTerminal*>(window->property("display").value<QObject*>());
+    auto* bar = window->property("bar").value<QObject*>();
+    REQUIRE(display != nullptr);
+    REQUIRE(bar != nullptr);
+    QMetaObject::invokeMethod(bar, "open");
+    QCoreApplication::processEvents();
+    auto const barBottom = [&] {
+        return bar->property("y").toReal() + bar->property("height").toReal();
+    };
+
+    // The current match in row 1, under the top place: the bar goes to the bottom.
+    session.setSearchFocusedRows({ { QStringLiteral("first"), 1 }, { QStringLiteral("last"), 1 } });
+    QCoreApplication::processEvents();
+    CHECK(barBottom() == 392.0);
+
+    // A status line in the bottom row, 380-400: the bar stands above it.
+    display->setStatusLine({ .top = 380, .bottom = 400 });
+    QCoreApplication::processEvents();
+    CHECK(barBottom() <= 380.0);
+
+    // A status line in the top row, 0-20, and no current match: the top place stands below it.
+    display->setStatusLine({ .top = 0, .bottom = 20 });
+    session.setSearchFocusedRows({});
+    QCoreApplication::processEvents();
+    CHECK(bar->property("y").toReal() >= 20.0);
+
+    CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
+}
+
 TEST_CASE("The find bar's toggles render the session's table and light the active one (offscreen)",
           "[contour][gui][qml][search]")
 {
@@ -1135,10 +1291,21 @@ TEST_CASE("The find bar tints the field and says so on a miss and on an invalid 
         QCoreApplication::processEvents();
         CHECK(count->property("text").toString() == summary);
         CHECK(count->property("color").value<QColor>() == error);
-        auto const* palette = field->property("palette").value<QObject*>();
-        REQUIRE(palette != nullptr);
-        CHECK(palette->property("highlight").value<QColor>() == error);
+        auto* fieldBackground = field->findChild<QQuickItem*>(QStringLiteral("searchBarFieldBackground"));
+        REQUIRE(fieldBackground != nullptr);
+        auto const* border = fieldBackground->property("border").value<QObject*>();
+        CHECK(border->property("width").toReal() > 0.0);
+        CHECK(border->property("color").value<QColor>() == error);
     }
+
+    // A hit takes the ring away again.
+    session.setSearchSummary(QStringLiteral("1 of 3"),
+                             MockSession::SearchMatchPresence::Some,
+                             MockSession::SearchNavigation::Some);
+    QCoreApplication::processEvents();
+    auto* fieldBackground = field->findChild<QQuickItem*>(QStringLiteral("searchBarFieldBackground"));
+    REQUIRE(fieldBackground != nullptr);
+    CHECK(fieldBackground->property("border").value<QObject*>()->property("width").toReal() == 0.0);
 
     CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
 }
@@ -1372,6 +1539,40 @@ TEST_CASE("Banner: the Terminal row is the content's height in the scheme's pale
     }
 
     CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
+}
+
+TEST_CASE("Banner: leads with the row's lock icon where it draws icons, else its glyph (offscreen)",
+          "[contour][gui][qml][kit][banner]")
+{
+    for (auto const [row, drawsIcon]: { std::pair { contour::config::ChromeStyle::ContourLinux, true },
+                                        std::pair { contour::config::ChromeStyle::MacOS, true },
+                                        std::pair { contour::config::ChromeStyle::Terminal, false } })
+    {
+        INFO("row: " << contour::config::chromeStyleName(row));
+        QQmlEngine engine;
+        auto setup = contour::test::defaultChromeSetup();
+        setup.row = row;
+        auto* style = contour::test::installChromeStyle(engine, setup);
+        contour::test::QmlMessageCapture const warnings;
+        auto const lock = style->property("layout").value<QObject*>()->property("lockIcon").toMap();
+        CHECK(lock.value("source").toString().isEmpty() == !drawsIcon);
+
+        auto banner = createBanner(
+            engine, QVariantMap { { "text", QStringLiteral("Defined in contour.yml") }, { "icon", lock } });
+        auto* item = qobject_cast<QQuickItem*>(banner.get());
+        REQUIRE(item != nullptr);
+        auto const* icon = item->findChild<QQuickItem*>(QStringLiteral("bannerIcon"));
+        auto const* glyph = item->findChild<QQuickItem*>(QStringLiteral("bannerGlyph"));
+        REQUIRE(icon != nullptr);
+        REQUIRE(glyph != nullptr);
+        CHECK(icon->isVisible() == drawsIcon);
+        CHECK(glyph->isVisible() == !drawsIcon);
+        if (drawsIcon)
+            CHECK(icon->height() > 0);
+        else // The lock's own glyph, never the banner's default "!".
+            CHECK(glyph->property("text").toString() == QStringLiteral("⊘"));
+        CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
+    }
 }
 
 TEST_CASE("Banner: the Terminal row's text and button labels read on its fill (offscreen)",
@@ -1696,7 +1897,7 @@ TEST_CASE("KitDialog: a destructive accept is painted in the danger colour (offs
     REQUIRE(accept != nullptr);
     auto const* background = accept->property("background").value<QQuickItem*>();
     REQUIRE(background != nullptr);
-    CHECK(background->property("color").value<QColor>() == provider->statusColor(provider->statusDanger()));
+    CHECK(background->property("color").value<QColor>() == provider->statusFill(provider->statusDanger()));
     CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
 }
 
@@ -1744,7 +1945,7 @@ TEST_CASE("KitDialog: the default button is the filled one (offscreen)", "[conto
     auto const fillRole = row.fillRole;
     auto const* fill = filled->property("background").value<QQuickItem*>();
     REQUIRE(fill != nullptr);
-    CHECK(fill->property("color").value<QColor>() == provider->statusColor(fillRole));
+    CHECK(fill->property("color").value<QColor>() == provider->statusFill(fillRole));
     auto const* label = filled->property("contentItem").value<QQuickItem*>();
     REQUIRE(label != nullptr);
     CHECK(label->property("color").value<QColor>() == provider->onStatusColor(fillRole));
@@ -1754,14 +1955,15 @@ TEST_CASE("KitDialog: the default button is the filled one (offscreen)", "[conto
     auto const* plainBackground = plain->property("background").value<QQuickItem*>();
     REQUIRE(plainBackground != nullptr);
     auto const plainFill = plainBackground->property("color").value<QColor>();
-    CHECK(plainFill != provider->statusColor(contour::window::UiStyleProvider::statusDanger()));
-    CHECK(plainFill != provider->statusColor(contour::window::UiStyleProvider::statusRunning()));
+    CHECK(plainFill != provider->statusFill(contour::window::UiStyleProvider::statusDanger()));
+    CHECK(plainFill != provider->statusFill(contour::window::UiStyleProvider::statusRunning()));
     CHECK_FALSE(plain->hasActiveFocus());
 
-    // The roles keep their places: reject left of accept, whichever is filled.
+    // The default stands where the row puts it (the trailing end here), whichever role it is: every dialog of
+    // a row puts its default in one place.
     auto const* accept = dialog->findChild<QQuickItem*>(QStringLiteral("kitDialogAccept"));
     auto const* reject = dialog->findChild<QQuickItem*>(QStringLiteral("kitDialogReject"));
-    CHECK(reject->mapToScene({}).x() < accept->mapToScene({}).x());
+    CHECK(plain->mapToScene({}).x() < filled->mapToScene({}).x());
     CHECK(accept->property("text").toString() == "Trust");
     CHECK(reject->property("text").toString() == "Cancel");
     CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
@@ -1770,8 +1972,8 @@ TEST_CASE("KitDialog: the default button is the filled one (offscreen)", "[conto
 TEST_CASE("KitDialog: Tab takes the buttons in the order they stand (offscreen)",
           "[contour][gui][qml][kit][dialog]")
 {
-    // Reject stands left of accept whichever is the default, and Tab must walk them that way: the filled
-    // default used to be declared after the other button and took its place in the chain from there.
+    // The default stands at the row's place for it (the trailing end here) whichever role it is, and Tab must
+    // walk the buttons in the order they stand.
     auto const defaultButton = GENERATE(0, 1);
     INFO("defaultButton " << defaultButton);
     QQmlEngine engine;
@@ -1787,17 +1989,13 @@ TEST_CASE("KitDialog: Tab takes the buttons in the order they stand (offscreen)"
     auto const* reject = dialog->findChild<QQuickItem*>(QStringLiteral("kitDialogReject"));
     REQUIRE(accept != nullptr);
     REQUIRE(reject != nullptr);
-    REQUIRE((defaultButton == 0 ? accept : reject)->hasActiveFocus());
-    if (defaultButton == 1)
-    {
-        QTest::keyClick(&host.window, Qt::Key_Tab);
-        CHECK(accept->hasActiveFocus());
-    }
-    else
-    {
-        QTest::keyClick(&host.window, Qt::Key_Backtab, Qt::ShiftModifier);
-        CHECK(reject->hasActiveFocus());
-    }
+    auto const* filled = defaultButton == 0 ? accept : reject;
+    auto const* other = defaultButton == 0 ? reject : accept;
+    REQUIRE(filled->hasActiveFocus());
+    // The default stands at the trailing end on this row, so the other one is a Backtab before it.
+    CHECK(other->mapToScene({}).x() < filled->mapToScene({}).x());
+    QTest::keyClick(&host.window, Qt::Key_Backtab, Qt::ShiftModifier);
+    CHECK(other->hasActiveFocus());
     CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
 }
 
@@ -1830,7 +2028,7 @@ TEST_CASE("KitDialog: a default reject button that is not shown falls to the acc
     auto const* fill = accept->property("background").value<QQuickItem*>();
     REQUIRE(fill != nullptr);
     CHECK(fill->property("color").value<QColor>()
-          == provider->statusColor(contour::window::UiStyleProvider::statusRunning()));
+          == provider->statusFill(contour::window::UiStyleProvider::statusRunning()));
     QSignalSpy const acceptedSpy(dialog.get(), SIGNAL(accepted()));
     QTest::keyClick(&host.window, Qt::Key_Return);
     CHECK(acceptedSpy.count() == 1);
@@ -1876,7 +2074,7 @@ TEST_CASE("KitDialog: an accept that is not the default keeps its role in its wo
     REQUIRE(close != nullptr);
     CHECK(cancel->hasActiveFocus());
     CHECK(cancel->property("fill").value<QColor>()
-          == provider->statusColor(contour::window::UiStyleProvider::statusRunning()));
+          == provider->statusFill(contour::window::UiStyleProvider::statusRunning()));
 
     // What Close's label is drawn on: the style's own fill of the button, over the dialog's surface -- read
     // afresh, as the fill changes with the button's state.
@@ -1895,8 +2093,8 @@ TEST_CASE("KitDialog: an accept that is not the default keeps its role in its wo
         auto const ink = closeLabel->property("color").value<QColor>();
         if (row.acceptRole != contour::window::UiStyleProvider::statusDanger())
         {
-            CHECK(ink.rgb()
-                  == QGuiApplication::palette().color(QPalette::Active, QPalette::ButtonText).rgb());
+            // The kit's secondary button: the control ink, which reads on the control fill.
+            CHECK(contrastOf(ink, ground) >= 4.5);
             return;
         }
         CHECK(ink.rgb() == provider->statusTextOn(row.acceptRole, ground).rgb());
@@ -1934,11 +2132,10 @@ TEST_CASE("KitDialog: an accept that is not the default keeps its role in its wo
         close->setProperty("down", QVariant {});
         QTest::mouseMove(&host.window, QPoint(1, 1));
 
-        // Disabled, it is the palette's disabled text, as any other disabled button's.
+        // Disabled, it is dimmed to the row's disabled opacity, as every kit control is.
         dialog->setProperty("acceptEnabled", false);
         QCoreApplication::processEvents();
-        CHECK(closeLabel->property("color").value<QColor>().rgb()
-              == QGuiApplication::palette().color(QPalette::Disabled, QPalette::ButtonText).rgb());
+        CHECK(close->opacity() < 1.0);
     }
     CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
 }
@@ -2355,11 +2552,11 @@ TEST_CASE("pane end: the footer reads at 4.5:1 (offscreen)", "[contour][gui][qml
         auto const fill = over(colorOf(button), footerFill);
         auto const& label = PaneTreeHost::partOf(button, (std::string { name } + "Label").c_str());
         CHECK(contrastOf(colorOf(label), fill) >= 4.5);
-        // And under the pointer, the footer's wash laid over the fill (native rows); pressed, the button's
-        // pressed fill.
+        // And under the pointer, the wash away from the label laid over the fill (native rows); pressed, the
+        // button's pressed fill.
         if (row != contour::config::ChromeStyle::Terminal)
         {
-            auto const hovered = over(colorOf(PaneTreeHost::partOf(card, "exitedFooterFill")), fill);
+            auto const hovered = over(button.property("hoverWash").value<QColor>(), fill);
             CHECK(contrastOf(colorOf(label), hovered) >= 4.5);
         }
         auto const pressed = over(button.property("pressedFill").value<QColor>(), footerFill);
@@ -2551,8 +2748,8 @@ TEST_CASE("pane end: the footer's buttons answer hover and press as the kit's bu
         auto const centre = centreOf();
         CHECK(colorOf(layer).alpha() == 0); // at rest, the button is its fill alone
 
-        // Under the pointer, the footer's wash once more -- on the native rows; the Terminal row's opaque
-        // bar wash would hide a bracketed button's own fill.
+        // Under the pointer, the wash away from the button's label -- on the native rows; the Terminal row's
+        // opaque bar wash would hide a bracketed button's own fill.
         QTest::mouseMove(&host.window, centre);
         QCoreApplication::processEvents();
         if (PaneTreeHost::partOf(card, "exitedFooter").property("bracketed").toBool())
@@ -2561,7 +2758,8 @@ TEST_CASE("pane end: the footer's buttons answer hover and press as the kit's bu
         }
         else
         {
-            auto const hovered = roleOn(contour::config::ChromeColorRole::PaneFooterFill);
+            auto const hovered = button.property("hoverWash").value<QColor>();
+            REQUIRE(hovered.alpha() > 0);
             (void) QTest::qWaitFor([&] { return colorOf(layer) == hovered; }, PaneTreeHost::SettleTimeoutMs);
             CHECK(colorOf(layer) == hovered);
         }

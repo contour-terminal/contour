@@ -1240,10 +1240,10 @@ struct Config
     ConfigEntry<RendererConfig, documentation::Renderer> renderer {};
     ConfigEntry<std::string, documentation::SshDefaultTerm> sshDefaultTerm {};
     ConfigEntry<std::string, documentation::WordDelimiters> wordDelimiters {
-        " /\\()\"'-.,:;<>~!@#$%^&*+=[]{{}}~?|│"
+        " /\\()\"'-.,:;<>~!@#$%^&*+=[]{}?|│"
     };
     ConfigEntry<std::string, documentation::ExtendedWordDelimiters> extendedWordDelimiters {
-        " /\\()\"'-.,:;<>~!@#$%^&*+=[]{{}}~?|│"
+        " /\\()\"'-.,:;<>~!@#$%^&*+=[]{}?|│"
     };
     ConfigEntry<int, documentation::CommandPaletteRecentCount> commandPaletteRecentCount { 5 };
     ConfigEntry<int, documentation::PTYReadBufferSize> ptyReadBufferSize { static_cast<int>(

@@ -1088,7 +1088,19 @@ TEST_CASE("the chip shows the label and a marker when another workspace needs yo
             CHECK(label->property("text").toString() == QStringLiteral("docs"));
             auto* caret = scene.item(QStringLiteral("workspaceChipCaret"));
             REQUIRE(caret != nullptr);
-            CHECK(caret->property("text").toString() == QStringLiteral("▾"));
+            // A row that draws its small buttons as icons draws the caret as one; the others the menu glyph.
+            auto* caretIcon = scene.item(QStringLiteral("workspaceChipCaretIcon"));
+            REQUIRE(caretIcon != nullptr);
+            if (row == ChromeStyle::Terminal)
+            {
+                CHECK(caret->property("text").toString() == QStringLiteral("▾"));
+                CHECK_FALSE(caretIcon->isVisible());
+            }
+            else
+            {
+                CHECK(caret->property("text").toString().isEmpty());
+                CHECK(caretIcon->isVisible());
+            }
             // A step between the name and the caret, so it never reads `docs▾`.
             CHECK(caret->property("leftPadding").toReal() > 0);
             // The strip follows the chip.
