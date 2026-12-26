@@ -1006,6 +1006,9 @@ struct EditionDefaults
     vtbackend::PreeditStyle preeditStyle;           ///< How an input method's preedit is drawn.
     SecureInputMode secureInput;                    ///< `secure_input`: the lock and Secure Keyboard Entry.
     vtbackend::ScrollbarMarkSources scrollBarMarks; ///< The profile's `scrollbar.marks`.
+    /// Whether a saved configuration file is reloaded by itself (`live_config`). A `bool` for the reason
+    /// hyperlinkHoverTooltip is one: the YAML key it seeds is.
+    bool liveConfig;
 };
 
 /// The defaults @p edition ships.
@@ -1347,7 +1350,7 @@ struct Config
     ConfigEntry<contour::config::SelectionAction, documentation::OnMouseSelection> onMouseSelection {
         contour::config::SelectionAction::CopyToSelectionClipboard
     };
-    ConfigEntry<bool, documentation::Live> live { false };
+    ConfigEntry<bool, documentation::Live> live { editionDefaults(defaultsEdition).liveConfig };
     ConfigEntry<std::set<std::string>, documentation::ExperimentalFeatures> experimentalFeatures {};
     ConfigEntry<ImagesConfig, documentation::Images> images {};
     ConfigEntry<DaemonSettings, documentation::Daemon> daemon {};

@@ -33,6 +33,10 @@ replaces the whole file at once, so a crash never leaves half of one.
 - **A file you edited meanwhile is never overwritten.** If an editor saves a profile while Settings has it
   open, Settings writes nothing, shows the version on disk, and says which file changed. That includes a file
   saved in a state that does not parse: it stays as you left it until you fix it.
+- **A file you save in an editor is applied by itself** with `live_config: true`, the default of a new
+  configuration (`defaults_edition: native2026`): `contour.yml`, `settings.yml` and the files in `profiles/`,
+  `colorschemes/` and `hosts/`. If `contour.yml` has an error, the settings stay as they were and a notice says
+  why, until you save it without the error.
 - **The default profile can be edited as long as you have not changed it in `contour.yml`.** The `main` profile
   Contour generated there belongs to Settings: the first edit saves the whole profile to `profiles/main.yml`,
   which is used from then on. The same goes for a `contour.yml` that defines no `main` at all.

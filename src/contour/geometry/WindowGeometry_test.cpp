@@ -5,6 +5,7 @@
 // (pageSizeForPixels(requiredPixelsForPage(p)) == p) at every cell size, margin and content scale.
 // The historic sizing bugs were divergent conversions violating exactly this.
 
+#include <contour/config/Config.hpp>
 #include <contour/geometry/WindowGeometry.hpp>
 
 #include <catch2/catch_approx.hpp>
@@ -13,6 +14,7 @@
 
 #include <cmath>
 #include <ranges>
+#include <string_view>
 
 using namespace contour::geometry;
 
@@ -1081,3 +1083,39 @@ TEST_CASE("WindowGeometry.snapPaneExtentToDevicePixels.an already-snapped extent
     }
 }
 // }}}
+
+TEST_CASE("WindowGeometry.firstWindowFitsASmallLaptop", "[geometry]")
+{
+    // A 1366x768 screen at 96 dpi, less the bar the desktop keeps for itself: 48 pixels on Windows 11, about
+    // 32 on GNOME.
+    struct Desktop
+    {
+        std::string_view name;
+        ImageSize cell; ///< The default font at 12 pt, 16 pixels an em, each extent rounded up.
+        int titleBand;  ///< The chrome row's title band.
+        LogicalSize available;
+    };
+    auto const desktop = GENERATE(Desktop { .name = "Linux, JetBrains Mono",
+                                            .cell = imageSize(10, 22),
+                                            .titleBand = 46,
+                                            .available = { .width = 1366, .height = 736 } },
+                                  Desktop { .name = "Windows, Cascadia Mono",
+                                            .cell = imageSize(10, 20),
+                                            .titleBand = 40,
+                                            .available = { .width = 1366, .height = 720 } });
+    INFO(desktop.name);
+    auto const& defaults = contour::config::editionDefaults(contour::config::DefaultsEdition::Native2026);
+    // The sidebar starts hidden, so it takes no width.
+    REQUIRE(defaults.sidebarVisibility == contour::config::SidebarVisibility::Hidden);
+
+    auto const window =
+        windowSizeForPage(defaults.terminalSize,
+                          desktop.cell,
+                          Margins { .horizontal = static_cast<int>(unbox(defaults.margins.horizontal)),
+                                    .vertical = static_cast<int>(unbox(defaults.margins.vertical)) },
+                          1.0,
+                          Chrome { .width = 0, .height = desktop.titleBand },
+                          3 * unbox<int>(desktop.cell.width)); // more than the default gutter
+    CHECK(window.width <= desktop.available.width);
+    CHECK(window.height <= desktop.available.height);
+}

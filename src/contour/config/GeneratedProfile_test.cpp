@@ -106,6 +106,14 @@ constexpr auto Middle060 = "{Title:Left= « ,Right= » }";
     return body;
 }
 
+/// @return The body builds of master generated between 0.8.0 and 0.9.0, before the first window grew.
+[[nodiscard]] YAML::Node bodyOfNativeWith100Columns()
+{
+    auto body = generatedBody(DefaultsEdition::Native2026);
+    body["terminal_size"]["columns"] = 100;
+    return body;
+}
+
 /// Loads a contour.yml that defines profile @p name as @p body, and says where the profile comes from.
 /// @param edition What the file states as its `defaults_edition`; nullopt for a file that states none.
 [[nodiscard]] SettingsOrigin originOf(YAML::Node const& body,
@@ -141,6 +149,20 @@ TEST_CASE("GeneratedProfile: what every release since 0.5.0 generated is recogni
     CHECK(originOf(bodyOf062(), std::nullopt) == SettingsOrigin::Generated);
     CHECK(originOf(bodyOf060(), std::nullopt) == SettingsOrigin::Generated);
     CHECK(originOf(bodyOf050(), std::nullopt) == SettingsOrigin::Generated);
+}
+
+TEST_CASE("GeneratedProfile: the 100 columns of native2026 before 0.9.0 are recognised",
+          "[config][generated]")
+{
+    CHECK(originOf(bodyOfNativeWith100Columns(), "native2026") == SettingsOrigin::Generated);
+
+    // They were never a default of the classic edition, nor one beside another change.
+    auto classic = generatedBody(DefaultsEdition::Classic);
+    classic["terminal_size"]["columns"] = 100;
+    CHECK(originOf(classic, "classic") == SettingsOrigin::MainConfig);
+    auto changed = bodyOfNativeWith100Columns();
+    changed["terminal_size"]["lines"] = 40;
+    CHECK(originOf(changed, "native2026") == SettingsOrigin::MainConfig);
 }
 
 TEST_CASE("GeneratedProfile: any change makes a profile the user's own", "[config][generated]")

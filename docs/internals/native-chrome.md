@@ -217,6 +217,17 @@ offer (`NewDefaultsOffer.hpp`, `window/NewDefaultsNotice.hpp`): Use New writes `
 Settings session, Keep Mine remembers the dismissal. Every default lives in one table per edition, not
 in scattered `if`s.
 
+Until 0.9.0 ships, `Native2026` is in no release and may be changed in place; afterwards a new default takes
+a new edition. Three values were changed that way:
+
+- **The sidebar starts hidden** (`sidebar.visible: false`), after the redesign first showed it. A first
+  window with one shell needs no list of workspaces, and one key opens it (`ToggleSidebar`: `⌘\`,
+  `Ctrl+Shift+B`). `GuiStateStore` remembers the choice, which wins over the default. `tab_placement` stays
+  `sidebar`: the title band holds the tabs while the sidebar is hidden, and they move into it when it opens.
+- **The first window has 120 × 30 cells**, not 100 × 30, as in Windows Terminal and macOS Terminal. That fits a
+  1366 × 768 screen only without the sidebar's 240 px (`WindowGeometry.firstWindowFitsASmallLaptop`).
+- **`live_config` is on**, see [Reloading a saved configuration](#reloading-a-saved-configuration).
+
 ## The window chrome model
 
 ### Title band and tab well
@@ -376,6 +387,23 @@ There is **one** save model:
   (`window/SettingsPreview.hpp`).
 - `option_as_alt` is an enum (`Off | Left | Right | Both`); the YAML boundary still accepts the old
   boolean and converts it, so the enum stays inside the boundary.
+
+### Reloading a saved configuration
+
+With `live_config`, `TerminalSessionManager` watches `contour.yml`, `settings.yml` and the files in `profiles/`,
+`colorschemes/` and `hosts/`, and their directories. `layouts.yml` is left out, because `SaveLayout` writes it.
+A notification loads nothing by itself; it starts looks at the files, 100 ms apart, and
+`config/ConfigSaveSettler.hpp` decides from what they find:
+
+- Files are loaded once two looks in a row find the same bytes, so a save in several writes is read once.
+- A `contour.yml` that does not load, or is empty, may be half of a save. The notice comes only when it stays
+  so for about a second.
+- A missing `contour.yml` is never loaded: the loader would write the default file in its place, while the
+  editor is about to put the new one there.
+- Files that hold what was loaded last are no news, so what Settings saves and applies itself is not
+  loaded a second time.
+
+A reload that changes `live_config` starts or stops the watch.
 
 ## The moments
 

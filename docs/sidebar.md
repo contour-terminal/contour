@@ -6,9 +6,9 @@ attached to (or the window's own workspaces, when sessions run in-process) as a 
 is waiting for you, which finished while you were looking elsewhere, and takes you there with one key.
 
 !!! note
-    The sidebar is part of the `native2026` defaults. A new configuration shows it; a configuration written
-    before the redesign (`defaults_edition: classic`) keeps its tab strip and hides it. See
-    [Defaults](#defaults).
+    The sidebar is closed at first. **⌘\** (macOS) or **Ctrl+Shift+B** (Linux and Windows) opens it, and
+    Contour remembers whether you left it open. A configuration written before the redesign
+    (`defaults_edition: classic`) binds no key to it and keeps its tab strip. See [Defaults](#defaults).
 
 ## What a row shows
 
@@ -261,7 +261,7 @@ with the sidebar hidden.
 
 ```yaml
 sidebar:
-  visible: true     # start shown; what you last chose in a window wins over this
+  visible: false    # true: start shown; what you last chose in a window wins over this
   width: 240        # logical pixels (cells under ui_style: terminal); omit for the style's own
   tab_color: tint   # tint | bar | name
   workspace_color: tint   # tint | group | swatch
@@ -312,10 +312,11 @@ The default width is 220 px on macOS, 240 px on Fluent and ContourLinux, and 28 
 
 ### Defaults
 
-`defaults_edition: native2026`, which a newly generated configuration carries, shows the sidebar
-(`sidebar.visible: true`), places the tabs in it (`tab_placement: sidebar`) and binds the chords above. A
-configuration that does not set `defaults_edition` is `classic`: the sidebar is hidden, the tab strip stays on
-top and the sidebar chords are not bound. Set either key explicitly to override one decision.
+The sidebar starts hidden (`sidebar.visible: false`). `defaults_edition: native2026`, which a newly generated
+configuration carries, binds the chords above and places the tabs in the sidebar (`tab_placement: sidebar`):
+they are in the title band until you open it, and move into it then. A configuration that does not set
+`defaults_edition` is `classic`: the tab strip stays on top and the sidebar chords are not bound. Set either key
+explicitly to override one decision.
 
 ## The Terminal style
 
