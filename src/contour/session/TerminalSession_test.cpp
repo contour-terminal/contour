@@ -2962,6 +2962,95 @@ TEST_CASE("TerminalSession: a saved contour.yml reaches every open session and t
     CHECK(primaryDeviceAttributesOf(*next).starts_with("\033[?62;"));
 }
 
+TEST_CASE("TerminalSession: live_config follows a contour.yml that is replaced, or gone for a while",
+          "[contour][session][config]")
+{
+    using vtbackend::VTType;
+    auto app = TwoProfileApp { LiveConfig::On };
+    auto* const session = app.testApp.manager().createSession(app.window.id);
+    REQUIRE(session != nullptr);
+    auto const& file = app.testApp.configFile();
+    auto const textWith = [&](std::string_view terminalId) {
+        return contour::test::profileConfigYaml(
+            app.mainProfile, "live_config: true\n", std::format("        terminal_id: {}\n", terminalId));
+    };
+    auto const showsId = [&](VTType id) {
+        return pumpUntil([&] { return session->terminal().terminalId() == id; });
+    };
+
+    // Written beside it and moved over it, twice: the second time the watcher has to follow the new file.
+    auto const replacement = file.parent_path() / "contour.yml.new";
+    contour::test::writeConfigFile(replacement, textWith("VT220"));
+    std::filesystem::rename(replacement, file);
+    REQUIRE(showsId(VTType::VT220));
+    contour::test::writeConfigFile(replacement, textWith("VT320"));
+    std::filesystem::rename(replacement, file);
+    REQUIRE(showsId(VTType::VT320));
+
+    // Moved away first: while it is gone nothing is loaded, and no default file is written in its place.
+    std::filesystem::rename(file, file.parent_path() / "contour.yml~");
+    for ([[maybe_unused]] auto const attempt: std::views::iota(0, 30))
+    {
+        QCoreApplication::processEvents();
+        std::this_thread::sleep_for(std::chrono::milliseconds { 10 });
+    }
+    CHECK_FALSE(std::filesystem::exists(file));
+    CHECK(session->terminal().terminalId() == VTType::VT320);
+    contour::test::writeConfigFile(file, textWith("VT420"));
+    CHECK(showsId(VTType::VT420));
+    CHECK(app.window->notices().bannerText().isEmpty());
+}
+
+TEST_CASE("TerminalSession: live_config tells of a faulty contour.yml and keeps the settings",
+          "[contour][session][config]")
+{
+    using vtbackend::VTType;
+    auto app = TwoProfileApp { LiveConfig::On };
+    auto* const session = app.testApp.manager().createSession(app.window.id);
+    REQUIRE(session != nullptr);
+    auto const before = session->terminal().terminalId();
+
+    contour::test::writeConfigFile(app.testApp.configFile(), "profiles: [\n");
+    REQUIRE(pumpUntil([&] { return !app.window->notices().bannerText().isEmpty(); }));
+    CHECK(session->terminal().terminalId() == before);
+
+    contour::test::writeConfigFile(
+        app.testApp.configFile(),
+        contour::test::profileConfigYaml(app.mainProfile, {}, "        terminal_id: VT220\n"));
+    REQUIRE(pumpUntil([&] { return session->terminal().terminalId() == VTType::VT220; }));
+    CHECK(app.window->notices().bannerText().isEmpty());
+}
+
+TEST_CASE("TerminalSession: live_config follows a side file, and a file that turns it off",
+          "[contour][session][config]")
+{
+    using vtbackend::VTType;
+    auto app = TwoProfileApp { LiveConfig::On };
+    auto* const work = app.testApp.manager().createSession(app.window.id, "work");
+    REQUIRE(work != nullptr);
+    auto const& file = app.testApp.configFile();
+    auto const textWith = [&](std::string_view live) {
+        return contour::test::profileConfigYaml(app.mainProfile, std::format("live_config: {}\n", live));
+    };
+    contour::test::writeConfigFile(file, textWith("true"));
+
+    // The directory is new, too.
+    auto const sideFile = file.parent_path() / "profiles" / "work.yml";
+    std::filesystem::create_directories(sideFile.parent_path());
+    contour::test::writeConfigFile(sideFile, "terminal_id: VT220\n");
+    REQUIRE(pumpUntil([&] { return work->terminal().terminalId() == VTType::VT220; }));
+
+    contour::test::writeConfigFile(file, textWith("false"));
+    REQUIRE(pumpUntil([&] { return !app.testApp.app().liveConfig(); }));
+    contour::test::writeConfigFile(sideFile, "terminal_id: VT320\n");
+    for ([[maybe_unused]] auto const attempt: std::views::iota(0, 50))
+    {
+        QCoreApplication::processEvents();
+        std::this_thread::sleep_for(std::chrono::milliseconds { 10 });
+    }
+    CHECK(work->terminal().terminalId() == VTType::VT220);
+}
+
 TEST_CASE("TerminalSession: ReloadConfig reaches every open session and the next new tab",
           "[contour][session][config]")
 {

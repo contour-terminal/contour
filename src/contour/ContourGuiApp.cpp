@@ -3084,7 +3084,7 @@ bool ContourGuiApp::loadConfig(string const& target)
 
     _config = contour::config::loadConfigNamed(flags.get<string>(prefix + "config"));
 
-    _config.live.value() = _config.live.value() || parameters().boolean("contour.terminal.live-config");
+    _isLiveConfigRequested = parameters().boolean("contour.terminal.live-config");
 
     if (!_config.profile(profileName()))
     {

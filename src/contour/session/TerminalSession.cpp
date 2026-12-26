@@ -471,7 +471,7 @@ TerminalSession::TerminalSession(TerminalSessionManager* manager,
                        app.hostPlatform())
     }
 {
-    // live_config is watched once, by the manager (TerminalSessionManager::reloadAllSessions), not per
+    // live_config is watched once, by the manager (TerminalSessionManager::followLiveConfig), not per
     // session: one save is one parse, and the app's configuration is updated before the sessions are.
     _musicalNotesBuffer.reserve(16);
 
