@@ -70,6 +70,7 @@ namespace
         scalar<&Config::chromeDensity>("chrome_density"),
         scalar<&Config::secureInput>("secure_input"),
         scalar<&Config::confirmClose>("confirm_close"),
+        scalar<&Config::confirmPaste>("confirm_paste"),
         scalar<&Config::uiFontFamily>("ui_font_family"),
         scalar<&Config::uiFontSize>("ui_font_size"),
         scalar<&Config::earlyExitThreshold>("early_exit_threshold"),

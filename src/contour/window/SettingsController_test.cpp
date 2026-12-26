@@ -1601,6 +1601,22 @@ TEST_CASE("SettingsController: confirm_close is among the window settings and ro
     CHECK(fx.cfg.confirmClose.value() == before);
 }
 
+TEST_CASE("SettingsController: confirm_paste is among the window settings and round-trips",
+          "[settings][confirm]")
+{
+    auto fx = Fixture(BasicConfig);
+    auto const row = rowWithKey(fx.controller->globalFields(), "confirm_paste");
+    CHECK(row.value("type").toString() == "enum");
+    CHECK(row.value("group").toInt() == static_cast<int>(SettingsGroup::GeneralWindows));
+
+    auto const before = fx.cfg.confirmPaste.value();
+    REQUIRE(before != config::ConfirmPaste::Never);
+    fx.commitGlobal("confirm_paste", "never");
+    CHECK(fx.cfg.confirmPaste.value() == config::ConfirmPaste::Never);
+    fx.resetGlobal("confirm_paste");
+    CHECK(fx.cfg.confirmPaste.value() == before);
+}
+
 TEST_CASE("SettingsController: every global field's override survives save and reload", "[settings]")
 {
     // A global row is two halves in two files: the descriptor here, which writes the override, and a

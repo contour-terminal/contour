@@ -48,6 +48,7 @@ enum class NoticeKind : uint8_t
     WorkspaceRefused,       ///< The NewWorkspace action was refused: the window is attached to a tmux server.
     SwitchDeclined,         ///< The user declined a question a window switch asked; nothing changed.
     WorkspaceColorRefused,  ///< A workspace colour action ran against a daemon that predates the colour.
+    PasteDeclined,          ///< A paste was dropped by the "Don't ask again" of an earlier Cancel.
 };
 
 /// Where a notice is shown.
@@ -173,6 +174,12 @@ inline constexpr auto NoticeRows = std::array {
                 .duration = std::chrono::milliseconds { 6000 },
                 .action = NoticeAction::None,
                 .actionText = "" },
+    NoticeRow { .kind = NoticeKind::PasteDeclined,
+                .surface = NoticeSurface::Toast,
+                .glyph = "!",
+                .duration = std::chrono::milliseconds { 6000 },
+                .action = NoticeAction::None,
+                .actionText = "" },
 };
 
 static_assert(
@@ -183,7 +190,7 @@ static_assert(
         return true;
     }(),
     "NoticeRows must list every notice kind in enumerator order");
-static_assert(NoticeRows.size() == std::to_underlying(NoticeKind::WorkspaceColorRefused) + 1U,
+static_assert(NoticeRows.size() == std::to_underlying(NoticeKind::PasteDeclined) + 1U,
               "NoticeRows must have a row for every notice kind");
 
 /// The row of @p kind.
@@ -225,6 +232,15 @@ struct Notice
     return Notice { .kind = NoticeKind::WorkspaceColorRefused,
                     .text =
                         "Could not colour the workspace: this window's daemon predates workspace colours." };
+}
+
+/// @return The NoticeKind::PasteDeclined notice telling why a paste did not arrive, and where one would ask
+///         again.
+[[nodiscard]] inline Notice pasteDeclinedNotice()
+{
+    return Notice { .kind = NoticeKind::PasteDeclined,
+                    .text = "Not pasted: you cancelled such a paste with “Don't ask again”. A new tab asks "
+                            "again." };
 }
 
 /// @param reason Why the window could not open, in words for the user.

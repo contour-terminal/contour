@@ -1377,10 +1377,12 @@ std::optional<PermissionPrompt> TerminalSession::currentPermissionPrompt()
         }
         case GuardedRole::ShowHostWritableStatusLine: return hostStatusLinePrompt(subject);
         case GuardedRole::BigPaste:
-            if (!_pendingBigPaste)
+            if (!_pendingPaste)
                 return bigPastePrompt(subject, 0, PastePreview {});
-            return bigPastePrompt(
-                subject, _pendingBigPaste->text.size() * _pendingBigPaste->count, _pendingBigPaste->preview);
+            return pastePrompt(_pendingPaste->concern,
+                               subject,
+                               _pendingPaste->text.size() * _pendingPaste->count,
+                               _pendingPaste->preview);
         case GuardedRole::RerunCommand:
             return rerunPrompt(_pendingRerun ? _pendingRerun->display() : std::string {});
         case GuardedRole::SwitchWindow:
@@ -2730,45 +2732,100 @@ void TerminalSession::pasteFromClipboard(unsigned count, vtbackend::PasteStrip s
         sessionLog()("Could not access clipboard.");
 }
 
+void TerminalSession::refusePaste()
+{
+    sessionLog()("Pasted text is huge. Ignoring.");
+    if (_manager != nullptr)
+        _manager->postNotice(window::Notice { .kind = window::NoticeKind::PasteTooLarge,
+                                              .text = window::pasteTooLargeNoticeText(PasteHardLimitBytes) },
+                             this);
+}
+
 void TerminalSession::pasteText(QString const& text, unsigned count, vtbackend::PasteStrip strip)
 {
     // The hard limit: refused, never asked about, and the window says so.
     if (std::cmp_greater(text.size(), PasteHardLimitBytes))
     {
-        sessionLog()("Pasted text is huge. Ignoring.");
-        if (_manager != nullptr)
-            _manager->postNotice(
-                window::Notice { .kind = window::NoticeKind::PasteTooLarge,
-                                 .text = window::pasteTooLargeNoticeText(PasteHardLimitBytes) },
-                this);
+        refusePaste();
         return;
     }
 
-    // Normalize before the soft limit, not after: what the user is asked to approve, and what is
+    // Normalize before the question, not after: what the user is asked to approve, and what is
     // measured, must be the bytes that would actually reach the application.
     auto normalized = stripIf(normalizeCrlf(text), strip);
-
-    // Over the soft limit, the user is asked first.
-    if (normalized.size() > PasteAskLimitBytes)
+    sessionLog()("Size of text: {}", normalized.size());
+    if (normalized.empty())
     {
-        auto preview = makePastePreview(normalized);
-        _pendingBigPaste =
-            BigPasteRequest { .text = std::move(normalized), .count = count, .preview = std::move(preview) };
-        sessionLog()("Pasted text is huge. Requesting permission.");
-        // BigPaste is the one guarded role with no configuration field, so the gate resolves it as
-        // Ask; what it adds over a bare emit is the remembered per-session answer, which only
-        // requestPermission() ever reads. No post() here, unlike requestCaptureBuffer(): every entry
-        // point (the PasteClipboard action, Vi's paste commands, a drop) is a GUI-thread input path, as
-        // the QClipboard dereference of pasteFromClipboard() already requires.
-        requestPermission(configuredPermissionFor(GuardedRole::BigPaste), GuardedRole::BigPaste);
+        sessionLog()("Nothing to paste.");
+        return;
+    }
+    pasteOrAsk({ .text = std::move(normalized), .count = count });
+}
+
+PasteConcern TerminalSession::concernOfPaste(PasteRequest const& request) const
+{
+    // What is evaluated is typed, so nothing holds its lines back whatever the program asked for.
+    auto const lines = request.delivery == PasteDelivery::Paste
+                               && _terminal.isModeEnabled(vtbackend::DECMode::BracketedPaste)
+                           ? PastedLines::Held
+                           : PastedLines::RunAtOnce;
+    return pasteConcernOf(_app.config().confirmPaste.value(), request.source, lines, request.text);
+}
+
+void TerminalSession::pasteOrAsk(PasteRequest request)
+{
+    request.concern = concernOfPaste(request);
+    if (request.concern == PasteConcern::None)
+    {
+        deliverPaste(request);
         return;
     }
 
-    sessionLog()("Size of text: {}", normalized.size());
-    if (normalized.empty())
-        sessionLog()("Nothing to paste.");
-    else
-        sendPasteRepeatedly(normalized, count);
+    if (auto const remembered = _rememberedPastes.find(request.concern);
+        remembered != _rememberedPastes.end())
+    {
+        sessionLog()("The paste was answered {} by user for this session.", remembered->second);
+        if (remembered->second == PermissionDecision::Allow)
+            deliverPaste(request);
+        else if (_manager != nullptr)
+            // Said, or the paste would seem to be broken: no question shows why nothing arrives.
+            _manager->postNotice(window::pasteDeclinedNotice(), this);
+        return;
+    }
+
+    auto limits = PastePreviewLimits {};
+    if (_app.config().confirmPaste.value() == config::ConfirmPaste::Risky)
+        limits.lines = RiskyPreviewLines;
+    request.preview = makePastePreview(request.text, limits);
+    _pendingPaste = std::move(request);
+    sessionLog()("The paste requires permission.");
+    // Not through requestPermission(): the configuration has no permission for BigPaste, and the remembered
+    // answers, one for each concern, were asked above. No post() here, unlike requestCaptureBuffer(): every
+    // entry point (the paste actions, Vi's paste commands, a drop) is a GUI-thread input path, as the
+    // QClipboard dereference of pasteFromClipboard() already requires.
+    offerPermissionAsk(GuardedRole::BigPaste);
+}
+
+void TerminalSession::deliverPaste(PasteRequest const& request)
+{
+    if (request.source == PasteSource::Clipboard)
+    {
+        sendPasteRepeatedly(request.text, request.count);
+        return;
+    }
+
+    // Before the text leaves, as for a key and PasteClipboard: a paste into a prompt is typing too.
+    refreshInputEcho();
+    noteInputActivity();
+
+    // Locked around the terminal calls only -- the clipboard read is Qt's and must not run with the terminal
+    // lock held. What is sent is flushed once the lock is released. See ViNormalMode for the rationale.
+    auto const _ = std::scoped_lock { _terminal };
+    switch (request.delivery)
+    {
+        case PasteDelivery::Paste: terminal().sendPaste(string_view { request.text }); break;
+        case PasteDelivery::Evaluate: terminal().sendRawInput(string_view { request.text + "\n" }); break;
+    }
 }
 
 window::ShellQuoting TerminalSession::dropQuoting() const
@@ -2886,20 +2943,30 @@ void TerminalSession::sendPasteRepeatedly(std::string const& text, unsigned coun
 void TerminalSession::applyPendingPaste(PermissionDecision decision, PermissionMemory memory)
 {
     sessionLog()("applyPendingPaste: {}, {}", decision, memory);
-    concludeRole(GuardedRole::BigPaste, decision, memory);
-
-    if (!_pendingBigPaste)
-        return;
 
     // Take the request out either way: a refused paste is finished, not still pending.
-    auto const request = std::exchange(_pendingBigPaste, std::nullopt).value();
+    auto request = std::exchange(_pendingPaste, std::nullopt);
+    if (request && memory != PermissionMemory::Once)
+        _rememberedPastes.insert_or_assign(request->concern, decision);
+    concludeRole(GuardedRole::BigPaste, decision, memory);
 
-    if (decision != PermissionDecision::Allow)
+    if (!request || decision != PermissionDecision::Allow)
         return;
 
+    // The program may have turned bracketed paste off while the dialog was up: a text approved for its size
+    // would now run its lines, which nobody approved. Asked on the next turn of the event loop, once the
+    // dialog that answered this one has closed.
+    if (concernOfPaste(*request) > request->concern)
+    {
+        sessionLog()("The paste requires permission again: bracketed paste is off now.");
+        QMetaObject::invokeMethod(
+            this, [this, held = std::move(*request)]() { pasteOrAsk(held); }, Qt::QueuedConnection);
+        return;
+    }
+
     // The stored text is the one that was measured and approved -- deliberately not a fresh read of the
-    // clipboard, whose contents may have changed while the dialog was up. @see BigPasteRequest.
-    sendPasteRepeatedly(request.text, request.count);
+    // clipboard, whose contents may have changed while the dialog was up. @see PasteRequest.
+    deliverPaste(*request);
 }
 
 namespace
@@ -6611,26 +6678,24 @@ bool TerminalSession::operator()(actions::PasteClipboard paste)
 bool TerminalSession::operator()(actions::PasteSelection paste)
 {
     if (QClipboard const* clipboard = QGuiApplication::clipboard(); clipboard != nullptr)
-    {
-        string const text = normalizeCrlf(clipboard->text(QClipboard::Selection));
-
-        // Before the text leaves, as for a key and PasteClipboard: a paste into a prompt is typing too.
-        refreshInputEcho();
-        noteInputActivity();
-
-        // Locked around the terminal calls only -- the clipboard read above is Qt's and must not run
-        // with the terminal lock held. What is sent is flushed once the lock is released. See ViNormalMode
-        // for the rationale.
-        {
-            auto const _ = std::scoped_lock { _terminal };
-            if (paste.evaluateInShell)
-                terminal().sendRawInput(string_view { text + "\n" });
-            else
-                terminal().sendPaste(string_view { text });
-        }
-    }
+        pasteSelectedText(clipboard->text(QClipboard::Selection), paste);
 
     return true;
+}
+
+void TerminalSession::pasteSelectedText(QString const& selected, actions::PasteSelection paste)
+{
+    auto text = normalizeCrlf(selected);
+    // The limits of a paste hold for the primary selection only where the setting covers it.
+    if (_app.config().confirmPaste.value() == config::ConfirmPaste::Risky
+        && text.size() > PasteHardLimitBytes)
+    {
+        refusePaste();
+        return;
+    }
+    pasteOrAsk({ .text = std::move(text),
+                 .source = PasteSource::Selection,
+                 .delivery = paste.evaluateInShell ? PasteDelivery::Evaluate : PasteDelivery::Paste });
 }
 
 bool TerminalSession::operator()(actions::Quit)

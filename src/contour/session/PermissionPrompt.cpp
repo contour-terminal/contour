@@ -98,6 +98,34 @@ namespace
             return std::format("{}, {}", regular, size);
         return regular.empty() ? size : regular;
     }
+
+    /// The top of a paste as the prompt shows it, and how much follows.
+    [[nodiscard]] std::vector<PromptLine> previewLines(PastePreview const& preview)
+    {
+        auto lines = std::vector<PromptLine> {};
+        lines.reserve(preview.lines.size() + 2);
+        for (auto const& line: preview.lines)
+            lines.push_back(verbatim(line));
+        if (preview.moreLines != 0)
+            lines.push_back(prose(std::format("{} {} more {}",
+                                              detail::Ellipsis,
+                                              preview.moreLines,
+                                              preview.moreLines == 1 ? "line" : "lines")));
+        return lines;
+    }
+
+    /// The prompt of a paste that may do more than insert text: @p warning says what, and Return takes
+    /// Cancel.
+    [[nodiscard]] PermissionPrompt cautiousPastePrompt(std::string title,
+                                                       PastePreview const& preview,
+                                                       std::string warning)
+    {
+        auto lines = previewLines(preview);
+        lines.push_back(prose(std::move(warning)));
+        auto prompt = guardedPrompt(GuardedRole::BigPaste, std::move(title), std::move(lines));
+        prompt.defaultDecision = PermissionDecision::Deny;
+        return prompt;
+    }
 } // namespace
 
 std::string daemonPhrase(vthost::proto::SwitchDaemonKind kind,
@@ -150,15 +178,41 @@ PermissionPrompt hostStatusLinePrompt(std::string_view subject)
 
 PermissionPrompt bigPastePrompt(std::string_view subject, std::size_t bytes, PastePreview const& preview)
 {
-    auto lines = std::vector<PromptLine> {};
-    lines.reserve(preview.lines.size() + 1);
-    for (auto const& line: preview.lines)
-        lines.push_back(verbatim(line));
-    if (preview.moreLines != 0)
-        lines.push_back(prose(std::format("{} {} more lines", detail::Ellipsis, preview.moreLines)));
     return guardedPrompt(GuardedRole::BigPaste,
                          std::format("Paste {} into {}?", formatByteCount(bytes), subjectPhrase(subject)),
-                         std::move(lines));
+                         previewLines(preview));
+}
+
+PermissionPrompt linesPastePrompt(std::string_view subject, PastePreview const& preview)
+{
+    auto const count = preview.lines.size() + preview.moreLines;
+    return cautiousPastePrompt(
+        std::format("Paste {} {} into {}?", count, count == 1 ? "line" : "lines", subjectPhrase(subject)),
+        preview,
+        "Each line break presses Return, so a line may run at once.");
+}
+
+PermissionPrompt keysPastePrompt(std::string_view subject, PastePreview const& preview)
+{
+    return cautiousPastePrompt(
+        std::format("Paste text with control characters into {}?", subjectPhrase(subject)),
+        preview,
+        "A control character acts as a key press, so it may change or run a command.");
+}
+
+PermissionPrompt pastePrompt(PasteConcern concern,
+                             std::string_view subject,
+                             std::size_t bytes,
+                             PastePreview const& preview)
+{
+    switch (concern)
+    {
+        case PasteConcern::RunsLines: return linesPastePrompt(subject, preview);
+        case PasteConcern::SendsKeys: return keysPastePrompt(subject, preview);
+        case PasteConcern::None:
+        case PasteConcern::Large: break;
+    }
+    return bigPastePrompt(subject, bytes, preview);
 }
 
 PermissionPrompt rerunPrompt(std::string_view displayedCommandLine)

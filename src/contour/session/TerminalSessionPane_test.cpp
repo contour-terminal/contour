@@ -1367,6 +1367,32 @@ TEST_CASE("TerminalSession: a clipboard over the hard limit is refused with a to
     contour::test::closeAllTabs(*controller);
 }
 
+TEST_CASE("TerminalSession: a paste dropped by a remembered Cancel says so",
+          "[contour][session][clipboard][notices]")
+{
+    TestApp testApp { std::make_unique<contour::test::MockPtySessionFactory>() };
+    testApp.app().config().confirmPaste = contour::config::ConfirmPaste::Risky;
+    contour::test::ScopedController const controller { testApp.manager() };
+    auto windowed = WindowedSession { controller };
+    auto* clipboard = QGuiApplication::clipboard();
+    REQUIRE(clipboard != nullptr);
+    mockPtyOf(windowed.session).stdinBuffer().clear();
+
+    clipboard->setText(QStringLiteral("ls\n"));
+    windowed.session.pasteFromClipboard(1, vtbackend::PasteStrip::Keep);
+    REQUIRE(windowed.session.pendingPermissionAsk().has_value());
+    windowed.session.applyPendingPaste(PermissionDecision::Deny, PermissionMemory::Session);
+    CHECK_FALSE(controller->notices().toastShown());
+
+    windowed.session.pasteFromClipboard(1, vtbackend::PasteStrip::Keep);
+    CHECK_FALSE(windowed.session.pendingPermissionAsk().has_value());
+    CHECK(mockPtyOf(windowed.session).stdinBuffer().empty());
+    CHECK(controller->notices().toastText().toStdString() == contour::window::pasteDeclinedNotice().text);
+
+    clipboard->clear();
+    contour::test::closeAllTabs(*controller);
+}
+
 TEST_CASE("TerminalSession: a vi yank tells its window once, outside the terminal lock",
           "[contour][session][clipboard][notices][vi]")
 {

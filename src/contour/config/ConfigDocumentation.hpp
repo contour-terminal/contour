@@ -546,6 +546,18 @@ constexpr StringLiteral ConfirmCloseConfig {
     "\n"
 };
 
+constexpr StringLiteral ConfirmPasteConfig {
+    "{comment} When pasting asks first (ignore-case).\n"
+    "{comment}   risky = a text with a line break or a control character while the program has no bracketed\n"
+    "{comment}           paste on, as each line may run at once; and any text above 5 KiB. The middle mouse\n"
+    "{comment}           button's paste too.\n"
+    "{comment}   large = a clipboard text above 512 KiB.\n"
+    "{comment}   never = never. `off`, `false` and `no` read as `never`; `true` and `yes` as `risky`.\n"
+    "{comment} A text above 1 MiB is refused either way.\n"
+    "confirm_paste: {}\n"
+    "\n"
+};
+
 constexpr StringLiteral WindowControlStyleConfig {
     "{comment} How the window's own minimize/maximize/close controls are drawn, and which side of\n"
     "{comment} the tab bar they sit on (ignore-case). Only applies while the native title bar is\n"
@@ -3224,6 +3236,22 @@ constexpr StringLiteral ConfirmCloseWeb {
     "\n"
 };
 
+constexpr StringLiteral ConfirmPasteWeb {
+    "\n"
+    "When pasting asks first, showing what would be pasted. Valid values (ignore-case):\n"
+    "\n"
+    "- `risky` — a text with a line break or a control character while the program has no bracketed paste "
+    "on, as each line may run at once; and any text above 5 KiB. The paste of the middle mouse button "
+    "(`PasteSelection`) asks as well. This is the default of `defaults_edition: native2026`.\n"
+    "- `large` — a clipboard text above 512 KiB. This is the default of the Classic edition, which every "
+    "configuration written before 0.9.0 is.\n"
+    "- `never` — nothing asks. `off`, `false` and `no` read as `never`; `true`, `yes` and `on` as `risky`.\n"
+    "\n"
+    "**Don't ask again** in the question answers the later ones of that session asked for the same reason. A "
+    "text above 1 MiB is refused either way. See [Closing and pasting safely](../safety.md).\n"
+    "\n"
+};
+
 constexpr StringLiteral WindowControlStyleWeb {
     "\n"
     "Selects how the window's own minimize/maximize/close controls are drawn, and which side of the tab "
@@ -4473,6 +4501,10 @@ struct Text<SecureInput>: DocumentationEntry<SecureInputConfig, SecureInputWeb>
 };
 template <>
 struct Text<ConfirmClose>: DocumentationEntry<ConfirmCloseConfig, ConfirmCloseWeb>
+{
+};
+template <>
+struct Text<ConfirmPaste>: DocumentationEntry<ConfirmPasteConfig, ConfirmPasteWeb>
 {
 };
 template <>
