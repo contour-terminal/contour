@@ -631,7 +631,9 @@ class ContourGuiApp:
         Require(false);
     }
 
-    [[nodiscard]] bool liveConfig() const noexcept { return _config.live.value(); }
+    /// @return Whether a saved configuration is reloaded by itself: `live_config`, or `--live-config`, which
+    ///         holds whatever a reloaded file says.
+    [[nodiscard]] bool liveConfig() const noexcept { return _config.live.value() || _isLiveConfigRequested; }
 
     session::TerminalSessionManager& sessionsManager() noexcept { return _sessionManager; }
 
@@ -1549,6 +1551,8 @@ class ContourGuiApp:
     std::shared_ptr<vthost::SshVersionProbe> _sshVersionProbe = std::make_shared<vthost::SshVersionProbe>();
 
     config::Config _config;
+    /// `--live-config`. A `bool` because the command line's flag is one.
+    bool _isLiveConfigRequested = false;
     // Sessions are heap-allocated with C++ ownership and never destroyed in production, so their command
     // caches outlive these members and never cancel their own runs. ~ContourGuiApp() therefore stops
     // _commandShutdown first, which cancels every run in flight and makes later ones return at once, so

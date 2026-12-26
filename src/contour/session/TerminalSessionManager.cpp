@@ -35,8 +35,10 @@
 
 #include <core/Overloaded.hpp>
 #include <core/Utf8Path.hpp>
+#include <core/platform/NativeFileSystem.hpp>
 #include <core/platform/PathUtils.hpp>
 
+#include <QtCore/QStringList>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QScreen>
 #include <QtQml/QQmlEngine>
@@ -135,8 +137,8 @@ TerminalSessionManager::TerminalSessionManager(ContourGuiApp& app,
     // palette open, once the real capacity is known — see openCommandPalette().
     _commandHistory { 0 },
     _earlyExitThreshold {},
-    _configFileWatcher {},
-    _configReloadTimer {}
+    _configWatch {},
+    _configLookTimer {}
 {
     _paneStatus = std::make_unique<SessionPaneStatus>(*this);
     if (auto const services = _app.workspaceGitServices())
@@ -157,14 +159,12 @@ TerminalSessionManager::TerminalSessionManager(ContourGuiApp& app,
         refreshTabProgress();
         scheduleTaskbarProgress();
     });
-    // Long enough to take in every notification of one save, short enough to read as immediate.
-    constexpr auto ConfigReloadCoalescing = std::chrono::milliseconds { 100 };
-    _configReloadTimer.setSingleShot(true);
-    _configReloadTimer.setInterval(ConfigReloadCoalescing);
-    connect(&_configReloadTimer, &QTimer::timeout, this, [this] {
-        if (auto const reloaded = reloadAllSessions(); !reloaded)
-            errorLog()("Failed to reload configuration. {}", reloaded.error());
-    });
+    // Two looks this far apart must find the same files: long enough to take in every write of one save,
+    // short enough to read as immediate.
+    constexpr auto ConfigLookInterval = std::chrono::milliseconds { 100 };
+    _configLookTimer.setSingleShot(true);
+    _configLookTimer.setInterval(ConfigLookInterval);
+    connect(&_configLookTimer, &QTimer::timeout, this, &TerminalSessionManager::lookAtConfigFiles);
 
     // The model allocates a fresh vtworkspace session id whenever it needs one (a new tab or a new split
     // pane). For tabs we pre-mint the id in createSessionInBackground() and hand it back here; for
@@ -627,7 +627,7 @@ TerminalSession* TerminalSessionManager::createBackingSession(
     // The lists name a tab after its pane's title, as a daemon window's do: told of a new one, they read it.
     // Emitted on the parser thread, so queued to this one.
     connect(session, &TerminalSession::titleChanged, this, [this] { notifyDirectoriesChanged(); });
-    watchConfigFile();
+    followLiveConfig();
 
     // Nor is it QML's to collect: QQmlEngine took sessions it was handed for garbage at random times, while
     // they were still in use.
@@ -2534,6 +2534,11 @@ void TerminalSessionManager::openConfigFile()
 
 std::expected<void, std::string> TerminalSessionManager::reloadAllSessions()
 {
+    // What is read now is no news to the watcher, whether it loads or not. Noted before the load, so that a
+    // save during it is.
+    if (_configWatch)
+        _configWatch->saves.noteLoaded(rewatchConfigFiles());
+
     // Read once, into a Config of its own, so a file that fails to load leaves the app's configuration
     // and every session as they were rather than half-replaced.
     auto loaded = config::tryLoadConfigFromFile(_app.config().configFile);
@@ -2545,13 +2550,19 @@ std::expected<void, std::string> TerminalSessionManager::reloadAllSessions()
                              .text = window::configReloadFailedNoticeText(loaded.error()) });
         return std::unexpected { std::move(loaded.error()) };
     }
+    applyLoadedConfig(*std::move(loaded));
+    return {};
+}
+
+void TerminalSessionManager::applyLoadedConfig(config::Config loaded)
+{
     clearNoticeInEveryWindow(window::NoticeKind::ConfigReloadFailed);
 
     // The master config first, so the app — the next new tab, and the settings page that reads it — sees
     // the new file and side files immediately. Then each live session applies it under its own profile,
     // updating the terminals.
-    auto const rowSnappingChanged = _app.config().snapToRows.value() != loaded->snapToRows.value();
-    _app.config() = *std::move(loaded);
+    auto const rowSnappingChanged = _app.config().snapToRows.value() != loaded.snapToRows.value();
+    _app.config() = std::move(loaded);
     for (auto& [id, session]: _sessionsById)
         if (session != nullptr)
             session->applyReloadedConfig(_app.config(), session->profileName());
@@ -2586,29 +2597,92 @@ std::expected<void, std::string> TerminalSessionManager::reloadAllSessions()
     scheduleProgressReveal();
     refreshTabProgress();
     scheduleTaskbarProgress();
-    return {};
+    followLiveConfig(); // the file may have switched it
 }
 
-void TerminalSessionManager::watchConfigFile()
+namespace
 {
-    if (_configFileWatcher || !_app.liveConfig())
+    /// Where the configuration's files are: this machine's disk, which is where the loader reads them,
+    /// whatever file system the app was given for everything else.
+    [[nodiscard]] core::platform::FileSystem const& configFileSystem()
+    {
+        return core::platform::NativeFileSystem::instance();
+    }
+
+    /// Adds @p configFile's paths to @p watcher, which skips those it watches already.
+    void watchConfigPaths(QFileSystemWatcher& watcher, std::filesystem::path const& configFile)
+    {
+        auto paths = QStringList {};
+        for (auto const& path: config::configPathsToWatch(configFileSystem(), configFile))
+            paths.push_back(platform::toQString(path));
+        if (!paths.isEmpty())
+            watcher.addPaths(paths);
+    }
+} // namespace
+
+void TerminalSessionManager::followLiveConfig()
+{
+    auto const& file = _app.config().configFile;
+    if (!_app.liveConfig() || file.empty())
+    {
+        _configLookTimer.stop();
+        _configWatch.reset();
+        return;
+    }
+    if (_configWatch)
+        return;
+
+    managerLog()("Enable live configuration reloading of file {}.", core::platform::normalizePath(file));
+    _configWatch = std::make_unique<ConfigWatch>(
+        config::ConfigSaveSettler { file, config::readConfigFiles(configFileSystem(), file) });
+    watchConfigPaths(_configWatch->watcher, file);
+    // Not started anew by each notification: a directory with other files in it may never be quiet.
+    auto const lookSoon = [this] {
+        if (!_configLookTimer.isActive())
+            _configLookTimer.start();
+    };
+    connect(&_configWatch->watcher, &QFileSystemWatcher::fileChanged, this, lookSoon);
+    connect(&_configWatch->watcher, &QFileSystemWatcher::directoryChanged, this, lookSoon);
+}
+
+std::optional<config::ConfigFileContents> TerminalSessionManager::rewatchConfigFiles()
+{
+    auto const& file = _app.config().configFile;
+    if (auto const files = _configWatch->watcher.files(); !files.isEmpty())
+        _configWatch->watcher.removePaths(files);
+    watchConfigPaths(_configWatch->watcher, file);
+    return config::readConfigFiles(configFileSystem(), file);
+}
+
+void TerminalSessionManager::lookAtConfigFiles()
+{
+    if (!_configWatch)
         return;
 
     auto const& file = _app.config().configFile;
-    managerLog()("Enable live configuration reloading of file {}.", core::platform::normalizePath(file));
-    _configFileWatcher = std::make_unique<QFileSystemWatcher>();
-    _configFileWatcher->addPath(platform::toQString(file));
-    connect(_configFileWatcher.get(),
-            &QFileSystemWatcher::fileChanged,
-            this,
-            &TerminalSessionManager::onConfigFileChanged);
-}
-
-void TerminalSessionManager::onConfigFileChanged(QString const& path)
-{
-    if (!_configFileWatcher->files().contains(path))
-        _configFileWatcher->addPath(path);
-    _configReloadTimer.start();
+    // A file that is new, or back after an editor replaced it, is not watched yet.
+    watchConfigPaths(_configWatch->watcher, file);
+    switch (_configWatch->saves.look(config::readConfigFiles(configFileSystem(), file)))
+    {
+        case config::ConfigSaveStep::Rest: return;
+        case config::ConfigSaveStep::LookAgain: _configLookTimer.start(); return;
+        case config::ConfigSaveStep::TryLoad: {
+            // Not without contour.yml: loading would write the default one.
+            if (auto contents = rewatchConfigFiles())
+                if (auto loaded = config::tryLoadConfigFromFile(file))
+                {
+                    _configWatch->saves.noteLoaded(std::move(contents));
+                    applyLoadedConfig(*std::move(loaded));
+                    return;
+                }
+            _configLookTimer.start();
+            return;
+        }
+        case config::ConfigSaveStep::Load:
+            if (auto const reloaded = reloadAllSessions(); !reloaded)
+                errorLog()("Failed to reload configuration. {}", reloaded.error());
+            return;
+    }
 }
 
 void TerminalSessionManager::openContextMenu(TerminalSession* acting)

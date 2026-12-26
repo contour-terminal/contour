@@ -374,10 +374,9 @@ constexpr StringLiteral TabBarPositionConfig {
 
 constexpr StringLiteral TabBarVisibilityConfig {
     "{comment} When the GUI tab strip (tab bar) is shown (ignore-case):\n"
-    "{comment}   Always   = always show the tab strip (the classic default).\n"
+    "{comment}   Always   = always show the tab strip (default).\n"
     "{comment}   Never    = never show the tab strip.\n"
-    "{comment}   Multiple = show the tab strip only when the window has more than one tab (the\n"
-    "{comment}              native2026 default).\n"
+    "{comment}   Multiple = show the tab strip only when the window has more than one tab.\n"
     "tab_bar_visibility: {}\n"
     "\n"
 };
@@ -385,17 +384,16 @@ constexpr StringLiteral TabBarVisibilityConfig {
 constexpr StringLiteral TabPlacementConfig {
     "{comment} Where the window's tabs live (ignore-case):\n"
     "{comment}   Top     = in the tab strip (the classic default).\n"
-    "{comment}   Sidebar = as rows of the workspace sidebar, under their workspace (the native2026\n"
-    "{comment}             default).\n"
+    "{comment}   Sidebar = as rows of the workspace sidebar, under their workspace; in the title bar\n"
+    "{comment}             while the sidebar is hidden (the native2026 default).\n"
     "tab_placement: {}\n"
     "\n"
 };
 
 constexpr StringLiteral SidebarConfig {
     "sidebar:\n"
-    "    {comment} Whether the workspace sidebar starts shown: false for the classic defaults, true\n"
-    "    {comment} for the native2026 ones. What you last chose in a window is remembered and wins over\n"
-    "    {comment} this.\n"
+    "    {comment} Whether the workspace sidebar starts shown (default: false). The ToggleSidebar action\n"
+    "    {comment} opens it. What you last chose in a window is remembered and wins over this.\n"
     "    visible: {}\n"
     "    {comment} The sidebar's starting width, in logical pixels (in cells under ui_style: terminal),\n"
     "    {comment} kept within the bounds of the chrome style. Omit this setting or use null for the\n"
@@ -1243,8 +1241,9 @@ constexpr StringLiteral FrozenDecModeWeb {
 };
 
 constexpr StringLiteral LiveConfig {
-    "{comment} Determines whether the instance is reloading the configuration files "
-    "whenever it is changing or not.\n"
+    "{comment} Whether this file, and settings.yml, profiles/, colorschemes/ and hosts/ beside it, are\n"
+    "{comment} reloaded by themselves when they are saved: true for the native2026 defaults, false for the\n"
+    "{comment} classic ones. A file with an error leaves the settings as they were, and a notice says so.\n"
     "live_config: {}\n"
     "\n"
 };
@@ -1255,10 +1254,12 @@ constexpr StringLiteral DefaultsEditionConfig {
     "{comment}   classic    = the defaults of every release before the 2026 redesign. A file without\n"
     "{comment}                this key is read as classic.\n"
     "{comment}   native2026 = the 2026 redesign's defaults: JetBrains Mono (Cascadia Mono on Windows),\n"
-    "{comment}                a 100x30 page with margins, the contour-dark/contour-light schemes, a\n"
-    "{comment}                silent bell, 10000 lines of scrollback, a tab bar shown for two or\n"
-    "{comment}                more tabs, a scrollbar that follows the system's setting\n"
-    "{comment}                (scrollbar.mode: system), a link's target shown only while the\n"
+    "{comment}                a 120x30 page with margins, the contour-dark/contour-light schemes, a\n"
+    "{comment}                silent bell, 10000 lines of scrollback, a configuration reloaded\n"
+    "{comment}                when it is saved (live_config: true), a scrollbar that follows the\n"
+    "{comment}                system's setting (scrollbar.mode: system), tabs that move into the\n"
+    "{comment}                workspace sidebar while it is open (tab_placement: sidebar),\n"
+    "{comment}                a link's target shown only while the\n"
     "{comment}                follow modifier is held (hyperlink_hover_tooltip: false) and\n"
     "{comment}                chrome that follows the terminal background\n"
     "{comment}                (theme: terminal; classic follows the OS).\n"
@@ -1471,6 +1472,9 @@ constexpr StringLiteral ProfilesConfig {
     "{comment}\n"
     "{comment} Dominates how your terminal visually looks like. You will need at least one terminal "
     "profile.\n"
+    "{comment}\n"
+    "{comment} The settings window never changes this file. What it saves for a profile is in\n"
+    "{comment} profiles/<name>.yml beside it, and is used instead of the profile of that name here.\n"
     "profiles:\n"
     "\n"
 };
@@ -2533,10 +2537,12 @@ constexpr StringLiteral DefaultsEditionWeb {
     "setting the file does not spell out keeps the value it had when the file was written. `classic` is "
     "the defaults of every release before the 2026 redesign, and is what a file without the key gets. "
     "`native2026` is the redesign's: JetBrains Mono (Cascadia Mono on Windows) at 13pt on macOS and 12pt "
-    "elsewhere, a 100x30 page with 8x6 margins, the `contour-dark`/`contour-light` color schemes, the "
-    "status line without hard-coded colors, a silent bell, 10000 lines of scrollback, a steady block "
-    "cursor, links decorated while the follow modifier (Command on macOS) is held, unfocused panes dimmed, "
-    "a tab bar shown only for two or more tabs, a scrollbar that follows the system's scroll bar setting "
+    "elsewhere, a 120x30 page with 8x6 margins, the `contour-dark`/`contour-light` color schemes, the "
+    "status line without hard-coded colors, a silent bell, 10000 lines of scrollback, "
+    "links decorated while the follow modifier (Command on macOS) is held, unfocused panes dimmed, "
+    "configuration files reloaded when they are saved (`live_config: true`), tabs that move into the "
+    "workspace sidebar while it is open (`tab_placement: sidebar`), a scrollbar that follows the system's "
+    "scroll bar setting "
     "(`scrollbar.mode: system`, where `classic` always shows it), a hovered link's target shown only while "
     "the follow modifier is held (`hyperlink_hover_tooltip: false`), and GUI chrome that follows the "
     "terminal background (`theme: terminal`, where `classic` follows the OS). Under `native2026` `colors: "
@@ -2693,8 +2699,13 @@ constexpr StringLiteral OnMouseSelectionWeb {
     "`None`, `CopyToClipboard`, and `CopyToSelectionClipboard`."
 };
 
-constexpr StringLiteral LiveWeb { "option determines whether the instance should reload the configuration "
-                                  "files whenever they change. The default value is `false`." };
+constexpr StringLiteral LiveWeb {
+    "option determines whether Contour reloads the configuration by itself when `contour.yml`, or "
+    "`settings.yml`, `profiles/`, `colorschemes/` or `hosts/` beside it, is saved. A file with an error "
+    "leaves the settings as they were, and a notice says what is wrong until a later save loads. The default "
+    "value is `true` under `defaults_edition: native2026` and `false` under `classic`. With `false`, the "
+    "`ReloadConfig` action reloads it."
+};
 
 constexpr StringLiteral ImagesWeb {
     "section contains configuration options related to inline images. It includes options like "
@@ -3105,7 +3116,8 @@ constexpr StringLiteral TabPlacementWeb {
     "- `Top` — the tabs are in the tab strip, at the edge `tab_bar_position` names. This is the `classic` "
     "default.\n"
     "- `Sidebar` — the tabs are rows of the workspace sidebar, under their workspace, and the tab strip "
-    "gives way to a breadcrumb. This is the `native2026` default.\n"
+    "gives way to a breadcrumb. While the sidebar is hidden, the tabs are in the title bar. This is the "
+    "`native2026` default.\n"
     "\n"
 };
 
@@ -3115,16 +3127,15 @@ constexpr StringLiteral SidebarWeb {
     "\n"
     "``` yaml\n"
     "sidebar:\n"
-    "  visible: true\n"
+    "  visible: false\n"
     "  width: null\n"
     "  tab_color: tint\n"
     "  workspace_color: tint\n"
     "  row_spacing: comfortable\n"
     "```\n"
     "\n"
-    "- `visible`: Whether the sidebar starts shown. This is `false` for the "
-    "`classic` defaults and `true` for the `native2026` ones. What you last chose in a window is "
-    "remembered, and wins over this.\n"
+    "- `visible`: Whether the sidebar starts shown. This is `false` by default; the `ToggleSidebar` action "
+    "opens it. What you last chose in a window is remembered, and wins over this.\n"
     "- `width`: The sidebar's starting width in logical pixels, or in cells "
     "under `ui_style: terminal`, kept within the bounds of the chrome style; a width dragged in a window is "
     "remembered likewise. Omit it or use `null` for the style's own width.\n"
@@ -3246,10 +3257,10 @@ constexpr StringLiteral TabBarVisibilityWeb {
     "\n"
     "Selects when the GUI tab strip (tab bar) is shown. Valid values (ignore-case):\n"
     "\n"
-    "- `Always` — the tab strip is always shown. This is the `classic` default.\n"
+    "- `Always` — the tab strip is always shown. This is the default.\n"
     "- `Never` — the tab strip is never shown.\n"
     "- `Multiple` — the tab strip is shown only when the window has more than one tab, and hidden while a "
-    "single tab remains. This is the `native2026` default.\n"
+    "single tab remains.\n"
     "\n"
 };
 

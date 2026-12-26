@@ -1741,6 +1741,8 @@ if(CONTOUR_TESTING)
         config/DaemonSettings_test.cpp
         config/QuickTerminalConfig_test.cpp
         config/DesktopButtonLayout_test.cpp
+        config/ConfigSaveSettler_test.cpp
+        config/GeneratedProfile_test.cpp
         config/GlobalOverrides_test.cpp
         config/GuiConfigStore_test.cpp
         config/SettingsEditSession_test.cpp

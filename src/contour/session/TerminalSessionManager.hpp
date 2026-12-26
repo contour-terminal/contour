@@ -3,6 +3,7 @@
 #include <contour/command/CommandHistory.hpp>
 #include <contour/command/CommandHistoryStore.hpp>
 #include <contour/config/ChromeTokenGroups.hpp>
+#include <contour/config/ConfigSaveSettler.hpp>
 #include <contour/config/LayoutStore.hpp>
 #include <contour/config/ScrollBarMode.hpp>
 #include <contour/config/ShellKind.hpp>
@@ -617,8 +618,8 @@ class TerminalSessionManager: public QObject, public vtworkspace::ModelEvents
 
     /// Re-reads the master configuration from disk once (picking up any GUI side-file changes) into
     /// the app's configuration -- what the next new tab is built from -- and pushes it to every live
-    /// session, each under its own profile. Every reload goes through here: the settings page's
-    /// Save/Delete, the live_config file watcher, and the ReloadConfig and ResetConfig actions.
+    /// session, each under its own profile. For the settings page's Save/Delete, the ReloadConfig and
+    /// ResetConfig actions, and a file live_config found saved with an error: it says why in every window.
     /// @return Why the file could not be read; the app's configuration and the sessions are then
     ///         left as they were.
     [[nodiscard]] std::expected<void, std::string> reloadAllSessions();
@@ -2082,15 +2083,23 @@ class TerminalSessionManager: public QObject, public vtworkspace::ModelEvents
                                std::optional<vtpty::Process::ExecInfo> const& command,
                                SessionRole role);
 
-    /// Starts watching the configuration file when live_config asks for it; called as sessions are
-    /// created, because the file is not loaded yet when the manager is constructed. One watcher for
-    /// the whole app, so a save is read once rather than once per session.
-    void watchConfigFile();
+    /// Starts or stops watching the configuration's files, as live_config asks; called as sessions are
+    /// created, because the file is not loaded yet when the manager is constructed, and after a reload.
+    /// One watcher for the whole app, so a save is read once rather than once per session.
+    void followLiveConfig();
 
-    /// The watcher's change notification: watches the path again (an editor that saves by replacing
-    /// the file makes the watcher drop it) and schedules one reload.
-    /// @param path The file that changed.
-    void onConfigFileChanged(QString const& path);
+    /// One look at the configuration's files after a change was notified: loads them once their save is
+    /// finished (config::ConfigSaveSettler), or looks again shortly.
+    void lookAtConfigFiles();
+
+    /// Watches the configuration's files from anew, then reads them. The watcher may still follow a file
+    /// that an editor moved away and replaced. Only while _configWatch is there.
+    /// @return What the files hold.
+    [[nodiscard]] std::optional<config::ConfigFileContents> rewatchConfigFiles();
+
+    /// Makes @p loaded the app's configuration and gives it to every session and window.
+    /// @param loaded The configuration just read.
+    void applyLoadedConfig(config::Config loaded);
 
     /// Closes @p window if a tab transplant just emptied it — an empty window (no tabs) is not a valid
     /// state. Called after a cross-window tab move; MUST run after the transplant so removeWindow (via
@@ -2613,11 +2622,19 @@ class TerminalSessionManager: public QObject, public vtworkspace::ModelEvents
     /// done in the constructor because the configured capacity is not known that early — see there.
     bool _commandHistoryLoaded = false;
     std::chrono::seconds _earlyExitThreshold;
-    /// The live_config watcher, created by watchConfigFile() once the configuration is loaded.
-    std::unique_ptr<QFileSystemWatcher> _configFileWatcher;
-    /// Coalesces the change notifications of one save -- an editor writing in steps, and platforms
-    /// that report a write as several changes -- into one reload.
-    QTimer _configReloadTimer;
+    /// What live_config needs: who notifies of a change, and when a changed file is ready to be loaded.
+    struct ConfigWatch
+    {
+        QFileSystemWatcher watcher;
+        config::ConfigSaveSettler saves;
+
+        /// @param settler The settler, which knows what the configuration in use was loaded from.
+        explicit ConfigWatch(config::ConfigSaveSettler settler): saves { std::move(settler) } {}
+    };
+    /// There while live_config is on. @see followLiveConfig
+    std::unique_ptr<ConfigWatch> _configWatch;
+    /// Runs lookAtConfigFiles() after a change notification, and again while a save is under way.
+    QTimer _configLookTimer;
     // The process-wide "focused display". Session->display ownership lives on the pane tree; this is only
     // The single session that currently holds terminal (VT) focus across all windows, or nullptr.
     // setFocusedSession() is the only mutator that NOTIFIES (the symmetric focus-out/focus-in pair);

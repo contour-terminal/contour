@@ -4,7 +4,9 @@
 #include <contour/config/ConfigDocumentation.hpp>
 #include <contour/config/ConfigReader.hpp>
 #include <contour/config/FileOpenerTemplate.hpp>
+#include <contour/config/GeneratedProfile.hpp>
 #include <contour/config/GlobalOverrides.hpp>
+#include <contour/config/GuiConfigStore.hpp>
 #include <contour/config/HostUrl.hpp>
 #include <contour/config/ModifierNames.hpp>
 #include <contour/config/ProfileEnvironment.hpp>
@@ -165,12 +167,13 @@ namespace
                                 vtbackend::ScrollbarMarkSource::Commands,
                                 vtbackend::ScrollbarMarkSource::Running,
                                 vtbackend::ScrollbarMarkSource::UserMarks },
+            .liveConfig = false,
         },
         EditionDefaults {
             .edition = DefaultsEdition::Native2026,
             .fontFamily = Native2026FontFamily,
             .fontSize = Native2026FontSize,
-            .terminalSize = { .lines = vtbackend::LineCount(30), .columns = vtbackend::ColumnCount(100) },
+            .terminalSize = { .lines = vtbackend::LineCount(30), .columns = vtbackend::ColumnCount(120) },
             .margins = { .horizontal = HorizontalMargin { 8u }, .vertical = VerticalMargin { 6u } },
             .statusLine = Native2026IndicatorTemplate,
             .linkDecoration = vtbackend::LinkDecorationMode::Modifier,
@@ -182,7 +185,9 @@ namespace
             .darkColorScheme = "contour-dark",
             .lightColorScheme = "contour-light",
             .tabBarVisibility = TabBarVisibility::Always,
-            .sidebarVisibility = SidebarVisibility::Shown,
+            // Closed at first, although the tabs live in it: a first window with one shell needs no list of
+            // workspaces, and while the sidebar is hidden the title band holds the tabs.
+            .sidebarVisibility = SidebarVisibility::Hidden,
             .tabPlacement = TabPlacement::Sidebar,
             .theme = GuiTheme::Terminal,
             .chromeDensity = ChromeDensity::Comfortable,
@@ -194,6 +199,7 @@ namespace
             .scrollBarMarks = { vtbackend::ScrollbarMarkSource::Failures,
                                 vtbackend::ScrollbarMarkSource::Running,
                                 vtbackend::ScrollbarMarkSource::SearchMatches },
+            .liveConfig = true,
         },
     };
 
@@ -1342,6 +1348,36 @@ void compareEntries(Config& config, auto const& output)
     }
 }
 
+/// Where profile @p name comes from, before the side files are merged.
+/// @param document contour.yml's document.
+/// @param name     The profile's name.
+/// @param loaded   The profile as loaded.
+/// @return MainConfig for one the user maintains in contour.yml, Generated for one Contour generated there or
+///         one contour.yml does not define, and Builtin where the document cannot say: it is empty or did not
+///         parse, and may hold a profile written by hand.
+[[nodiscard]] static SettingsOrigin mainProfileOrigin(YAML::Node const& document,
+                                                      std::string const& name,
+                                                      TerminalProfile const& loaded)
+{
+    if (!document.IsMap())
+        return SettingsOrigin::Builtin;
+    auto const profiles = document["profiles"];
+    if (!profiles || profiles.IsNull())
+        return SettingsOrigin::Generated;
+    if (!profiles.IsMap())
+        return SettingsOrigin::Builtin;
+    auto const stated = profiles[name];
+    if (!stated)
+        return SettingsOrigin::Generated;
+
+    // The edition the file itself states: settings.yml may have switched the one in effect.
+    auto const edition = document[std::string { DefaultsEditionKey }];
+    auto const writtenFor = edition && edition.IsScalar()
+                                ? configEnumFromToken<DefaultsEdition>(edition.Scalar())
+                                : std::optional<DefaultsEdition> {};
+    return statedProfileOrigin(name, stated, loaded, writtenFor.value_or(DefaultsEdition::Classic));
+}
+
 /// Records the provenance of every profile and color scheme the main parse produced, so that anything
 /// the GUI side-file scan adds on top is distinguishable as GUI-owned (and therefore editable in the
 /// settings page) from the hand-maintained inline entries, which stay read-only there.
@@ -1349,8 +1385,9 @@ void compareEntries(Config& config, auto const& output)
 /// @param reader The reader that parsed contour.yml; its @c doc supplies the inline `color_schemes:` node.
 static void recordMainConfigOrigins(Config& config, YAMLConfigReader const& reader)
 {
-    for (auto const& [name, _]: config.profiles.value())
-        config.profileOrigins.emplace(name, SettingsOrigin::MainConfig);
+    for (auto const& [name, profile]: config.profiles.value())
+        config.profileOrigins.emplace(name, mainProfileOrigin(reader.doc, name, profile));
+    config.profileOriginsWithoutSideFiles = config.profileOrigins;
     for (auto const& [name, _]: config.hosts.value())
         config.hostOrigins.emplace(name, SettingsOrigin::MainConfig);
     for (auto const& [name, _]: config.colorschemes.value())
@@ -1526,6 +1563,13 @@ static Config sideFileHostsOf(fs::path const& configFile)
     return config;
 }
 
+bool hasUnusedProfileSideFile(Config const& config, std::string const& name)
+{
+    auto const origin = config.profileOrigins.find(name);
+    return config.loadedSideFiles.contains(displayPathOf(profileFile(name)))
+           && (origin == config.profileOrigins.end() || origin->second != SettingsOrigin::SideFile);
+}
+
 /// Merges the GUI-managed side files over the just-parsed configuration, mirroring the layouts.yml
 /// merge: the freshest (GUI) content wins, and a broken file is logged and skipped rather than taking
 /// the whole configuration down. Color scheme side files (colorschemes/<name>.yml) are already
@@ -1555,7 +1599,20 @@ static void mergeGuiManagedSideFiles(Config& config, YAMLConfigReader& reader)
             reader.readSideFile(path, root, [&]() { reader.loadProfileBody(root, profile, name); });
             config.profiles.value()[name] = std::move(profile);
             config.profileOrigins[name] = SettingsOrigin::SideFile;
+            if (auto const inMain = config.profileOriginsWithoutSideFiles.find(name);
+                inMain != config.profileOriginsWithoutSideFiles.end()
+                && inMain->second == SettingsOrigin::MainConfig)
+                configLog()("Profile '{}' is defined in {} too; {} is used.",
+                            name,
+                            core::pathToUtf8(config.configFile),
+                            core::pathToUtf8(path));
         });
+
+    // A side file that is there and was not used -- it does not parse -- is one the user has yet to fix.
+    // Editing the profile would write over it.
+    for (auto& [name, origin]: config.profileOrigins)
+        if (origin == SettingsOrigin::Generated && hasUnusedProfileSideFile(config, name))
+            origin = SettingsOrigin::Builtin;
 
     mergeHostSideFiles(config, reader);
 
@@ -1630,20 +1687,18 @@ IndicatorConfig indicatorForEdition(IndicatorConfig spelled, DefaultsEdition wri
 /// once settings.yml switches it ("Use New"): contour.yml is never rewritten, so what it spells as its own
 /// edition's default would otherwise keep that default (@see indicatorForEdition). Runs before the side
 /// files merge, so a side-file profile inherits the default profile's template as adopted.
-/// @param config The configuration just read from contour.yml, its origins recorded.
+/// @param config The configuration just read from contour.yml.
 static void adoptSwitchedEdition(Config& config)
 {
     auto const writtenFor = config.defaultsEditionSources.mainFile.value_or(DefaultsEdition::Classic);
     if (!config.defaultsEditionSources.settingsFile || writtenFor == config.defaultsEdition)
         return;
-    for (auto& [name, profile]: config.profiles.value())
-        if (config.profileOrigins[name] == SettingsOrigin::MainConfig)
-        {
-            auto statusLine = profile.statusLine.value();
-            statusLine.indicator =
-                indicatorForEdition(statusLine.indicator, writtenFor, config.defaultsEdition);
-            profile.statusLine = statusLine;
-        }
+    for (auto& [_, profile]: config.profiles.value())
+    {
+        auto statusLine = profile.statusLine.value();
+        statusLine.indicator = indicatorForEdition(statusLine.indicator, writtenFor, config.defaultsEdition);
+        profile.statusLine = statusLine;
+    }
 }
 
 /**
@@ -1668,6 +1723,7 @@ void loadConfigFromFile(Config& config, fs::path const& fileName)
     config.hosts.value().clear();
     config.sshDefaultTerm = std::string {};
     config.profileOrigins.clear();
+    config.profileOriginsWithoutSideFiles.clear();
     config.colorSchemeOrigins.clear();
     config.hostOrigins.clear();
     config.loadedSideFiles.clear();
@@ -3039,14 +3095,14 @@ void YAMLConfigReader::loadFromEntry(YAML::Node const& node,
             for (auto const& modeNode: frozenDecModes)
             {
                 auto const modeNumber = std::stoi(modeNode.first.as<string>());
-                if (!vtbackend::isValidDECMode(modeNumber))
+                auto const mode = vtbackend::fromDECModeNum(static_cast<unsigned>(modeNumber));
+                if (!mode)
                 {
                     logger()("Invalid frozen_dec_modes entry: {} (Invalid DEC mode number).", modeNumber);
                     continue;
                 }
-                auto const mode = static_cast<vtbackend::DECMode>(modeNumber);
                 auto const frozenState = modeNode.second.as<bool>();
-                where[mode] = frozenState;
+                where[*mode] = frozenState;
             }
         }
         else
@@ -6236,7 +6292,8 @@ static std::string createForGlobal(Config const& c)
 /// @p writer. The single source of truth for profile serialization, shared by createForProfile
 /// (which wraps it in `profiles:`/name scopes) and createForSingleProfile (which emits it bare for a
 /// profiles/<name>.yml side file). Because it is a reflection walk, a newly-added profile field is
-/// serialized here automatically — there is nothing to hand-list.
+/// serialized here automatically — there is nothing to hand-list, but for a key whose documentation
+/// is all a generated contour.yml holds of it: emitProfileYaml() states those.
 /// @param writer The writer providing indentation and value formatting.
 /// @param doc The output buffer to append to.
 /// @param profile The profile to serialize.
@@ -6612,7 +6669,21 @@ std::string createString(Config const& c)
 
 std::string emitProfileYaml(TerminalProfile const& profile)
 {
-    return createForSingleProfile<YAMLConfigWriter>(profile);
+    // The keys a generated contour.yml only documents. A side file states them: left out, the default
+    // profile's values would replace the profile's own.
+    auto yaml = YAML::Emitter {};
+    yaml << YAML::BeginMap;
+    yaml << YAML::Key << "wm_class" << YAML::Value << YAML::DoubleQuoted << profile.wmClass.value();
+    yaml << YAML::Key << "tab_label" << YAML::Value << YAML::DoubleQuoted << profile.tabLabel.value();
+    if (!profile.frozenDecModes.value().empty())
+    {
+        yaml << YAML::Key << "frozen_dec_modes" << YAML::Value << YAML::BeginMap;
+        for (auto const& [mode, frozen]: profile.frozenDecModes.value())
+            yaml << YAML::Key << vtbackend::toDECModeNum(mode) << YAML::Value << frozen;
+        yaml << YAML::EndMap;
+    }
+    yaml << YAML::EndMap;
+    return std::format("{}\n{}\n", createForSingleProfile<YAMLConfigWriter>(profile), yaml.c_str());
 }
 
 std::string emitColorSchemeYaml(vtbackend::ColorPalette const& palette)

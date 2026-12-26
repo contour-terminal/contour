@@ -19,6 +19,7 @@ using contour::config::guiSettingsFile;
 using contour::config::hostFile;
 using contour::config::profileFile;
 using contour::config::relativePathOf;
+using contour::config::sideFileDirectoryOf;
 using contour::config::SideFileKind;
 using vthost::testing::FaultOp;
 using vthost::testing::FaultyFileSystem;
@@ -47,6 +48,14 @@ TEST_CASE("GuiConfigStore: each kind of side file has its path", "[guiconfigstor
     CHECK(relativePathOf(colorSchemeFile("Contour Dark"))
           == std::filesystem::path { "colorschemes" } / "Contour Dark.yml");
     CHECK(relativePathOf(hostFile("starfive")) == std::filesystem::path { "hosts" } / "starfive.yml");
+}
+
+TEST_CASE("GuiConfigStore: each kind of side file has its directory", "[guiconfigstore]")
+{
+    CHECK(sideFileDirectoryOf(SideFileKind::GuiSettings).empty());
+    CHECK(sideFileDirectoryOf(SideFileKind::Profile) == std::filesystem::path { "profiles" });
+    CHECK(sideFileDirectoryOf(SideFileKind::ColorScheme) == std::filesystem::path { "colorschemes" });
+    CHECK(sideFileDirectoryOf(SideFileKind::Host) == std::filesystem::path { "hosts" });
 }
 
 TEST_CASE("FileGuiConfigStore: a write creates profiles/ and reads back", "[guiconfigstore]")
