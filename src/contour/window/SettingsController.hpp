@@ -84,8 +84,9 @@ struct SettingsControllerServices
 /// and of `settings.yml`, and every change stages the draft's whole side file in one
 /// config::SettingsEditSession, which writes it SettingsSaveDebounce later and reloads the configuration.
 /// "Revert Changes" puts back every side file as it was when the session first touched it. It NEVER writes
-/// the hand-maintained `contour.yml`; profiles and schemes defined there are surfaced read-only (see
-/// @ref SettingsOrigin) and offer "Duplicate to Edit".
+/// `contour.yml`; profiles and schemes the user maintains there are surfaced read-only (see
+/// @ref SettingsOrigin) and offer "Duplicate to Edit". A profile Contour generated there is edited like one
+/// of Settings' own: the first edit writes its side file, which is what loads from then on.
 ///
 /// The drafts are re-seeded only when the user opens another entity, when a write failed, when the file
 /// changed outside Settings, and on Revert; refresh() rebuilds the lists alone.
@@ -107,7 +108,9 @@ class SettingsController: public QObject
     Q_PROPERTY(QString linkGesture READ linkGesture NOTIFY changed)
 
     /// The profiles the page lists: one QVariantMap per profile
-    /// { name, origin ("main"|"side"|"builtin"), editable (bool), isDefault (bool) }.
+    /// { name, origin ("main"|"side"|"builtin"|"generated"), editable (bool), isDefault (bool), notice (what
+    /// its page says of its files, "" for nothing), remainsWhenDeleted (bool), canTakeOver (bool: whether
+    /// "Edit in Settings" is offered) }.
     Q_PROPERTY(QVariantList profiles READ profiles NOTIFY changed)
 
     /// The color schemes the page lists: one QVariantMap per scheme { name, editable (bool) }.
@@ -360,14 +363,21 @@ class SettingsController: public QObject
     /// opens it: "Duplicate to Edit".
     /// @return The new profile's name, or why there is none.
     [[nodiscard]] std::expected<QString, config::SettingsError> duplicateProfile(QString const& name);
+    /// Writes profile @p name, which contour.yml defines, as it is to its side file, and opens it for
+    /// editing: "Edit in Settings". The side file is what loads from then on; contour.yml keeps its own
+    /// version.
+    /// @return Why it was not done, if it was not.
+    [[nodiscard]] std::expected<void, config::SettingsError> takeOverProfile(QString const& name);
     /// Writes a new side-file profile "New Profile" ("New Profile 2", … when taken) seeded from the default
     /// profile, and opens it.
     /// @return The new profile's name, or why there is none.
     [[nodiscard]] std::expected<QString, config::SettingsError> createProfile();
-    /// Removes profile @p name's side file. Side-file profiles only.
+    /// Removes profile @p name's side file. Side-file profiles only. One that contour.yml defines too, or
+    /// that Contour always has, is then what it is without the side file, and stays open.
     [[nodiscard]] std::expected<void, config::SettingsError> deleteProfile(QString const& name);
     /// Renames a GUI-created profile's side file from @p oldName to @p newName, moving the default-profile
-    /// pointer and the open draft with it. Side-file profiles only.
+    /// pointer and the open draft with it. Side-file profiles only, and none there is without its side file:
+    /// that would stay behind under the old name.
     [[nodiscard]] std::expected<void, config::SettingsError> renameProfile(QString const& oldName,
                                                                            QString const& newName);
     /// Sets the default profile (settings.yml, overriding contour.yml).
@@ -377,6 +387,8 @@ class SettingsController: public QObject
     Q_INVOKABLE void commitProfileField(QString const& key, QVariant const& value);
     /// The page's "Duplicate to Edit": duplicateProfile, a failure reported through errorOccurred.
     Q_INVOKABLE void duplicate(QString const& name);
+    /// The page's "Edit in Settings": takeOverProfile, a failure reported through errorOccurred.
+    Q_INVOKABLE void editInSettings(QString const& name);
     /// The page's "+": createProfile, a failure reported through errorOccurred.
     Q_INVOKABLE void addProfile();
     /// The page's Delete: deleteProfile, a failure reported through errorOccurred.
@@ -652,6 +664,15 @@ class SettingsController: public QObject
 
     /// The origin of @p name among the current profiles, defaulting to Builtin if unknown.
     [[nodiscard]] config::SettingsOrigin profileOrigin(std::string const& name) const;
+    /// The origin profile @p name has without its side file; nullopt when there is no such profile then.
+    [[nodiscard]] std::optional<config::SettingsOrigin> profileOriginWithoutSideFile(
+        std::string const& name) const;
+    /// Whether takeOverProfile() can take profile @p name over: contour.yml defines it, and no side file of
+    /// its name is there -- one that does not parse would be written over.
+    [[nodiscard]] std::expected<void, config::SettingsError> canTakeOver(std::string const& name) const;
+    /// What profile @p name's page says of the files that define it, when one of them is not in effect.
+    /// @return The sentence; empty for nothing to say.
+    [[nodiscard]] QString profileNotice(std::string const& name) const;
     /// Whether a GUI-owned side file @c colorschemes/<name>.yml exists, as the store reads it. This is the
     /// editability ground truth the color-scheme list uses: only such schemes can be edited, renamed or
     /// deleted.
@@ -756,7 +777,8 @@ class SettingsController: public QObject
     /// @p file's bytes as the configuration in effect loaded them; nullopt when it loaded none.
     [[nodiscard]] std::optional<std::string> loadedBytesOf(config::SideFile const& file) const;
     /// Re-seeds each open editable draft whose side file a reload read anew, while nothing is pending for it:
-    /// a change made outside Settings and reloaded is what the page shows and what the session saw.
+    /// a change made outside Settings and reloaded is what the page shows and what the session saw. So is a
+    /// profile that a reload made editable, or read-only.
     void followReloadedDrafts();
     /// The side-file profiles whose spelled status line follows a switch of the defaults to @p now
     /// (config::indicatorForEdition), as the files to stage with the switch; the open draft follows too.

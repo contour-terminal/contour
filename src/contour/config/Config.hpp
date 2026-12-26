@@ -1370,10 +1370,14 @@ struct Config
 
     /// Runtime-only provenance of each entry in @ref profiles / @ref colorschemes, populated by the
     /// loader (never serialized). The GUI consults these to gate editability: a name absent from the
-    /// map, or mapped to anything other than SettingsOrigin::SideFile, is read-only in the settings page.
+    /// map, or mapped to anything other than SettingsOrigin::SideFile or SettingsOrigin::Generated, is
+    /// read-only in the settings page.
     /// @{
     std::unordered_map<std::string, SettingsOrigin> profileOrigins {};
     std::unordered_map<std::string, SettingsOrigin> colorSchemeOrigins {};
+    /// The origins of the profiles there are without the `profiles/<name>.yml` side files: what is in effect
+    /// again once a side file of the same name is gone.
+    std::unordered_map<std::string, SettingsOrigin> profileOriginsWithoutSideFiles {};
     /// The same for each entry of @ref hosts: MainConfig for `hosts:` of contour.yml (or a file it includes),
     /// SideFile for a `hosts/<name>.yml` Settings wrote.
     std::unordered_map<std::string, SettingsOrigin> hostOrigins {};
@@ -1762,11 +1766,18 @@ std::expected<std::unordered_map<std::string, Layout>, std::string> loadLayoutsF
 /// @return The file name, without a directory.
 [[nodiscard]] std::filesystem::path sideFileName(std::string_view name);
 
+/// Whether `profiles/<name>.yml` is there and not in effect, because it cannot be read or does not parse.
+/// Saving the profile would write over a file the user has yet to fix.
+/// @param config A loaded configuration.
+/// @param name   The profile's name.
+[[nodiscard]] bool hasUnusedProfileSideFile(Config const& config, std::string const& name);
+
 /// Serializes a single profile's body as the exact text written to a `profiles/<name>.yml` GUI side
 /// file: a bare top-level map of the profile's fields (no `profiles:`/name wrapper), so the same
 /// reader that parses an inline profile parses it back. Produced by the reflection-driven config
 /// writer, so every profile field serializes here identically to how it appears in contour.yml and is
-/// covered without hand-listing.
+/// covered without hand-listing. The keys a generated contour.yml only documents (wm_class, tab_label,
+/// frozen_dec_modes) are stated here as well.
 /// @param profile The profile to serialize.
 /// @return The complete YAML document text for the side file.
 [[nodiscard]] std::string emitProfileYaml(TerminalProfile const& profile);

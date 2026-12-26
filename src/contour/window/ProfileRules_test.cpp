@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstddef>
+#include <optional>
 #include <ranges>
 #include <set>
 #include <string>
@@ -30,8 +31,9 @@ namespace
     return profileActionRule(editability).actions.at(static_cast<std::size_t>(action));
 }
 
-constexpr auto AllOrigins =
-    std::array { SettingsOrigin::Builtin, SettingsOrigin::MainConfig, SettingsOrigin::SideFile };
+constexpr auto AllOrigins = std::array {
+    SettingsOrigin::Builtin, SettingsOrigin::MainConfig, SettingsOrigin::SideFile, SettingsOrigin::Generated
+};
 } // namespace
 
 TEST_CASE("ProfileRules: the read-only profile rules", "[profilerules]")
@@ -43,6 +45,36 @@ TEST_CASE("ProfileRules: the read-only profile rules", "[profilerules]")
         for (auto const index: std::views::iota(std::size_t { 0 }, ProfileActionCount))
             CHECK(availabilityOf(editability, static_cast<ProfileAction>(index))
                   == ActionAvailability::Offered);
+        CHECK(profileActionRule(editability).banner.empty());
+    }
+
+    SECTION("a side file over another profile of its name cannot be renamed")
+    {
+        for (auto const hidden: { SettingsOrigin::MainConfig, SettingsOrigin::Generated })
+        {
+            auto const editability =
+                profileEditability(SettingsOrigin::SideFile, hidden, SettingsEditability::Editable);
+            CHECK(editability == ProfileEditability::Overriding);
+            CHECK(availabilityOf(editability, ProfileAction::Edit) == ActionAvailability::Offered);
+            CHECK(availabilityOf(editability, ProfileAction::Rename) == ActionAvailability::Withheld);
+            CHECK(availabilityOf(editability, ProfileAction::Delete) == ActionAvailability::Offered);
+        }
+        CHECK(profileEditability(SettingsOrigin::SideFile, std::nullopt, SettingsEditability::Editable)
+              == ProfileEditability::Editable);
+        CHECK(profileEditability(
+                  SettingsOrigin::SideFile, SettingsOrigin::MainConfig, SettingsEditability::Locked)
+              == ProfileEditability::Locked);
+    }
+
+    SECTION("a generated profile is editable, and has nothing to rename or delete yet")
+    {
+        auto const editability = profileEditability(SettingsOrigin::Generated, SettingsEditability::Editable);
+        CHECK(editability == ProfileEditability::Generated);
+        CHECK(availabilityOf(editability, ProfileAction::Edit) == ActionAvailability::Offered);
+        CHECK(availabilityOf(editability, ProfileAction::Duplicate) == ActionAvailability::Offered);
+        CHECK(availabilityOf(editability, ProfileAction::SetDefault) == ActionAvailability::Offered);
+        CHECK(availabilityOf(editability, ProfileAction::Rename) == ActionAvailability::Withheld);
+        CHECK(availabilityOf(editability, ProfileAction::Delete) == ActionAvailability::Withheld);
         CHECK(profileActionRule(editability).banner.empty());
     }
 

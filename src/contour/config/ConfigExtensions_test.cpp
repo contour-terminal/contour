@@ -2730,10 +2730,10 @@ profiles:
     REQUIRE(profile != nullptr);
     auto const& frozen = profile->frozenDecModes.value();
     // 25 (cursor visibility) and 2004 (bracketed paste) are valid DEC modes.
-    CHECK(frozen.at(static_cast<vtbackend::DECMode>(25)) == true);
-    CHECK(frozen.at(static_cast<vtbackend::DECMode>(2004)) == false);
+    CHECK(frozen.at(vtbackend::DECMode::VisibleCursor) == true);
+    CHECK(frozen.at(vtbackend::DECMode::BracketedPaste) == false);
     // 999999 is not a valid DEC mode: skipped, so never stored.
-    CHECK(!frozen.contains(static_cast<vtbackend::DECMode>(999999)));
+    CHECK(frozen.size() == 2);
 }
 
 TEST_CASE("Config: input_mapping match modes parse every flag arm", "[config]")

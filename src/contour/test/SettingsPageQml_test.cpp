@@ -714,6 +714,49 @@ TEST_CASE("a contour.yml profile shows its banner and disabled controls", "[cont
     CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
 }
 
+TEST_CASE("Edit in Settings makes contour.yml's own profile editable", "[contour][gui][qml][settings]")
+{
+    contour::test::QmlMessageCapture const warnings;
+    auto fx = PageFixture(OneProfile);
+    REQUIRE(fx.open("profile:main"));
+    auto* notice = fx.byName("profileNoticeBanner");
+    REQUIRE(notice != nullptr);
+    CHECK_FALSE(notice->isVisible());
+
+    auto* edit = fx.byName("editInSettingsButton");
+    REQUIRE(edit != nullptr);
+    CHECK(edit->isVisible());
+    clickButton(edit);
+    fx.scheduler->fire();
+    fx.settle();
+
+    CHECK(fx.errors.isEmpty());
+    CHECK(std::filesystem::exists(fx.configDir / "profiles" / "main.yml"));
+    CHECK(fx.page->property("currentPage").toString() == "profile:main");
+    CHECK_FALSE(fx.byName("readOnlyBanner")->isVisible());
+    CHECK(notice->isVisible());
+    CHECK(notice->property("text").toString().contains("contour.yml also defines this profile"));
+
+    // Deleting it says that the profile stays.
+    fx.page->setProperty("pendingDeleteKind", "profile");
+    fx.page->setProperty("pendingDeleteName", "main");
+    auto* dialog = fx.page->findChild<QObject*>("deleteDialog");
+    REQUIRE(dialog != nullptr);
+    CHECK(dialog->property("message").toString().contains("The profile stays"));
+    CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
+}
+
+TEST_CASE("a generated profile's page is editable and shows no banner", "[contour][gui][qml][settings]")
+{
+    contour::test::QmlMessageCapture const warnings;
+    auto fx = PageFixture("default_profile: main\n");
+    REQUIRE(fx.open("profile:main"));
+    CHECK_FALSE(fx.byName("readOnlyBanner")->isVisible());
+    CHECK_FALSE(fx.byName("profileNoticeBanner")->isVisible());
+    CHECK_FALSE(fx.controller->editingReadOnly());
+    CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
+}
+
 TEST_CASE("a locked configuration disables every control and hides Revert", "[contour][gui][qml][settings]")
 {
     contour::test::QmlMessageCapture const warnings;

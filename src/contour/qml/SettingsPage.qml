@@ -40,6 +40,10 @@ Rectangle {
     readonly property string _subpage: root._kind === "profile" && root._parts.length > 2 ? root._parts[2] : ""
     readonly property string _profileName: root._kind === "profile" ? root._parts[1] : ""
     readonly property bool _isProfilePage: root._kind === "profile"
+    // The list's row of the profile shown; null on any other page.
+    readonly property var _profileRow: (root.controller && root._isProfilePage
+                                        ? root.controller.profiles.find(row => row.name === root._profileName)
+                                        : null) ?? null
     readonly property string _hostName: root._kind === "host" ? root._parts.slice(1).join(":") : ""
     readonly property bool _isHostPage: root._kind === "host"
     readonly property var _sections: root.controller ? root.controller.sections : []
@@ -228,7 +232,9 @@ Rectangle {
         heading: qsTr("Delete “%1”").arg(root.pendingDeleteName)
         confirmText: qsTr("Delete")
         message: root.pendingDeleteKind === "profile"
-                 ? qsTr("Delete the profile “%1”? This removes its GUI side file and cannot be undone.").arg(root.pendingDeleteName)
+                 ? (root.controller && root.controller.profiles.some(row => row.name === root.pendingDeleteName && row.remainsWhenDeleted)
+                    ? qsTr("Delete what Settings saved for the profile “%1”? The profile stays, without the changes made here.").arg(root.pendingDeleteName)
+                    : qsTr("Delete the profile “%1”? This removes its GUI side file and cannot be undone.").arg(root.pendingDeleteName))
                  : root.pendingDeleteKind === "host"
                  ? qsTr("Delete the host “%1”? This removes its GUI side file and cannot be undone.").arg(root.pendingDeleteName)
                  : isLinkPattern
@@ -430,23 +436,27 @@ Rectangle {
                 text: root._locked ? qsTr("Settings are locked: gui_config_locked is set in contour.yml.") : ""
             }
 
-            // A profile that contour.yml defines, or that is built in, is read-only; a copy is editable.
+            // A profile that is maintained in contour.yml, or that is built in, is read-only; a copy is editable,
+            // and so is contour.yml's once Settings saved it to a file of its own.
             Banner {
                 id: readOnlyBanner
                 objectName: "readOnlyBanner"
                 Layout.fillWidth: true
-                readonly property var _origin: root.controller && root._isProfilePage
-                                               ? root.controller.profiles.find(row => row.name === root._profileName)
-                                               : null
                 readonly property bool _shown: root.controller !== null && !root._locked
                                                && ((root._isProfilePage && root.controller.editingReadOnly)
                                                    || (root._isHostPage && root.controller.editingHostReadOnly))
                 dismissible: false
+                readonly property bool _canTakeOver: _shown && root._profileRow !== null && root._profileRow.canTakeOver
+                secondActionName: "editInSettingsButton"
+                secondActionText: _canTakeOver ? qsTr("Edit in Settings") : ""
+                onSecondActionTriggered: root.controller.editInSettings(root._profileName)
                 actionName: "duplicateToEditButton"
                 actionText: qsTr("Duplicate to Edit")
                 glyph: "⚿"
-                text: !_shown ? "" : (_origin && _origin.origin === "builtin")
+                text: !_shown ? "" : (root._profileRow && root._profileRow.origin === "builtin")
                                      ? qsTr("Built in · Duplicate to Edit")
+                                     : _canTakeOver
+                                     ? qsTr("Defined in contour.yml. Edit in Settings saves this profile to a file of its own, which is used from then on; contour.yml is not changed.")
                                      : qsTr("Defined in contour.yml · Duplicate to Edit")
                 onActionTriggered: {
                     if (root._isHostPage) {
@@ -457,6 +467,15 @@ Rectangle {
                     root.controller.duplicate(root._profileName);
                     root.showEditedProfile();
                 }
+            }
+
+            // One of the two files that define the profile is not in effect: contour.yml's version, or a side
+            // file that does not parse.
+            Banner {
+                objectName: "profileNoticeBanner"
+                Layout.fillWidth: true
+                dismissible: false
+                text: root._profileRow ? root._profileRow.notice : ""
             }
 
             // The reason for the last refusal: a refused value leaves its row showing the stored value
