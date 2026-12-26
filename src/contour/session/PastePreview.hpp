@@ -37,6 +37,29 @@ namespace detail
         return text.substr(0, vtbackend::utf8PrefixLength(text, maxBytes));
     }
 
+    /// @p text with each ASCII control replaced by its picture (ESC becomes ␛, a tab ␉), so that what would
+    /// be sent to the program can be seen.
+    [[nodiscard]] inline std::string withControlPictures(std::string_view text)
+    {
+        // U+2400 + the control's code, and U+2421 for DEL: three bytes of UTF-8 that share the first two.
+        constexpr auto Prefix = std::string_view { "\xE2\x90" };
+        constexpr auto DeletePicture = '\xA1';
+        auto pictured = std::string {};
+        pictured.reserve(text.size());
+        for (auto const ch: text)
+        {
+            auto const code = static_cast<unsigned char>(ch);
+            if (code >= 0x20 && code != 0x7F)
+                pictured += ch;
+            else
+            {
+                pictured += Prefix;
+                pictured += code == 0x7F ? DeletePicture : static_cast<char>(0x80 + code);
+            }
+        }
+        return pictured;
+    }
+
     /// The ellipsis a cut line ends with.
     inline constexpr auto Ellipsis = std::string_view { "…" };
 } // namespace detail
@@ -44,8 +67,9 @@ namespace detail
 /// Makes the preview a large paste's prompt shows: its first lines, made safe to show and each bounded,
 /// and how many lines follow them.
 ///
-/// One pass over @p text, copying only the shown prefixes. A trailing LF opens no line. A shown line is
-/// sanitized for display (controls become U+FFFD) from a bounded prefix -- never the whole line -- and the
+/// One pass over @p text, copying only the shown prefixes. A trailing LF opens no line, and the CR of a CRLF
+/// is part of the line break. A shown line has its controls drawn as pictures (␛) and is sanitized for
+/// display (what else could deceive becomes U+FFFD) from a bounded prefix -- never the whole line -- and the
 /// result cut again at a character boundary, so a line of controls, which grows as it is sanitized, still
 /// keeps its bound; a line that lost anything ends with "…".
 /// @param text The paste, as it would be sent.
@@ -58,7 +82,9 @@ namespace detail
     while (!rest.empty())
     {
         auto const end = rest.find('\n');
-        auto const line = rest.substr(0, end);
+        auto line = rest.substr(0, end);
+        if (end != std::string_view::npos && line.ends_with('\r'))
+            line.remove_suffix(1);
         rest = end == std::string_view::npos ? std::string_view {} : rest.substr(end + 1);
 
         if (preview.lines.size() == limits.lines)
@@ -71,7 +97,8 @@ namespace detail
         }
 
         auto const bounded = detail::cutAtCharacter(line, limits.bytesPerLine);
-        auto const sanitized = vtbackend::sanitizeCommandLine(bounded, vtbackend::SanitizePurpose::Display);
+        auto const sanitized = vtbackend::sanitizeCommandLine(detail::withControlPictures(bounded),
+                                                              vtbackend::SanitizePurpose::Display);
         auto const shown = detail::cutAtCharacter(sanitized, limits.bytesPerLine);
         auto shownLine = std::string { shown };
         if (bounded.size() < line.size() || shown.size() < sanitized.size())

@@ -10,6 +10,7 @@
 #include <contour/config/ConfigEnum.hpp>
 #include <contour/config/ConfigFwd.hpp>
 #include <contour/config/ConfirmClose.hpp>
+#include <contour/config/ConfirmPaste.hpp>
 #include <contour/config/DaemonExtensionConfig.hpp>
 #include <contour/config/DefaultsEdition.hpp>
 #include <contour/config/FinishNotificationConfig.hpp>
@@ -1007,6 +1008,7 @@ struct EditionDefaults
     vtbackend::PreeditStyle preeditStyle;           ///< How an input method's preedit is drawn.
     SecureInputMode secureInput;                    ///< `secure_input`: the lock and Secure Keyboard Entry.
     ConfirmClose confirmClose;                      ///< `confirm_close`: when closing asks first.
+    ConfirmPaste confirmPaste;                      ///< `confirm_paste`: when pasting asks first.
     vtbackend::ScrollbarMarkSources scrollBarMarks; ///< The profile's `scrollbar.marks`.
 };
 
@@ -1330,6 +1332,9 @@ struct Config
     };
     ConfigEntry<ConfirmClose, documentation::ConfirmClose> confirmClose {
         editionDefaults(defaultsEdition).confirmClose
+    };
+    ConfigEntry<ConfirmPaste, documentation::ConfirmPaste> confirmPaste {
+        editionDefaults(defaultsEdition).confirmPaste
     };
     // Empty / 0 mean "inherit the default profile's regular font", which is what makes the
     // terminal-style chrome match the grid below it. Resolved in UiStyleProvider, not here, because

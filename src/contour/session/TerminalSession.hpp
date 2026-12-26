@@ -23,6 +23,7 @@
 #include <contour/session/HostedOperation.hpp>
 #include <contour/session/HyperlinkTooltip.hpp>
 #include <contour/session/MediaAccess.hpp>
+#include <contour/session/PastePolicy.hpp>
 #include <contour/session/PastePreview.hpp>
 #include <contour/session/Permission.hpp>
 #include <contour/session/PermissionPrompt.hpp>
@@ -1601,8 +1602,6 @@ class TerminalSession: public QAbstractItemModel, public vtbackend::Terminal::Ev
 
     /// The most a paste may hold: anything larger is refused, and the window says so.
     static constexpr auto PasteHardLimitBytes = std::size_t { 1024 } * 1024;
-    /// A paste larger than this asks first.
-    static constexpr auto PasteAskLimitBytes = std::size_t { 512 } * 1024;
     void onSelectionCompleted() override;
     void requestWindowResize(vtbackend::LineCount, vtbackend::ColumnCount) override;
     void requestWindowResize(vtbackend::Width, vtbackend::Height) override;
@@ -2060,8 +2059,7 @@ class TerminalSession: public QAbstractItemModel, public vtbackend::Terminal::Ev
     void copyExplicitly(std::string_view text);
 
     /// Pastes @p text -- the clipboard's, or what was dropped -- as one paste, repeated @p count times:
-    /// refused above PasteHardLimitBytes (the window says so), held for the user's answer above
-    /// PasteAskLimitBytes, otherwise sent now.
+    /// refused above PasteHardLimitBytes (the window says so), else as pasteOrAsk() does.
     /// @param text The text, as read.
     /// @param count How many times to paste it.
     /// @param strip Whether whitespace runs become single spaces.
@@ -2070,6 +2068,42 @@ class TerminalSession: public QAbstractItemModel, public vtbackend::Terminal::Ev
     /// The quoting for the shell this pane runs: the foreground process's, or, where that is not known (a
     /// pane hosted on a daemon), the profile's shell program.
     [[nodiscard]] window::ShellQuoting dropQuoting() const;
+
+    /// How a text reaches the application.
+    enum class PasteDelivery : uint8_t
+    {
+        Paste = 0, ///< As a paste, bracketed where the application asked for it.
+        Evaluate,  ///< As typed, with a Return after it (PasteSelection's `evaluate_in_shell`).
+    };
+
+    /// A paste on its way: sent at once, or waiting for the user's verdict.
+    ///
+    /// The text is stored already normalized and stripped, exactly as it is sent, rather than a
+    /// @c QClipboard* re-read on approval: the clipboard may hold something
+    /// else entirely by the time the dialog is answered, so re-reading would paste content the user
+    /// never approved and never measured against the hard limit. It also spares a second synchronous
+    /// round-trip to the clipboard's owning process. @see pasteFromClipboard.
+    struct PasteRequest
+    {
+        std::string text;                              ///< What is pasted, for Evaluate less its Return.
+        unsigned count = 1;                            ///< How many times; once for the primary selection.
+        PasteSource source = PasteSource::Clipboard;   ///< Where it comes from.
+        PasteDelivery delivery = PasteDelivery::Paste; ///< How it is sent.
+        PasteConcern concern = PasteConcern::None;     ///< Why it asks; set by pasteOrAsk().
+        /// What the prompt shows of it: made once, as the paste is held, never from the whole text again.
+        PastePreview preview {};
+    };
+
+    /// Sends @p request now, or holds it for the user's answer where `confirm_paste` says so
+    /// (pasteConcernOf()).
+    /// @param request The paste, its concern and preview yet to be found.
+    void pasteOrAsk(PasteRequest request);
+
+    /// Sends @p request to the application. Takes the terminal lock for the primary selection's.
+    void deliverPaste(PasteRequest const& request);
+
+    /// Tells the window that a paste above PasteHardLimitBytes was refused.
+    void refusePaste();
 
     /// Sends @p text to the application as one paste, repeated @p count times.
     void sendPasteRepeatedly(std::string const& text, unsigned count);
@@ -3077,21 +3111,8 @@ class TerminalSession: public QAbstractItemModel, public vtbackend::Terminal::Ev
     /// request it posts there.
     std::optional<vtbackend::FontDef> _pendingFontChange;
 
-    /// A paste that exceeded the soft limit and is waiting for the user's verdict.
-    ///
-    /// The text is stored already normalized and stripped, exactly as the immediate path would have
-    /// sent it, rather than a @c QClipboard* re-read on approval: the clipboard may hold something
-    /// else entirely by the time the dialog is answered, so re-reading would paste content the user
-    /// never approved and never measured against the hard limit. It also spares a second synchronous
-    /// round-trip to the clipboard's owning process. @see pasteFromClipboard.
-    struct BigPasteRequest
-    {
-        std::string text;
-        unsigned count;
-        /// What the prompt shows of it: made once, as the paste is held, never from the whole text again.
-        PastePreview preview {};
-    };
-    std::optional<BigPasteRequest> _pendingBigPaste;
+    /// The paste waiting for the user's verdict.
+    std::optional<PasteRequest> _pendingPaste;
 
     /// The command line RerunCommand asked to run, while its dialog is up. Kept, not read again when the
     /// answer comes: the block's record may have gone by then, and what runs is what was shown.

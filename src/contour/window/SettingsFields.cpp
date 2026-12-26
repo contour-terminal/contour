@@ -1653,6 +1653,7 @@ namespace
         GlobalFieldGroupRow { .key = "connect_picker_on_start", .group = SettingsGroup::GeneralWindows },
         GlobalFieldGroupRow { .key = "remember_window_position", .group = SettingsGroup::GeneralWindows },
         GlobalFieldGroupRow { .key = "confirm_close", .group = SettingsGroup::GeneralWindows },
+        GlobalFieldGroupRow { .key = "confirm_paste", .group = SettingsGroup::GeneralWindows },
         GlobalFieldGroupRow { .key = "spawn_new_process", .group = SettingsGroup::GeneralWindows },
         GlobalFieldGroupRow { .key = "ssh_default_term", .group = SettingsGroup::GeneralAdvanced },
         GlobalFieldGroupRow { .key = "tab_switch_on_horizontal_wheel",
@@ -2000,6 +2001,12 @@ std::vector<GlobalFieldDescriptor> const& globalFieldDescriptors()
                 "program runs: an idle shell closes without a question. From the sidebar: its menus always "
                 "ask, and other ways of closing a tab or a window never do.",
                 [](config::Config const& c) { return c.confirmClose.value(); }),
+            globalEnumFieldFromTable<config::ConfirmPaste>(
+                "confirm_paste",
+                "Ask before pasting",
+                "When pasting asks first. Several lines or a large text: a line break the program would run "
+                "at once, or more than 5 KiB. Only a very large text: more than 512 KiB.",
+                [](config::Config const& c) { return c.confirmPaste.value(); }),
             // Read where the lock is decided (TerminalSession::secureIndicator), so a change applies live.
             globalEnumFieldFromTable<config::SecureInputMode>(
                 "secure_input",

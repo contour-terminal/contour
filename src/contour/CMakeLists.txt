@@ -337,6 +337,7 @@ if(CONTOUR_FRONTEND_GUI)
         window/SwitcherPresenter.hpp
         window/SettingsWindowHost.hpp
         session/PreviewTranscript.hpp
+        session/PastePolicy.hpp
         session/PastePreview.hpp
         session/Permission.hpp
         session/PermissionPrompt.hpp
@@ -1814,6 +1815,7 @@ if(CONTOUR_TESTING)
         cli/ShellIntegrationShells_test.cpp
         display/RedrawCoalescer_test.cpp
         session/SearchStatus_test.cpp
+        session/PastePolicy_test.cpp
         session/PastePreview_test.cpp
         session/RestoreSummaryPolicy_test.cpp
         session/ScrollbarVisibility_test.cpp

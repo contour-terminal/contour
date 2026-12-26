@@ -162,6 +162,7 @@ namespace
             .preeditStyle = vtbackend::PreeditStyle::Highlighted,
             .secureInput = SecureInputMode::Off,
             .confirmClose = ConfirmClose::Sidebar,
+            .confirmPaste = ConfirmPaste::Large,
             .scrollBarMarks = { vtbackend::ScrollbarMarkSource::Failures,
                                 vtbackend::ScrollbarMarkSource::Commands,
                                 vtbackend::ScrollbarMarkSource::Running,
@@ -193,6 +194,7 @@ namespace
             .preeditStyle = vtbackend::PreeditStyle::Inline,
             .secureInput = SecureInputMode::Auto,
             .confirmClose = ConfirmClose::Running,
+            .confirmPaste = ConfirmPaste::Risky,
             .scrollBarMarks = { vtbackend::ScrollbarMarkSource::Failures,
                                 vtbackend::ScrollbarMarkSource::Running,
                                 vtbackend::ScrollbarMarkSource::SearchMatches },
@@ -1997,6 +1999,7 @@ void YAMLConfigReader::load(Config& c)
         loadFromEntry("chrome_density", c.chromeDensity);
         loadFromEntry("secure_input", c.secureInput);
         loadFromEntry("confirm_close", c.confirmClose);
+        loadFromEntry("confirm_paste", c.confirmPaste);
         loadFromEntry("ui_font_family", c.uiFontFamily);
         loadFromEntry("ui_font_size", c.uiFontSize);
         loadFromEntry("experimental", c.experimentalFeatures);
@@ -3356,6 +3359,20 @@ void YAMLConfigReader::loadFromEntry(YAML::Node const& node, std::string const& 
         where,
         logger,
         [](std::string const& token) { return confirmCloseFrom(token); },
+        accepted);
+}
+
+void YAMLConfigReader::loadFromEntry(YAML::Node const& node, std::string const& entry, ConfirmPaste& where)
+{
+    static auto const accepted =
+        acceptedTokens<ConfirmPaste>(detail::ConfirmPasteTable, detail::ConfirmPasteAliases);
+    (void) detail::loadConfigEnum(
+        node,
+        entry,
+        keyPathTo(node, entry),
+        where,
+        logger,
+        [](std::string const& token) { return confirmPasteFrom(token); },
         accepted);
 }
 

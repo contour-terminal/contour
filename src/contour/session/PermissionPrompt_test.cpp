@@ -135,6 +135,17 @@ TEST_CASE("PermissionPrompt: each prompt names its action", "[contour][permissio
           == 1);
     checkRemembersForTheSession(pastePrompt);
 
+    auto const linesPrompt = linesPastePrompt("zsh", PastePreview { .lines = { "a", "b" }, .moreLines = 1 });
+    CHECK(faceOf(linesPrompt)
+          == PromptFace { "Paste 3 lines into “zsh”?", "Cancel", "Paste", PermissionDecision::Deny });
+    REQUIRE(linesPrompt.lines.size() == 4);
+    CHECK(linesPrompt.lines[1].text == "b");
+    CHECK(linesPrompt.lines[2].text == "… 1 more line");
+    CHECK(linesPrompt.lines[3].style == PromptLineStyle::Prose);
+    checkRemembersForTheSession(linesPrompt);
+    CHECK(linesPastePrompt("zsh", PastePreview { .lines = { "ls" }, .moreLines = 0 }).title
+          == "Paste 1 line into “zsh”?");
+
     auto const rerun = rerunPrompt("make -j8");
     CHECK(faceOf(rerun)
           == PromptFace { "Run this command again?", "Cancel", "Run", PermissionDecision::Deny });
