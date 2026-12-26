@@ -8,6 +8,9 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <optional>
+#include <string>
+#include <utility>
 #include <vector>
 
 using vtpty::foregroundProcessOf;
@@ -118,6 +121,63 @@ TEST_CASE("foregroundProcessOf.an_ended_shell_names_nothing", "[vtpty][foregroun
     };
     CHECK_FALSE(foregroundProcessOf(processes, 100).has_value());
     CHECK_FALSE(foregroundProcessOf({}, 100).has_value());
+}
+
+TEST_CASE("foregroundActivityOf.an_idle_shell_is_the_one_the_terminal_started", "[vtpty][foreground]")
+{
+    using vtpty::ForegroundActivity;
+    using vtpty::foregroundActivityOf;
+    using vtpty::ForegroundLeader;
+    using vtpty::ForegroundState;
+
+    auto const idle = ForegroundActivity { .state = ForegroundState::Idle, .program = {} };
+    auto const running = [](std::string program) {
+        return ForegroundActivity { .state = ForegroundState::Running, .program = std::move(program) };
+    };
+
+    CHECK(foregroundActivityOf(ForegroundLeader::Spawned, "zsh", "/bin/zsh") == idle);
+    CHECK(foregroundActivityOf(ForegroundLeader::Spawned, "-bash", "") == idle);
+    CHECK(foregroundActivityOf(ForegroundLeader::Spawned, std::nullopt, "/bin/zsh") == idle);
+    // A login shell this build does not list.
+    CHECK(foregroundActivityOf(ForegroundLeader::Spawned, "oil", "/usr/local/bin/oil") == idle);
+    CHECK(foregroundActivityOf(ForegroundLeader::Spawned, "oil", "") == running("oil"));
+
+    // `contour vim`: the terminal's own process, and no shell.
+    CHECK(foregroundActivityOf(ForegroundLeader::Spawned, "vim", "/bin/zsh") == running("vim"));
+    CHECK(foregroundActivityOf(ForegroundLeader::Other, "ssh", "/bin/zsh") == running("ssh"));
+    // A script is named by its interpreter, the very shell that runs it.
+    CHECK(foregroundActivityOf(ForegroundLeader::Other, "zsh", "/bin/zsh") == running("zsh"));
+    CHECK(foregroundActivityOf(ForegroundLeader::Other, std::nullopt, "/bin/zsh") == running(""));
+
+    // What runs behind a relay cannot be told from here.
+    CHECK(foregroundActivityOf(ForegroundLeader::Spawned, "flatpak-spawn", "") == ForegroundActivity {});
+    CHECK(foregroundActivityOf(ForegroundLeader::Spawned, "wsl.exe", "") == ForegroundActivity {});
+    CHECK(foregroundActivityOf(ForegroundLeader::Unknown, "zsh", "/bin/zsh") == ForegroundActivity {});
+}
+
+TEST_CASE("foregroundActivityIn.a_shell_without_a_child_is_idle_however_deep", "[vtpty][foreground]")
+{
+    using vtpty::ForegroundActivity;
+    using vtpty::foregroundActivityIn;
+    using vtpty::ForegroundState;
+
+    // Git for Windows: its bash.exe starts another one.
+    auto processes = std::vector<ProcessEntry> {
+        { .pid = 100, .parentPid = 1, .creationTime = 10, .name = "bash.exe" },
+        { .pid = 200, .parentPid = 100, .creationTime = 20, .name = "bash.exe" },
+    };
+    CHECK(foregroundActivityIn(processes, 100).state == ForegroundState::Idle);
+
+    processes.push_back({ .pid = 300, .parentPid = 200, .creationTime = 30, .name = "vim.exe" });
+    CHECK(foregroundActivityIn(processes, 100)
+          == ForegroundActivity { .state = ForegroundState::Running, .program = "vim.exe" });
+
+    // wsl typed at a prompt is a program; as the terminal's own process it hides what runs behind it.
+    processes.back().name = "wsl.exe";
+    CHECK(foregroundActivityIn(processes, 100).state == ForegroundState::Running);
+    CHECK(foregroundActivityIn(processes, 300).state == ForegroundState::Unknown);
+
+    CHECK(foregroundActivityIn(processes, 7).state == ForegroundState::Unknown);
 }
 
 TEST_CASE("ProgramName.isSameProgram", "[vtpty][foreground]")

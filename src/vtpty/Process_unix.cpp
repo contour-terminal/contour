@@ -754,6 +754,20 @@ std::optional<std::string> Process::foregroundProcessName() const
     return unixPty->foregroundProcessName();
 }
 
+ForegroundActivity Process::foregroundActivity() const
+{
+    auto const childPid = _d->child();
+    if (childPid == NoChild)
+        return {};
+    // Until the child settled it is the spawn trampoline, which is nobody's work.
+    if (spawnProgress() == SpawnProgress::InProgress)
+        return { .state = ForegroundState::Idle, .program = {} };
+    auto const* const unixPty = dynamic_cast<UnixPty const*>(_d->pty.get());
+    if (unixPty == nullptr)
+        return {};
+    return unixPty->foregroundActivityBeside(childPid, loginShell(SandboxEscape::Contained).front());
+}
+
 // {{{ startDetached
 std::expected<int, std::error_code> startDetached(DetachedCommand const& command, ProcessPlacement& placement)
 {

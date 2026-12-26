@@ -121,6 +121,7 @@ nav:
       - extensions: extensions.md
       - quick terminal: quick-terminal.md
       - accessibility: accessibility.md
+      - closing and pasting safely: safety.md
       - secure input: secure-input.md
   - configure:
     - config file: configuration/index.md

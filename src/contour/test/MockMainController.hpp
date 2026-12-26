@@ -702,6 +702,11 @@ class MockMainController: public MainWindowControllerMock
     }
 
     Q_INVOKABLE void closeWindow() { calls << QStringLiteral("closeWindow"); }
+    /// Mirrors WindowController::askBeforeClosingWindow(): asks when the test says something runs.
+    Q_INVOKABLE [[nodiscard]] bool askBeforeClosingWindow() const noexcept { return asksBeforeClosing; }
+    /// Mirrors WindowController::confirmRequestedClose(): records the answer.
+    Q_INVOKABLE void confirmRequestedClose() { calls << QStringLiteral("confirmRequestedClose"); }
+    bool asksBeforeClosing = false; ///< What askBeforeClosingWindow() answers.
     Q_INVOKABLE [[nodiscard]] bool canCloseWindow() const noexcept { return true; }
     Q_INVOKABLE void toggleTitleBar() {}
     /// Mirrors WindowController::tabColorPalette(): the colours the flyout offers, the mock's menu palette.
@@ -939,6 +944,10 @@ class MockMainController: public MainWindowControllerMock
     void closeTabConfirmationRequested(quint64 tab, QString const& tabLabel, QString const& program);
     /// The tab the question was about is going away.
     void closeTabConfirmationWithdrawn(quint64 tab);
+    /// A close that would end a running program asks: `{ heading, message, acceptText }`.
+    void closeQuestionRequested(QVariantMap const& wording);
+    /// What the question was about is going away.
+    void closeQuestionWithdrawn();
     void tabTitleEditRequested(int /*index*/);
     // Matches TabItem's Connections handler; a missing signal here is a QML warning, not a silent no-op.
     void tabColorPickRequested(int /*index*/);

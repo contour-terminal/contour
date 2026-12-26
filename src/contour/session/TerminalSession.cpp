@@ -1377,10 +1377,12 @@ std::optional<PermissionPrompt> TerminalSession::currentPermissionPrompt()
         }
         case GuardedRole::ShowHostWritableStatusLine: return hostStatusLinePrompt(subject);
         case GuardedRole::BigPaste:
-            if (!_pendingBigPaste)
+            if (!_pendingPaste)
                 return bigPastePrompt(subject, 0, PastePreview {});
+            if (_pendingPaste->concern == PasteConcern::RunsLines)
+                return linesPastePrompt(subject, _pendingPaste->preview);
             return bigPastePrompt(
-                subject, _pendingBigPaste->text.size() * _pendingBigPaste->count, _pendingBigPaste->preview);
+                subject, _pendingPaste->text.size() * _pendingPaste->count, _pendingPaste->preview);
         case GuardedRole::RerunCommand:
             return rerunPrompt(_pendingRerun ? _pendingRerun->display() : std::string {});
         case GuardedRole::SwitchWindow:
@@ -1849,12 +1851,41 @@ std::string TerminalSession::foregroundProcessName() const
     return _terminal.device().foregroundProcessName().value_or(std::string {});
 }
 
-window::PaneActivity TerminalSession::paneActivity() const
+window::PaneProgram TerminalSession::paneProgram() const
 {
-    // Same rule as foregroundProcessName(): a remote-hosted pane's program is the host's to name.
-    if (_hosting == SessionHosting::Remote)
-        return window::PaneActivity::Unknown;
-    return window::paneActivityOf(_profile.shell.value().program, _terminal.device().foregroundProcessName());
+    auto const running = [](std::string_view program) {
+        return window::PaneProgram { .activity = window::PaneActivity::Running,
+                                     .program = vtbackend::sanitizeCommandLine(
+                                         window::programBaseName(program),
+                                         vtbackend::SanitizePurpose::Display) };
+    };
+    auto const idle = window::PaneProgram { .activity = window::PaneActivity::Idle, .program = {} };
+
+    if (paneState() == window::PaneState::Ended)
+        return idle;
+    // Asked of the process table for a local pane; what the daemon last said for a mirrored one.
+    switch (auto const front = _terminal.device().foregroundActivity(); front.state)
+    {
+        case vtpty::ForegroundState::Idle: return idle;
+        case vtpty::ForegroundState::Running: return running(front.program);
+        case vtpty::ForegroundState::Unknown: break;
+    }
+    // An older daemon, a tmux pane, a shell behind flatpak-spawn: a shell with integration still tells.
+    return core::locked(_terminal, [&] {
+        auto const* const block = _terminal.commandBlocks().current();
+        if (block == nullptr)
+            return window::PaneProgram {};
+        switch (block->state)
+        {
+            case vtbackend::CommandBlockState::Prompting: return idle;
+            case vtbackend::CommandBlockState::Running: {
+                auto const line = block->commandLine.display();
+                return running(std::string_view { line }.substr(0, line.find(' ')));
+            }
+            case vtbackend::CommandBlockState::Finished: break;
+        }
+        return window::PaneProgram {};
+    });
 }
 
 std::vector<std::string> TerminalSession::tabHoverLines() const
@@ -2701,45 +2732,85 @@ void TerminalSession::pasteFromClipboard(unsigned count, vtbackend::PasteStrip s
         sessionLog()("Could not access clipboard.");
 }
 
+void TerminalSession::refusePaste()
+{
+    sessionLog()("Pasted text is huge. Ignoring.");
+    if (_manager != nullptr)
+        _manager->postNotice(window::Notice { .kind = window::NoticeKind::PasteTooLarge,
+                                              .text = window::pasteTooLargeNoticeText(PasteHardLimitBytes) },
+                             this);
+}
+
 void TerminalSession::pasteText(QString const& text, unsigned count, vtbackend::PasteStrip strip)
 {
     // The hard limit: refused, never asked about, and the window says so.
     if (std::cmp_greater(text.size(), PasteHardLimitBytes))
     {
-        sessionLog()("Pasted text is huge. Ignoring.");
-        if (_manager != nullptr)
-            _manager->postNotice(
-                window::Notice { .kind = window::NoticeKind::PasteTooLarge,
-                                 .text = window::pasteTooLargeNoticeText(PasteHardLimitBytes) },
-                this);
+        refusePaste();
         return;
     }
 
-    // Normalize before the soft limit, not after: what the user is asked to approve, and what is
+    // Normalize before the question, not after: what the user is asked to approve, and what is
     // measured, must be the bytes that would actually reach the application.
     auto normalized = stripIf(normalizeCrlf(text), strip);
-
-    // Over the soft limit, the user is asked first.
-    if (normalized.size() > PasteAskLimitBytes)
+    sessionLog()("Size of text: {}", normalized.size());
+    if (normalized.empty())
     {
-        auto preview = makePastePreview(normalized);
-        _pendingBigPaste =
-            BigPasteRequest { .text = std::move(normalized), .count = count, .preview = std::move(preview) };
-        sessionLog()("Pasted text is huge. Requesting permission.");
-        // BigPaste is the one guarded role with no configuration field, so the gate resolves it as
-        // Ask; what it adds over a bare emit is the remembered per-session answer, which only
-        // requestPermission() ever reads. No post() here, unlike requestCaptureBuffer(): every entry
-        // point (the PasteClipboard action, Vi's paste commands, a drop) is a GUI-thread input path, as
-        // the QClipboard dereference of pasteFromClipboard() already requires.
-        requestPermission(configuredPermissionFor(GuardedRole::BigPaste), GuardedRole::BigPaste);
+        sessionLog()("Nothing to paste.");
+        return;
+    }
+    pasteOrAsk({ .text = std::move(normalized), .count = count });
+}
+
+void TerminalSession::pasteOrAsk(PasteRequest request)
+{
+    // What is evaluated is typed, so nothing holds its lines back whatever the program asked for.
+    auto const lines = request.delivery == PasteDelivery::Paste
+                               && _terminal.isModeEnabled(vtbackend::DECMode::BracketedPaste)
+                           ? PastedLines::Held
+                           : PastedLines::RunAtOnce;
+    auto const policy = _app.config().confirmPaste.value();
+    request.concern = pasteConcernOf(policy, request.source, lines, request.text);
+    if (request.concern == PasteConcern::None)
+    {
+        deliverPaste(request);
         return;
     }
 
-    sessionLog()("Size of text: {}", normalized.size());
-    if (normalized.empty())
-        sessionLog()("Nothing to paste.");
-    else
-        sendPasteRepeatedly(normalized, count);
+    auto limits = PastePreviewLimits {};
+    if (policy == config::ConfirmPaste::Risky)
+        limits.lines = RiskyPreviewLines;
+    request.preview = makePastePreview(request.text, limits);
+    _pendingPaste = std::move(request);
+    sessionLog()("The paste requires permission.");
+    // BigPaste is the one guarded role with no permission in the configuration, so the gate resolves it as
+    // Ask; what it adds over a bare emit is the remembered per-session answer, which only
+    // requestPermission() ever reads. No post() here, unlike requestCaptureBuffer(): every entry
+    // point (the paste actions, Vi's paste commands, a drop) is a GUI-thread input path, as
+    // the QClipboard dereference of pasteFromClipboard() already requires.
+    requestPermission(configuredPermissionFor(GuardedRole::BigPaste), GuardedRole::BigPaste);
+}
+
+void TerminalSession::deliverPaste(PasteRequest const& request)
+{
+    if (request.source == PasteSource::Clipboard)
+    {
+        sendPasteRepeatedly(request.text, request.count);
+        return;
+    }
+
+    // Before the text leaves, as for a key and PasteClipboard: a paste into a prompt is typing too.
+    refreshInputEcho();
+    noteInputActivity();
+
+    // Locked around the terminal calls only -- the clipboard read is Qt's and must not run with the terminal
+    // lock held. What is sent is flushed once the lock is released. See ViNormalMode for the rationale.
+    auto const _ = std::scoped_lock { _terminal };
+    switch (request.delivery)
+    {
+        case PasteDelivery::Paste: terminal().sendPaste(string_view { request.text }); break;
+        case PasteDelivery::Evaluate: terminal().sendRawInput(string_view { request.text + "\n" }); break;
+    }
 }
 
 window::ShellQuoting TerminalSession::dropQuoting() const
@@ -2859,18 +2930,18 @@ void TerminalSession::applyPendingPaste(PermissionDecision decision, PermissionM
     sessionLog()("applyPendingPaste: {}, {}", decision, memory);
     concludeRole(GuardedRole::BigPaste, decision, memory);
 
-    if (!_pendingBigPaste)
+    if (!_pendingPaste)
         return;
 
     // Take the request out either way: a refused paste is finished, not still pending.
-    auto const request = std::exchange(_pendingBigPaste, std::nullopt).value();
+    auto const request = std::exchange(_pendingPaste, std::nullopt).value();
 
     if (decision != PermissionDecision::Allow)
         return;
 
     // The stored text is the one that was measured and approved -- deliberately not a fresh read of the
-    // clipboard, whose contents may have changed while the dialog was up. @see BigPasteRequest.
-    sendPasteRepeatedly(request.text, request.count);
+    // clipboard, whose contents may have changed while the dialog was up. @see PasteRequest.
+    deliverPaste(request);
 }
 
 namespace
@@ -6583,22 +6654,17 @@ bool TerminalSession::operator()(actions::PasteSelection paste)
 {
     if (QClipboard const* clipboard = QGuiApplication::clipboard(); clipboard != nullptr)
     {
-        string const text = normalizeCrlf(clipboard->text(QClipboard::Selection));
-
-        // Before the text leaves, as for a key and PasteClipboard: a paste into a prompt is typing too.
-        refreshInputEcho();
-        noteInputActivity();
-
-        // Locked around the terminal calls only -- the clipboard read above is Qt's and must not run
-        // with the terminal lock held. What is sent is flushed once the lock is released. See ViNormalMode
-        // for the rationale.
+        auto text = normalizeCrlf(clipboard->text(QClipboard::Selection));
+        // The limits of a paste hold for the primary selection only where the setting covers it.
+        if (_app.config().confirmPaste.value() == config::ConfirmPaste::Risky
+            && text.size() > PasteHardLimitBytes)
         {
-            auto const _ = std::scoped_lock { _terminal };
-            if (paste.evaluateInShell)
-                terminal().sendRawInput(string_view { text + "\n" });
-            else
-                terminal().sendPaste(string_view { text });
+            refusePaste();
+            return true;
         }
+        pasteOrAsk({ .text = std::move(text),
+                     .source = PasteSource::Selection,
+                     .delivery = paste.evaluateInShell ? PasteDelivery::Evaluate : PasteDelivery::Paste });
     }
 
     return true;
@@ -6606,14 +6672,19 @@ bool TerminalSession::operator()(actions::PasteSelection paste)
 
 bool TerminalSession::operator()(actions::Quit)
 {
-    // TODO: later warn here when more then one terminal view is open
-    // Deliberately NOT locked: closing the device is precisely the mechanism that breaks the parser
-    // thread out of its blocking read. Serializing it behind that thread's own lock is what we are
-    // trying to avoid.
-    terminal().device().close();
-    // Unwind the event loop rather than calling exit(): the PTY reader thread may still be
-    // running, and exit() would run static destructors underneath it.
-    QCoreApplication::exit(EXIT_SUCCESS);
+    // The session may end while the question is open; quitting goes on without it.
+    auto const quit = [self = QPointer<TerminalSession> { this }] {
+        // Deliberately NOT locked: closing the device is precisely the mechanism that breaks the parser
+        // thread out of its blocking read. Serializing it behind that thread's own lock is what we are
+        // trying to avoid.
+        if (self)
+            self->terminal().device().close();
+        // Unwind the event loop rather than calling exit(): the PTY reader thread may still be
+        // running, and exit() would run static destructors underneath it.
+        QCoreApplication::exit(EXIT_SUCCESS);
+    };
+    if (_manager->askBeforeQuitting(quit) == window::CloseConfirmation::None)
+        quit();
     return true;
 }
 
@@ -7252,7 +7323,7 @@ bool TerminalSession::operator()(actions::SetTabBarPosition action)
 
 bool TerminalSession::operator()(actions::CloseTab)
 {
-    _manager->closeTab(this);
+    _manager->requestCloseTab(this);
     return true;
 }
 
@@ -7500,7 +7571,7 @@ bool TerminalSession::operator()(actions::ClosePane)
 {
     // The user's explicit "end this" affordance: Destroy, so a daemon-hosted session is closed on
     // the daemon too rather than left running with no view.
-    _manager->closeActivePane(/*acting*/ this, SessionEnd::Destroy);
+    _manager->requestClosePane(this);
     return true;
 }
 

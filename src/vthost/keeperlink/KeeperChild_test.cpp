@@ -178,6 +178,8 @@ TEST_CASE("cwd and foreground name answer for a keeper child", "[keeper][keeperl
 
     INFO(h.keeper.log());
     CHECK(h.turnUntil([&] { return child->foregroundProcessName() == "sleep"; }));
+    CHECK(child->foregroundActivity()
+          == vtpty::ForegroundActivity { .state = vtpty::ForegroundState::Running, .program = "sleep" });
     CHECK(child->workingDirectory() == directory.string());
     CHECK_FALSE(child->checkStatus().has_value());
 

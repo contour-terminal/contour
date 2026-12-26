@@ -154,6 +154,10 @@ enum class Capability : uint8_t
     /// there does, offers it. A daemon sends a daemon extension's url-open only to such a client, and the
     /// extension is told `not-supported-yet` for any other.
     UrlOpen = 36,
+    /// The peer pushes, or mirrors, whether a session's shell is idle or which program runs in front of it
+    /// (PDU SessionForeground), so that a window can ask before it closes a pane whose program would be lost.
+    /// Without it a client cannot tell, and asks.
+    ForegroundActivity = 37,
 };
 
 /// One row of the table naming a Capability.
@@ -199,6 +203,7 @@ constexpr std::array CapabilityTable {
     CapabilityRow { .capability = Capability::DaemonExtensionConsent, .name = "daemon-extension-consent" },
     CapabilityRow { .capability = Capability::ExtensionPresence, .name = "extension-presence" },
     CapabilityRow { .capability = Capability::UrlOpen, .name = "url-open" },
+    CapabilityRow { .capability = Capability::ForegroundActivity, .name = "foreground-activity" },
 };
 
 /// One row of the table naming what a Capability cannot be shared without.

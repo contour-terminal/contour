@@ -510,4 +510,6 @@ TEST_CASE("the trace counts an extension's palette rows, never transcribes them"
     CHECK(summarize(DecodedPdu { RevealPane { .session = 9 } }) == "session=9");
     CHECK(toString(PduType::OpenUrl) == "OpenUrl");
     CHECK(summarize(DecodedPdu { OpenUrl { .url = "https://a.b/?t=secret" } }) == "bytes=21");
+    CHECK(summarize(DecodedPdu { SessionForeground { .session = 9, .state = 2, .program = "secret" } })
+          == "session=9 state=2 program-bytes=6");
 }

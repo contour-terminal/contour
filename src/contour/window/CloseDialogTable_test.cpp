@@ -37,6 +37,20 @@ TEST_CASE("CloseDialogTable.a pane says what runs in it, and an unnamed node has
     CHECK(closeDialogText(CloseKind::Workspace, CloseSubject {}).heading == "Close this workspace?");
 }
 
+TEST_CASE("CloseDialogTable.a sentence about several programs stands for the one about a program",
+          "[closedialog]")
+{
+    auto const text = closeDialogText(CloseKind::Application,
+                                      { .label = "",
+                                        .tabs = 3,
+                                        .panes = 4,
+                                        .program = "vim",
+                                        .running = "“vim” and “ssh” are still running." });
+    CHECK(text.heading == "Quit Contour?");
+    CHECK(text.message == "This ends 3 tabs and 4 panes. “vim” and “ssh” are still running.");
+    CHECK(text.acceptText == "Quit");
+}
+
 TEST_CASE("CloseDialogTable.every kind has a destructive label of its own", "[closedialog]")
 {
     for (auto const& row: CloseDialogRows)

@@ -303,6 +303,9 @@ namespace vthost::testing
         { proto::PduType::RevealPane, proto::DecodedPdu { proto::RevealPane { .session = 4 } } },
         { proto::PduType::OpenUrl,
           proto::DecodedPdu { proto::OpenUrl { .url = "https://example.org/?token=secret-title" } } },
+        { proto::PduType::SessionForeground,
+          proto::DecodedPdu {
+              proto::SessionForeground { .session = 4, .state = 2, .program = "secret-program" } } },
         { proto::PduType::SetWorkspaceName,
           proto::DecodedPdu { proto::SetWorkspaceName { .workspace = 3, .name = "secret-label" } } },
         { proto::PduType::SetWorkspaceColor,

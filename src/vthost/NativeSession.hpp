@@ -31,6 +31,8 @@
 #include <vtbackend/core/CommandBlockId.hpp>
 #include <vtbackend/core/Primitives.hpp>
 
+#include <vtpty/ForegroundProcess.hpp>
+
 #include <core/Random.hpp>
 #include <core/async/Task.hpp>
 #include <core/net/DeadlineTimer.hpp>
@@ -167,7 +169,8 @@ struct HandshakePolicy
                                                                    proto::Capability::Names,
                                                                    proto::Capability::DaemonExtensionConsent,
                                                                    proto::Capability::ExtensionPresence,
-                                                                   proto::Capability::UrlOpen });
+                                                                   proto::Capability::UrlOpen,
+                                                                   proto::Capability::ForegroundActivity });
 };
 
 /// When a connection sends a session's program-status set.
@@ -1160,6 +1163,26 @@ class NativeSession final: public SessionStreamEvents, public UpgradeObserver
     /// just now.
     void noteInputEchoActivity();
 
+    /// Whether this connection is a viewer that mirrors what is in front of a session's terminal (shares
+    /// Capability::ForegroundActivity).
+    [[nodiscard]] bool mirrorsForeground() const noexcept;
+
+    /// Sends what is in front of @p session's terminal -- an idle shell, or a program by its name -- when it
+    /// differs from what this connection was last told. Asked of the hosted PTY on the loop thread, never
+    /// under the terminal lock.
+    /// @param session The session.
+    void pushForeground(vtworkspace::SessionId session);
+
+    /// Marks @p session as active just now, so that checkForegroundWhenDue() asks about it for
+    /// FlushPolicy::foregroundWindow. A connection that does not mirror the foreground does nothing.
+    /// @param session The session, which had output, took an input, or was snapshotted.
+    void noteForegroundActivity(vtworkspace::SessionId session);
+
+    /// Once it is due (FlushPolicy::foregroundCheck), asks what is in front of every recently active session,
+    /// drops those quiet for the whole window, and arms the flush for the next check while any is left: an
+    /// idle connection asks nothing and wakes no timer. Loop thread, from the flusher.
+    void checkForegroundWhenDue();
+
     /// Queues a full-grid snapshot of @p session and starts the streamer if it is idle.
     ///
     /// Queued rather than sent: a snapshot is the whole grid, several of them are asked for at
@@ -1499,6 +1522,13 @@ class NativeSession final: public SessionStreamEvents, public UpgradeObserver
     /// What this connection was last told of each session's echo, as its wire byte; absent is Unknown, which
     /// a client assumes before it is told anything.
     std::unordered_map<uint64_t, uint8_t> _inputEchoSent;
+    /// The sessions active recently, each until when it is asked about. @see noteForegroundActivity
+    std::unordered_map<uint64_t, core::platform::SteadyTimePoint> _foregroundActiveUntil;
+    /// What this connection was last told is in front of each session; absent is Unknown, which a client
+    /// assumes before it is told anything.
+    std::unordered_map<uint64_t, vtpty::ForegroundActivity> _foregroundSent;
+    /// When the foreground may next be asked for. @see checkForegroundWhenDue
+    core::platform::SteadyTimePoint _nextForegroundCheck {};
     /// Per session, the soft font store generation this connection was last sent (absent: none yet, which
     /// reads as generation 0, the generation of a store nothing was ever loaded into).
     std::unordered_map<uint64_t, uint64_t> _softFontsSent;

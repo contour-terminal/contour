@@ -390,6 +390,10 @@ namespace
     {
         return std::to_underlying(PduType::OpenUrl);
     }
+    [[nodiscard]] constexpr uint64_t tagOf(SessionForeground const&) noexcept
+    {
+        return std::to_underlying(PduType::SessionForeground);
+    }
     [[nodiscard]] constexpr uint64_t tagOf(CloseWorkspace const&) noexcept
     {
         return std::to_underlying(PduType::CloseWorkspace);
@@ -1449,6 +1453,13 @@ namespace
     {
         out.varint(pdu.session);
         out.u8(pdu.echo);
+    }
+
+    void encodeBody(Writer& out, SessionForeground const& pdu)
+    {
+        out.varint(pdu.session);
+        out.u8(pdu.state);
+        out.string(pdu.program);
     }
 
     void encodeBody(Writer& out, ResizeSplit const& pdu)
@@ -3050,6 +3061,17 @@ namespace
         return pdu;
     }
 
+    DecodeResult decodeSessionForeground(Reader& in)
+    {
+        // The state is carried, not judged: one this build does not know reads as Unknown where it is used.
+        auto pdu = SessionForeground {};
+        auto error = DecodeError {};
+        if (!assign(in.varint(), pdu.session, error) || !assign(in.u8(), pdu.state, error)
+            || !assign(in.string(), pdu.program, error))
+            return std::unexpected(error);
+        return pdu;
+    }
+
     DecodeResult decodeResizeSplit(Reader& in)
     {
         auto pdu = ResizeSplit {};
@@ -3227,6 +3249,7 @@ namespace
         DecodeRow { PduType::InvokeExtensionAction, decodeInvokeExtensionAction },
         DecodeRow { PduType::RevealPane, decodeRevealPane },
         DecodeRow { PduType::OpenUrl, decodeOpenUrl },
+        DecodeRow { PduType::SessionForeground, decodeSessionForeground },
     };
 
     // The catalog and its decode half must stay in step. Invalid is the one alternative with

@@ -1585,6 +1585,38 @@ TEST_CASE("SettingsController: secure_input offers its modes and round-trips", "
     CHECK(fx.cfg.secureInput.value() == before);
 }
 
+TEST_CASE("SettingsController: confirm_close is among the window settings and round-trips",
+          "[settings][confirm]")
+{
+    auto fx = Fixture(BasicConfig);
+    auto const row = rowWithKey(fx.controller->globalFields(), "confirm_close");
+    CHECK(row.value("type").toString() == "enum");
+    CHECK(row.value("group").toInt() == static_cast<int>(SettingsGroup::GeneralWindows));
+
+    auto const before = fx.cfg.confirmClose.value();
+    REQUIRE(before != config::ConfirmClose::Never);
+    fx.commitGlobal("confirm_close", "never");
+    CHECK(fx.cfg.confirmClose.value() == config::ConfirmClose::Never);
+    fx.resetGlobal("confirm_close");
+    CHECK(fx.cfg.confirmClose.value() == before);
+}
+
+TEST_CASE("SettingsController: confirm_paste is among the window settings and round-trips",
+          "[settings][confirm]")
+{
+    auto fx = Fixture(BasicConfig);
+    auto const row = rowWithKey(fx.controller->globalFields(), "confirm_paste");
+    CHECK(row.value("type").toString() == "enum");
+    CHECK(row.value("group").toInt() == static_cast<int>(SettingsGroup::GeneralWindows));
+
+    auto const before = fx.cfg.confirmPaste.value();
+    REQUIRE(before != config::ConfirmPaste::Never);
+    fx.commitGlobal("confirm_paste", "never");
+    CHECK(fx.cfg.confirmPaste.value() == config::ConfirmPaste::Never);
+    fx.resetGlobal("confirm_paste");
+    CHECK(fx.cfg.confirmPaste.value() == before);
+}
+
 TEST_CASE("SettingsController: every global field's override survives save and reload", "[settings]")
 {
     // A global row is two halves in two files: the descriptor here, which writes the override, and a

@@ -1326,6 +1326,100 @@ TEST_CASE("TerminalSession: pasteFromClipboard writes clipboard text and enforce
     clipboard->clear();
 }
 
+TEST_CASE("TerminalSession: confirm_paste: risky holds lines the program would run until they are approved",
+          "[contour][session][clipboard][permission]")
+{
+    TestApp testApp;
+    testApp.app().config().confirmPaste = contour::config::ConfirmPaste::Risky;
+    auto session = makeDisplaylessSession(testApp.app());
+    auto* clipboard = QGuiApplication::clipboard();
+    REQUIRE(clipboard != nullptr);
+    auto asks = 0;
+    contour::test::countAsks(
+        *session, contour::session::PermissionAsk { contour::session::GuardedRole::BigPaste }, asks);
+    auto const sent = [&]() -> std::string const& {
+        return mockPtyOf(*session).stdinBuffer();
+    };
+
+    SECTION("one line is pasted at once")
+    {
+        clipboard->setText(QStringLiteral("ls"));
+        session->pasteFromClipboard(1, vtbackend::PasteStrip::Keep);
+        CHECK(asks == 0);
+        CHECK(sent().contains("ls"));
+    }
+
+    SECTION("a trailing line break asks, and Cancel sends nothing")
+    {
+        clipboard->setText(QStringLiteral("rm -r build\n"));
+        session->pasteFromClipboard(1, vtbackend::PasteStrip::Keep);
+        CHECK(asks == 1);
+        CHECK(sent().empty());
+        session->applyPendingPaste(PermissionDecision::Deny, PermissionMemory::Once);
+        CHECK(sent().empty());
+    }
+
+    SECTION("with bracketed paste on, lines are pasted at once, and more than 5 KiB asks")
+    {
+        session->terminal().writeToScreen("\033[?2004h");
+        clipboard->setText(QStringLiteral("a\nb\n"));
+        session->pasteFromClipboard(1, vtbackend::PasteStrip::Keep);
+        CHECK(asks == 0);
+        CHECK_FALSE(sent().empty());
+
+        mockPtyOf(*session).stdinBuffer().clear();
+        clipboard->setText(QString((1024 * 5) + 1, QChar('y')));
+        session->pasteFromClipboard(1, vtbackend::PasteStrip::Keep);
+        CHECK(asks == 1);
+        CHECK(sent().empty());
+    }
+
+    SECTION("the remembered answer covers the next paste")
+    {
+        clipboard->setText(QStringLiteral("a\nb\n"));
+        session->pasteFromClipboard(1, vtbackend::PasteStrip::Keep);
+        REQUIRE(asks == 1);
+        session->applyPendingPaste(PermissionDecision::Allow, PermissionMemory::Session);
+        CHECK(sent().contains("b"));
+
+        mockPtyOf(*session).stdinBuffer().clear();
+        session->pasteFromClipboard(1, vtbackend::PasteStrip::Keep);
+        CHECK(asks == 1);
+        CHECK(sent().contains("b"));
+    }
+
+    SECTION("the primary selection asks as well")
+    {
+        // Only where the platform plugin has one: macOS and Windows do not.
+        if (clipboard->supportsSelection())
+        {
+            clipboard->setText(QStringLiteral("a\nb"), QClipboard::Selection);
+            CHECK((*session)(contour::actions::PasteSelection { .evaluateInShell = true }));
+            CHECK(asks == 1);
+            CHECK(sent().empty());
+            session->applyPendingPaste(PermissionDecision::Allow, PermissionMemory::Once);
+            CHECK(sent().ends_with("b\n"));
+            clipboard->clear(QClipboard::Selection);
+        }
+    }
+
+    clipboard->clear();
+}
+
+TEST_CASE("TerminalSession: confirm_paste: never pastes a very large text unasked",
+          "[contour][session][clipboard][permission]")
+{
+    TestApp testApp;
+    testApp.app().config().confirmPaste = contour::config::ConfirmPaste::Never;
+    auto session = makeDisplaylessSession(testApp.app());
+    auto* clipboard = QGuiApplication::clipboard();
+    REQUIRE(clipboard != nullptr);
+    clipboard->setText(QString((1024 * 512) + 1, QChar('y')));
+    session->pasteFromClipboard(1, vtbackend::PasteStrip::Keep);
+    CHECK(mockPtyOf(*session).stdinBuffer().size() > size_t { 1024 } * 512);
+    clipboard->clear();
+}
+
 TEST_CASE("TerminalSession: an approved large paste sends what was approved, not what the clipboard "
           "holds later",
           "[contour][session][clipboard][permission]")

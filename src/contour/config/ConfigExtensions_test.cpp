@@ -124,6 +124,8 @@ struct ExpectedEditionDefaults
     contour::config::ScrollBarModePreference scrollBarMode;
     vtbackend::PreeditStyle preeditStyle;
     contour::config::SecureInputMode secureInput;
+    contour::config::ConfirmClose confirmClose;
+    contour::config::ConfirmPaste confirmPaste;
 };
 
 /// Every value the releases before the 2026 redesign shipped.
@@ -161,6 +163,8 @@ constexpr auto ClassicExpectation = ExpectedEditionDefaults {
     .scrollBarMode = contour::config::ScrollBarModePreference::Always,
     .preeditStyle = vtbackend::PreeditStyle::Highlighted,
     .secureInput = contour::config::SecureInputMode::Off,
+    .confirmClose = contour::config::ConfirmClose::Sidebar,
+    .confirmPaste = contour::config::ConfirmPaste::Large,
 };
 
 /// Every first-launch value of the 2026 redesign.
@@ -204,6 +208,8 @@ constexpr auto Native2026Expectation = ExpectedEditionDefaults {
     .scrollBarMode = contour::config::ScrollBarModePreference::System,
     .preeditStyle = vtbackend::PreeditStyle::Inline,
     .secureInput = contour::config::SecureInputMode::Auto,
+    .confirmClose = contour::config::ConfirmClose::Running,
+    .confirmPaste = contour::config::ConfirmPaste::Risky,
 };
 
 /// The palette a built-in scheme name resolves to.
@@ -280,6 +286,8 @@ void checkEditionDefaults(contour::config::Config const& config, ExpectedEdition
     CHECK(config.theme.value() == expected.theme);
     CHECK(config.hyperlinkHoverTooltip.value() == expected.hyperlinkHoverTooltip);
     CHECK(config.secureInput.value() == expected.secureInput);
+    CHECK(config.confirmClose.value() == expected.confirmClose);
+    CHECK(config.confirmPaste.value() == expected.confirmPaste);
 
     auto const& mice = config.inputMappings.value().mouseMappings;
     auto const follow = std::ranges::find_if(mice, [](auto const& mapping) {
@@ -2835,4 +2843,74 @@ input_mapping:
     REQUIRE(rereadMappings.size() == 1);
     REQUIRE(std::holds_alternative<ExtensionAction>(rereadMappings.at(0).binding.at(0)));
     CHECK(std::get<ExtensionAction>(rereadMappings.at(0).binding.at(0)) == written);
+}
+
+TEST_CASE("Config: a Classic file keeps confirm_close at sidebar, and the generated one states running",
+          "[config][confirm]")
+{
+    // Existing users keep what every release did.
+    using contour::config::ConfirmClose;
+    QTemporaryDir dir;
+    auto const classic = writeConfig(dir, "profiles:\n    main:\n        shell: /bin/sh\n"sv);
+    CHECK(contour::config::loadConfigFromFile(classic).confirmClose.value() == ConfirmClose::Sidebar);
+
+    auto const generated = contour::config::defaultConfigString();
+    CHECK(generated.contains("\nconfirm_close: running\n"));
+    QTemporaryDir fresh;
+    CHECK(contour::config::loadConfigFromFile(writeConfig(fresh, generated)).confirmClose.value()
+          == ConfirmClose::Running);
+}
+
+TEST_CASE("Config: confirm_close reads a switch turned off as never, and round-trips", "[config][confirm]")
+{
+    using contour::config::ConfirmClose;
+    for (auto const spelling: { "off"sv, "false"sv, "No"sv, "NEVER"sv })
+    {
+        INFO("spelling: " << spelling);
+        QTemporaryDir dir;
+        auto const config =
+            loadFromYaml(dir,
+                         std::string { "defaults_edition: native2026\n"
+                                       "default_profile: main\n"
+                                       "confirm_close: " }
+                             + std::string { spelling } + "\nprofiles:\n    main:\n        shell: /bin/sh\n");
+        CHECK(config.confirmClose.value() == ConfirmClose::Never);
+        auto const rendered = contour::config::createString<contour::config::YAMLConfigWriter>(config);
+        CHECK(rendered.contains("\nconfirm_close: never\n"));
+    }
+}
+
+TEST_CASE("Config: a Classic file keeps confirm_paste at large, and the generated one states risky",
+          "[config][confirm]")
+{
+    // Existing users keep what every release did.
+    using contour::config::ConfirmPaste;
+    QTemporaryDir dir;
+    auto const classic = writeConfig(dir, "profiles:\n    main:\n        shell: /bin/sh\n"sv);
+    CHECK(contour::config::loadConfigFromFile(classic).confirmPaste.value() == ConfirmPaste::Large);
+
+    auto const generated = contour::config::defaultConfigString();
+    CHECK(generated.contains("\nconfirm_paste: risky\n"));
+    QTemporaryDir fresh;
+    CHECK(contour::config::loadConfigFromFile(writeConfig(fresh, generated)).confirmPaste.value()
+          == ConfirmPaste::Risky);
+}
+
+TEST_CASE("Config: confirm_paste reads a switch turned off as never, and round-trips", "[config][confirm]")
+{
+    using contour::config::ConfirmPaste;
+    for (auto const spelling: { "off"sv, "false"sv, "No"sv, "NEVER"sv })
+    {
+        INFO("spelling: " << spelling);
+        QTemporaryDir dir;
+        auto const config =
+            loadFromYaml(dir,
+                         std::string { "defaults_edition: native2026\n"
+                                       "default_profile: main\n"
+                                       "confirm_paste: " }
+                             + std::string { spelling } + "\nprofiles:\n    main:\n        shell: /bin/sh\n");
+        CHECK(config.confirmPaste.value() == ConfirmPaste::Never);
+        auto const rendered = contour::config::createString<contour::config::YAMLConfigWriter>(config);
+        CHECK(rendered.contains("\nconfirm_paste: never\n"));
+    }
 }

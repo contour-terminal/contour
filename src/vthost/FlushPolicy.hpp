@@ -43,6 +43,13 @@ struct FlushPolicy
     /// How long after the connection attached, a followed session's output, or an input, the idle check
     /// keeps itself armed. Past it the connection is quiet and wakes nothing; the next activity re-arms it.
     core::platform::SteadyDuration inputEchoWindow = std::chrono::seconds { 2 };
+    /// How often a connection that mirrors what is in front of a session asks its PTY, while the session is
+    /// active: at most twice a second, as Windows answers from a snapshot of the process table. The first
+    /// question after a quiet spell is asked at once.
+    core::platform::SteadyDuration foregroundCheck = std::chrono::milliseconds { 500 };
+    /// How long after a session's last output or input it is asked about: a program may start, or end, a
+    /// moment after either and print nothing. Past it nothing is asked and no timer runs.
+    core::platform::SteadyDuration foregroundWindow = std::chrono::seconds { 2 };
     /// The least time between two output marks of a pane the connection does not mirror: a pane printing
     /// without pause costs its window one small PDU per interval, not one per flush.
     core::platform::SteadyDuration activityMarkInterval = std::chrono::seconds { 1 };

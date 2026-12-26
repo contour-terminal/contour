@@ -95,7 +95,7 @@ inline constexpr auto GuardedRoleRows = std::array {
                      .allowText = "Show",
                      .defaultDecision = PermissionDecision::Deny,
                      .remembered = RememberedIn::Session },
-    // Gated on the paste's size, not on the configuration.
+    // Gated on the paste itself (PastePolicy.hpp), not on the permissions of the configuration.
     GuardedRoleRow { .role = GuardedRole::BigPaste,
                      .setting = nullptr,
                      .denyText = "Cancel",
@@ -168,6 +168,12 @@ inline constexpr std::string_view SessionRememberText = "Don't ask again in this
 [[nodiscard]] PermissionPrompt bigPastePrompt(std::string_view subject,
                                               std::size_t bytes,
                                               PastePreview const& preview);
+
+/// The prompt asking whether a paste goes ahead whose lines the program may run as they arrive. Return takes
+/// Cancel, unlike in bigPastePrompt(): pressing it right after pasting a command is a habit.
+/// @param subject The session's title, as the program set it (made safe here).
+/// @param preview What the paste begins with.
+[[nodiscard]] PermissionPrompt linesPastePrompt(std::string_view subject, PastePreview const& preview);
 
 /// The prompt asking whether a command runs again.
 /// @param displayedCommandLine The command line, already made safe to show.

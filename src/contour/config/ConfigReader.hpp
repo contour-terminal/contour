@@ -336,6 +336,8 @@ struct YAMLConfigReader
     void loadFromEntry(YAML::Node const& node, std::string const& entry, ScrollBarPosition& where);
     void loadFromEntry(YAML::Node const& node, std::string const& entry, PixelReporting& where);
     void loadFromEntry(YAML::Node const& node, std::string const& entry, SecureInputMode& where);
+    void loadFromEntry(YAML::Node const& node, std::string const& entry, ConfirmClose& where);
+    void loadFromEntry(YAML::Node const& node, std::string const& entry, ConfirmPaste& where);
     /// Reads `option_as_alt`: a token, or the boolean it was before it named sides (@see parseOptionAsAlt).
     void loadFromEntry(YAML::Node const& node, std::string const& entry, OptionAsAlt& where);
     void loadFromEntry(YAML::Node const& node, std::string const& entry, vtrasterizer::FontDescriptions& where);

@@ -81,18 +81,21 @@ TEST_CASE("pastePreview.cutsALongLineAtACharacter", "[pastepreview]")
     CHECK(preview.moreLines == 0);
 }
 
-TEST_CASE("pastePreview.showsControlsAsReplacement", "[pastepreview]")
+TEST_CASE("pastePreview.showsControlsAsPictures", "[pastepreview]")
 {
     auto const preview = makePastePreview("\x1b[31mred\n");
 
     REQUIRE(preview.lines.size() == 1);
     CHECK_FALSE(preview.lines.front().contains('\x1b'));
-    CHECK(preview.lines.front().contains("red"));
+    CHECK(preview.lines.front() == "␛[31mred");
+    CHECK(makePastePreview("a\tb\x7f\n").lines.front() == "a␉b␡");
+    // A lone CR presses Return, so it is shown; a CRLF's is the line break.
+    CHECK(makePastePreview("a\rb\r\nc").lines == std::vector<std::string> { "a␍b", "c" });
 }
 
 TEST_CASE("pastePreview.keepsItsBoundForALineOfControls", "[pastepreview]")
 {
-    // Sanitizing turns each control into a three-byte U+FFFD: cut before, the line would grow past its bound.
+    // Showing a control takes a three-byte picture: cut before, the line would grow past its bound.
     constexpr auto Controls = std::size_t { 200 };
     auto const preview = makePastePreview(std::string(Controls, '\x01'));
 

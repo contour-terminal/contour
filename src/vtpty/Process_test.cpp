@@ -286,6 +286,7 @@ TEST_CASE("Process.foregroundProcessName", "[process]")
     {
         auto process = shellOn(std::make_unique<vtpty::MockPty>(PageSize));
         CHECK_FALSE(process.foregroundProcessName().has_value());
+        CHECK(process.foregroundActivity() == vtpty::ForegroundActivity {});
     }
 
     SECTION("the child that leads the foreground")
@@ -302,6 +303,9 @@ TEST_CASE("Process.foregroundProcessName", "[process]")
             name = process.foregroundProcessName();
         }
         CHECK(name == "sleep");
+        // Not a shell, though it is the terminal's own process.
+        CHECK(process.foregroundActivity()
+              == vtpty::ForegroundActivity { .state = vtpty::ForegroundState::Running, .program = "sleep" });
         CHECK(endedByHangup(hangUp(process)));
     }
 }

@@ -95,6 +95,7 @@ add_library(vthost STATIC
     TimeWire.hpp
     MouseWire.hpp
     InputEchoWire.hpp
+    ForegroundWire.hpp
     NotifyWire.hpp
     WireEnum.hpp
     Daemon.cpp

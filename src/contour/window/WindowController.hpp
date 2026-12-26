@@ -19,6 +19,7 @@
 #include <contour/window/ChromeFocus.hpp>
 #include <contour/window/ChromeKeys.hpp>
 #include <contour/window/CloseDialogTable.hpp>
+#include <contour/window/ClosePolicy.hpp>
 #include <contour/window/CommandPaletteModel.hpp>
 #include <contour/window/ContextMenuModel.hpp>
 #include <contour/window/HeldModifierReveal.hpp>
@@ -758,9 +759,49 @@ class WindowController:
     /// Takes workspace @p workspace's colour away, shown or not, without showing it.
     /// @param workspace The workspace's id, as the window's directory lists it.
     Q_INVOKABLE void resetWorkspaceColor(quint64 workspace);
+    /// Closes the tab at @p index on the user's behalf (its close button, a middle click, the tab menu):
+    /// asks first when `confirm_close` says so.
+    /// @param index The tab's row in this window.
     Q_INVOKABLE void closeTabAtIndex(int index);
+    /// Closes every tab but the one at @p index, asking once for all of them, as closeTabAtIndex() does.
+    /// @param index The row of the tab that stays.
     Q_INVOKABLE void closeOtherTabs(int index);
+    /// Closes every tab after the one at @p index, asking once for all of them, as closeTabAtIndex() does.
+    /// @param index The row of the last tab that stays.
     Q_INVOKABLE void closeTabsToRight(int index);
+    /// closeTabAtIndex() for the tab @p id, wherever its row is.
+    /// @param id The tab.
+    /// @return Whether this window shows the tab, and so closed it or asked.
+    [[nodiscard]] bool closeTabAskingFirst(vtworkspace::TabId id);
+
+    /// A close the user asked for, as askBeforeClosing() puts it to them.
+    struct CloseQuestion
+    {
+        CloseKind kind = CloseKind::Tab;       ///< What closes, which words the question.
+        CloseDoor door = CloseDoor::Direct;    ///< How it was asked for.
+        CloseSubject subject;                  ///< What would end, as the dialog names it.
+        std::vector<PaneProgram> panes;        ///< What is in front of every pane that would end.
+        std::optional<vtworkspace::TabId> tab; ///< The tab whose going withdraws the question, if one does.
+        std::function<void()> close;           ///< Closes it; finds what it closes anew, as it may be gone.
+    };
+    /// Puts @p question to the user when `confirm_close` says so (window::closeConfirmationFor()), through
+    /// closeQuestionRequested(). A question already open is replaced.
+    /// @param question The close.
+    /// @return Ask when the question is up; None to close at once, which is the caller's to do.
+    [[nodiscard]] window::CloseConfirmation askBeforeClosing(CloseQuestion question);
+    /// Closes what @p question names, asking first when askBeforeClosing() does.
+    /// @param question The close.
+    void closeOrAsk(CloseQuestion question);
+    /// Closes what the open question named: the destructive button of closeQuestionRequested()'s dialog.
+    Q_INVOKABLE void confirmRequestedClose();
+    /// Asks before this window closes, as its close button does (Main.qml's onClosing), when it would end a
+    /// running program. What a daemon hosts lives on and is not asked about.
+    /// @return Whether the question is up, so that the window must stay (a QML-facing carve-out).
+    Q_INVOKABLE [[nodiscard]] bool askBeforeClosingWindow();
+    /// What is in front of every pane of @p tabs, as this window's directory lists them.
+    /// @param tabs The tabs.
+    /// @return One per pane; Unknown for a pane this window does not mirror.
+    [[nodiscard]] std::vector<PaneProgram> programsListed(std::span<DirectoryTab const> tabs) const;
     /// Runs @p action against the tab at row @p row: the one mapping from a tab action to a tab. The
     /// tab actions act on @p row; any other action runs on the active session.
     /// @param row The tab's row in this window.
@@ -1826,7 +1867,14 @@ class WindowController:
     /// QML withdraws the question.
     /// @param tab The tab's vtworkspace::TabId value.
     void closeTabConfirmationWithdrawn(quint64 tab);
-    /// A close from the sidebar's menu always asks first, whatever runs in the node: QML shows the one
+    /// Closing something may end a running program: QML shows the one confirmation dialog with this wording,
+    /// and calls confirmRequestedClose() on its destructive button.
+    /// @param wording `{ heading, message, acceptText }`.
+    void closeQuestionRequested(QVariantMap const& wording);
+    /// What closeQuestionRequested() asked about is going away by itself, so QML withdraws the question.
+    void closeQuestionWithdrawn();
+    /// Under `confirm_close: sidebar`, a close from the sidebar's menu always asks first, whatever runs in
+    /// the node: QML shows the one
     /// confirmation dialog, worded by closeConfirmation(), and calls confirmClose() on the destructive
     /// button.
     /// @param kind A window::CloseKind as an int.
@@ -2179,7 +2227,17 @@ class WindowController:
     /// Runs @p action on what the window shows, once @p row is shown (the tail of runSidebarAction()).
     void runSidebarActionShown(SidebarRowKey const& row, actions::Action const& action);
     /// Asks, through sidebarCloseConfirmationRequested(), whether to close the node @p key stands for.
+    /// Under a `confirm_close` other than `sidebar`, closes it or asks as closeOrAsk() does.
     void askToClose(CloseKind kind, SidebarRowKey const& key);
+    /// @return The close of the sidebar node @p key, named @p label, as closeOrAsk() takes it.
+    [[nodiscard]] CloseQuestion sidebarCloseQuestion(CloseKind kind,
+                                                     SidebarRowKey const& key,
+                                                     QString const& label);
+    /// @return What is in front of the pane @p key of this window; Unknown for one it does not mirror.
+    [[nodiscard]] PaneProgram programListed(PaneKey key) const;
+    /// closeOtherTabs() and closeTabsToRight(), told apart by @p kind.
+    void closeTabsAskingFirst(CloseKind kind, int index);
+    std::optional<CloseQuestion> _closeQuestion; ///< The close asked about last, until it is answered yes.
     /// Builds and presents the menu of sidebar row @p row.
     void openSidebarContextMenu(SidebarRow const& row, QPointF windowPosition);
     /// Tells the sidebar whether anyone can see it: it is shown, in an exposed window.
@@ -2287,8 +2345,8 @@ class WindowController:
     [[nodiscard]] actions::ActionList const* boundActionsFor(int qtKey,
                                                              Qt::KeyboardModifiers modifiers,
                                                              QString const& text) const;
-    /// Closes the tab at @p row, asking first unless every pane is known to be idle (a pane whose program
-    /// cannot be known asks too: window::closeConfirmationFor).
+    /// Closes the tab at @p row (Backspace on it), asking first as `confirm_close` says for
+    /// CloseDoor::IfBusy (window::closeConfirmationFor()).
     void closeTabAskingIfBusy(int row);
 
     window::ChromeArea _chromeArea = window::ChromeArea::Terminal;
