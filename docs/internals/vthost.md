@@ -173,6 +173,7 @@ A peer of any of them gets only the readable refusal; no old codec is kept for t
 | `DaemonExtensionConsent` | 34 | `daemon-extension-consent` | `ExtensionPermissionRequest` / `ExtensionPermissionReply` / `ExtensionPermissionSettled` / `ConsentProof` (tags 63-66): a daemon-scoped extension's grant is asked only of a window that proved the daemon's consent key |
 | `ExtensionPresence` | 35 | `extension-presence` | The daemon extensions' palette rows and what invoking one does (see [Extension presence](#extension-presence)): `ExtensionPresence` (tag 67, server->client), `InvokeExtensionAction` (tag 68, client->server), `RevealPane` (tag 69, server->client), and the served tabs trailing `LayoutState`. A client without it is never sent the rows or the served tabs, and an invocation from it is dropped |
 | `UrlOpen` | 36 | `url-open` | The client opens a web link on its own machine: `OpenUrl` (tag 70, server->client) carries a daemon extension's `url-open`. Sent only to a client that offered it; any other is reported to the extension as `not-supported-yet` |
+| `ForegroundActivity` | 37 | `foreground-activity` | `SessionForeground` (tag 71, server->client) states whether a session's shell is idle or which program runs in front of it, so a window can ask before it closes a pane (see [Foreground activity](#foreground-activity)). Without it (an older daemon) the client goes by the command blocks of a shell with shell integration, and otherwise asks |
 
 A capability's ident travels as a varint and unknown idents survive decoding, so a newer peer's offer
 costs an older one nothing. A protocol version step is reserved for a change to an existing PDU's
@@ -1519,6 +1520,30 @@ client stores the value on the pane's `ChannelPty` on the reactor thread, which 
 (`vtpty::Pty::setInputEchoObserver`); the session installs one that posts to its own thread and re-reads the
 echo there, so the lock appears without waiting for output. A value the client does not know reads as
 `Unknown`. tmux panes have no such field and stay `Unknown`.
+
+### Foreground activity
+
+Whether a hosted session's shell waits at its prompt or a program runs in front of it
+(`vtpty::ForegroundActivity`: `Idle`, `Running` with the program's name, or `Unknown` where the daemon cannot
+tell) travels to viewers so that a window can ask before a close would end that program, gated on
+`Capability::ForegroundActivity` (`foreground-activity`, 37):
+
+| PDU | Tag | Direction | Carries |
+| --- | --- | --- | --- |
+| `SessionForeground` | 71 | daemon → client | a session id, the state's value and the program's name (`vthost/ForegroundWire.hpp`) |
+
+Only the name travels, never the arguments or the command line, which can hold secrets; the trace counts its
+bytes. The daemon decides, since the processes are its own: a session is idle when the process its terminal
+was started with is itself in front and is a shell (`vtpty::foregroundActivityOf()`), so a script named by its
+interpreter runs, and so does `contour vim`. Windows has no foreground process group and answers from the
+process table (`vtpty::foregroundActivityIn()`).
+
+The daemon asks on the loop thread, outside the terminal's lock: in a snapshot, and while a session is active,
+at most once per `FlushPolicy::foregroundCheck` (500 ms) until `FlushPolicy::foregroundWindow` (2 s) after its
+last output or input. A quiet connection asks nothing and wakes no timer. It sends only what differs from what
+the connection was last told, and states it again with each snapshot. The client stores it on the pane's
+`ChannelPty`, and forgets it while the connection is down. A program that starts by itself in a pane quiet for
+longer than the window, and prints nothing, is not noticed until the next output or input.
 
 ### Who configures a daemon session
 

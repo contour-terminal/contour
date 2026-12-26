@@ -35,6 +35,20 @@ TEST_CASE("MockPty.foregroundProcessName", "[vtpty][mockpty]")
     CHECK_FALSE(foregroundOf(pty).has_value());
 }
 
+TEST_CASE("MockPty.foregroundActivity", "[vtpty][mockpty]")
+{
+    auto pty = vtpty::MockPty { TestPageSize };
+    auto const& device = static_cast<vtpty::Pty const&>(pty);
+    CHECK(device.foregroundActivity().state == vtpty::ForegroundState::Unknown);
+
+    pty.setForegroundProcessName("bash");
+    CHECK(device.foregroundActivity().state == vtpty::ForegroundState::Idle);
+
+    pty.setForegroundProcessName("vim");
+    CHECK(device.foregroundActivity()
+          == vtpty::ForegroundActivity { .state = vtpty::ForegroundState::Running, .program = "vim" });
+}
+
 TEST_CASE("Pty.inputEcho.isUnknownUnlessTheDeviceCanTell", "[vtpty][mockpty][inputecho]")
 {
     auto pty = vtpty::MockPty { TestPageSize };

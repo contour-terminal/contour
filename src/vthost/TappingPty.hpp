@@ -88,6 +88,13 @@ class TappingPty final: public vtpty::Pty
         return _inner->foregroundProcessName();
     }
 
+    /// @return What is in front of the wrapped PTY's terminal, which NativeSession reports to its viewers
+    ///         (Capability::ForegroundActivity).
+    [[nodiscard]] vtpty::ForegroundActivity foregroundActivity() const override
+    {
+        return _inner->foregroundActivity();
+    }
+
     /// @return The wrapped PTY (for diagnostics/tests reaching the concrete type).
     [[nodiscard]] vtpty::Pty& inner() noexcept { return *_inner; }
     [[nodiscard]] vtpty::Pty const& inner() const noexcept { return *_inner; }

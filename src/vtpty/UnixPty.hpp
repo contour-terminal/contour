@@ -90,6 +90,13 @@ class UnixPty final: public Pty
     /// @return The name of the program leading foregroundProcessGroup(); none where there is none.
     [[nodiscard]] std::optional<std::string> foregroundProcessName() const override;
 
+    /// Whether @p child, the process this terminal was started with, is itself in front as an idle shell.
+    /// @param child Its process id; the leader of its own process group, as a session leader is.
+    /// @param loginShell The user's login shell. @see foregroundActivityOf
+    /// @return What is in front; Unknown before start(), after close(), or when the terminal has no
+    ///         foreground group.
+    [[nodiscard]] ForegroundActivity foregroundActivityBeside(pid_t child, std::string_view loginShell) const;
+
     UnixPipe& stdoutFastPipe() noexcept { return _stdoutFastPipe; }
 
     /// @name Live-upgrade hand-over (exec of the daemon keeps descriptors, not objects)

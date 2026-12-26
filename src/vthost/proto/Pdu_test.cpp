@@ -18,6 +18,7 @@
 #include <variant>
 #include <vector>
 
+#include <vthost/ForegroundWire.hpp>
 #include <vthost/InputEchoWire.hpp>
 #include <vthost/PermissionWire.hpp>
 #include <vthost/proto/Pdu.hpp>
@@ -1625,6 +1626,12 @@ TEST_CASE("asSessionEvent projects the catalog onto the transient events", "[vth
     REQUIRE(echo.has_value());
     CHECK(std::holds_alternative<SessionInputEcho>(*echo));
     CHECK(sessionOf(*echo) == 6);
+
+    auto const foreground =
+        asSessionEvent(DecodedPdu { SessionForeground { .session = 7, .state = 2, .program = "vim" } });
+    REQUIRE(foreground.has_value());
+    CHECK(std::holds_alternative<SessionForeground>(*foreground));
+    CHECK(sessionOf(*foreground) == 7);
 }
 
 TEST_CASE("asSessionEvent rejects everything that is not a session event", "[vthost][proto]")
@@ -3733,6 +3740,29 @@ TEST_CASE("OpenUrl is tag 70 and round-trips", "[vthost][pdu][presence][proto]")
         DecodedPdu { OpenUrl { .url = "https://github.com/contour-terminal/contour/pull/2369" } };
     CHECK(roundTrip(open) == open);
     CHECK_FALSE(decodePdu(frameOf(PduType::OpenUrl, {})).has_value());
+}
+
+TEST_CASE("SessionForeground is tag 71 and round-trips", "[vthost][pdu][foreground][proto]")
+{
+    STATIC_CHECK(std::to_underlying(PduType::SessionForeground) == 71);
+    auto const pdu =
+        DecodedPdu { SessionForeground { .session = 300, .state = 2, .program = "cargo-nextest" } };
+    CHECK(roundTrip(pdu) == pdu);
+    CHECK_FALSE(decodePdu(frameOf(PduType::SessionForeground, {})).has_value());
+}
+
+TEST_CASE("foregroundFromWire reads every known state back and anything else as Unknown",
+          "[vthost][proto][foreground]")
+{
+    using vtpty::ForegroundActivity;
+    using vtpty::ForegroundState;
+    for (auto const& activity: { ForegroundActivity {},
+                                 ForegroundActivity { .state = ForegroundState::Idle, .program = {} },
+                                 ForegroundActivity { .state = ForegroundState::Running, .program = "vim" } })
+        CHECK(vthost::foregroundFromWire(vthost::foregroundToWire(3, activity)) == activity);
+    CHECK(vthost::foregroundFromWire({ .session = 3, .state = 3, .program = "vim" })
+          == ForegroundActivity {});
+    CHECK(vthost::foregroundFromWire({ .session = 3, .state = 1, .program = "vim" }).program.empty());
 }
 
 namespace

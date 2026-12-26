@@ -95,6 +95,15 @@ class ChannelPty: public Pty
         return _inputEcho.load(std::memory_order_relaxed);
     }
 
+    /// Stores what the peer said is in front of its terminal (a daemon's SessionForeground). Any thread: the
+    /// reactor stores, the GUI thread reads.
+    /// @param activity The peer's answer.
+    void setForegroundActivity(ForegroundActivity activity);
+
+    /// @return What the peer last said; Unknown before it said anything, or for a peer that does not (a tmux
+    ///         pane, an older daemon).
+    [[nodiscard]] ForegroundActivity foregroundActivity() const override;
+
     // vtpty::Pty overrides
     void setInputEchoObserver(InputEchoObserver const& observer) override;
     [[nodiscard]] PtySlave& slave() noexcept override { return _slave; }
@@ -138,6 +147,8 @@ class ChannelPty: public Pty
     /// Not _mutex, which the reader's wait holds. @see setInputEchoObserver
     std::mutex _observerMutex;
     InputEchoObserver _inputEchoObserver;
+    mutable std::mutex _foregroundMutex;    ///< Guards _foregroundActivity alone.
+    ForegroundActivity _foregroundActivity; ///< @see setForegroundActivity
     std::optional<ImageSize> _pixelSize;
     WriteSink _writeSink;
     ResizeSink _resizeSink;

@@ -256,6 +256,10 @@ class [[nodiscard]] Process: public Pty, public ChildProcess
     ///         on a Pty that is not a UnixPty.
     [[nodiscard]] std::optional<std::string> foregroundProcessName() const override;
 
+    /// @return Whether a program runs in front of the child's shell; Idle while the child is still being
+    ///         spawned, Unknown without a child, or on a Pty that is not a UnixPty.
+    [[nodiscard]] ForegroundActivity foregroundActivity() const override;
+
     /// Asks the child to end, or does nothing when there is no child running. On Windows, which has no
     /// signals, every hint ends it outright: a held-directory child's whole job, which is its tree.
     /// @param terminationHint How to ask.

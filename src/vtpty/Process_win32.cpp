@@ -895,4 +895,12 @@ std::optional<std::string> Process::foregroundProcessName() const
     return foregroundProcessOf(descendantsOf(pid), static_cast<uint32_t>(pid));
 }
 
+ForegroundActivity Process::foregroundActivity() const
+{
+    auto const pid = _d->processInfo.dwProcessId;
+    if (_d->processInfo.hProcess == nullptr || pid == 0)
+        return {};
+    return foregroundActivityIn(descendantsOf(pid), static_cast<uint32_t>(pid));
+}
+
 } // namespace vtpty

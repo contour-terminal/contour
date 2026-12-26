@@ -43,6 +43,7 @@
 #include <vthost/ContextWire.hpp>
 #include <vthost/CursorStyle.hpp>
 #include <vthost/DaemonControlWire.hpp>
+#include <vthost/ForegroundWire.hpp>
 #include <vthost/GracefulClose.hpp>
 #include <vthost/GridWire.hpp>
 #include <vthost/HostIdentity.hpp>
@@ -559,6 +560,8 @@ void NativeSession::forgetSession(SessionId session)
     _activityMarks.erase(session.value);
     _inputEchoPending.erase(session.value);
     _inputEchoSent.erase(session.value);
+    _foregroundActiveUntil.erase(session.value);
+    _foregroundSent.erase(session.value);
     _softFontsSent.erase(session.value);
 }
 
@@ -1067,6 +1070,52 @@ void NativeSession::noteInputEchoActivity()
     _inputEchoActiveUntil = _loop.clock().now() + _services.flush.inputEchoWindow;
 }
 
+bool NativeSession::mirrorsForeground() const noexcept
+{
+    return _negotiated && _negotiated->shared.contains(proto::Capability::ForegroundActivity);
+}
+
+void NativeSession::pushForeground(SessionId session)
+{
+    auto* const terminal = _host.terminal(session);
+    if (terminal == nullptr)
+    {
+        _foregroundSent.erase(session.value); // gone: nothing more to tell of it
+        return;
+    }
+    auto activity = terminal->device().foregroundActivity();
+    auto const [sent, inserted] = _foregroundSent.try_emplace(session.value);
+    if (sent->second == activity)
+        return;
+    sent->second = activity;
+    emitSessionEvent(foregroundToWire(session.value, std::move(activity)));
+}
+
+void NativeSession::noteForegroundActivity(SessionId session)
+{
+    if (mirrorsForeground())
+        _foregroundActiveUntil.insert_or_assign(session.value,
+                                                _loop.clock().now() + _services.flush.foregroundWindow);
+}
+
+void NativeSession::checkForegroundWhenDue()
+{
+    if (_foregroundActiveUntil.empty() || _closed)
+        return;
+    auto const now = _loop.clock().now();
+    if (now >= _nextForegroundCheck)
+    {
+        _nextForegroundCheck = now + _services.flush.foregroundCheck;
+        for (auto const session: _foregroundActiveUntil | std::views::keys)
+            pushForeground(SessionId { session });
+        // Asked once more at or after the end of its window, so that what a session settled on is what the
+        // client was told.
+        std::erase_if(_foregroundActiveUntil, [now](auto const& entry) { return now >= entry.second; });
+    }
+    if (!_foregroundActiveUntil.empty())
+        scheduleFlush(_nextForegroundCheck);
+}
+
 void NativeSession::sessionPermissionRequested(SessionId session, proto::PermissionRequest const& request)
 {
     // A question is asked in its pane: one in a workspace this client does not show waits for a client that
@@ -1453,6 +1502,9 @@ core::async::Task<void> NativeSession::flushAt(SpawnedFlowClaim claim,
     for (auto const session: std::exchange(_inputEchoPending, {}))
         pushInputEcho(SessionId { session });
     checkInputEchoWhenDue();
+    for (auto const session: _pendingSessions)
+        noteForegroundActivity(SessionId { session });
+    checkForegroundWhenDue();
     for (auto const session: std::exchange(_pendingSessions, {}))
         if (snapshotPending(SessionId { session }))
             _pendingSessions.insert(session);
@@ -2285,6 +2337,15 @@ core::async::Task<void> NativeSession::streamSnapshots(SpawnedFlowClaim claim)
         pushSoftFonts(session);
         // A snapshot states the echo too, for a client that attached while a prompt waits.
         pushInputEcho(session);
+        // And what runs in it, so that a window can close an idle pane it just opened without a question.
+        // Stated again even when unchanged: a client forgets it with the pane it showed the session in.
+        noteForegroundActivity(session);
+        if (mirrorsForeground())
+        {
+            _foregroundSent.erase(session.value);
+            pushForeground(session);
+            scheduleFlush(_loop.clock().now() + _services.flush.foregroundCheck);
+        }
         // A snapshot that stated only the newest records that fit had buildPush queue the older
         // remainder as increments, which the debounce holds back until this run is off the wire.
         auto const rows = built->delta.lines.size();
@@ -2402,8 +2463,11 @@ void NativeSession::handleInput(proto::Input const& input)
     {
         noteInputEchoActivity();
         _inputEchoPending.insert(input.session);
-        scheduleFlush(_loop.clock().now() + _services.flush.coalesceDelay);
     }
+    // The keys may start a program that prints nothing, or end one.
+    noteForegroundActivity(SessionId { input.session });
+    if (mirrorsInputEcho() || mirrorsForeground())
+        scheduleFlush(_loop.clock().now() + _services.flush.coalesceDelay);
 }
 
 void NativeSession::handlePdu(proto::DecodedFrame const& frame)
