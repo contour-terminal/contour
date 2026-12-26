@@ -4,6 +4,7 @@ description: >-
   dependencies, Qt, vcpkg with its NuGet binary cache, CMake, the MSVC developer environment and Rust.
   One copy, so that the job a pull request runs (plain) and the one that ships (production) cannot drift.
   The per-step time limits of a workflow do not exist inside a composite action; the job bounds this step.
+  The calling job sets VCPKG_BINARY_SOURCES, which decides whether vcpkg also writes to its binary cache.
 inputs:
   github-token:
     description: "The token vcpkg's NuGet binary cache on GitHub Packages is read and written with."
@@ -71,15 +72,12 @@ runs:
         git clone --depth 1 https://github.com/microsoft/vcpkg.git ${{ runner.workspace }}\vcpkg
         ${{ runner.workspace }}\vcpkg\bootstrap-vcpkg.bat
         ${{ runner.workspace }}\vcpkg\vcpkg.exe fetch nuget
-      env:
-        VCPKG_BINARY_SOURCES: "clear;nuget,GitHub,readwrite"
     - name: "vcpkg: Install dependencies"
       shell: pwsh
       run: |
         ${{ runner.workspace }}\vcpkg\vcpkg.exe install --triplet x64-windows
       env:
         VCPKG_ROOT: "${{ runner.workspace }}/vcpkg"
-        VCPKG_BINARY_SOURCES: "clear;nuget,GitHub,readwrite"
     # CMake 3.30 is the first to honour CPACK_WIX_VERSION: older ones run WiX 3's candle and light whatever
     # WiX the package job installs.
     - name: "Install cmake"

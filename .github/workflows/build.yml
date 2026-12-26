@@ -1598,7 +1598,10 @@ jobs:
       packages: write
     env:
       CMAKE_PRESET: "msvc-ci"
-      VCPKG_BINARY_SOURCES: "clear;nuget,GitHub,readwrite"
+      # Pull requests only read the cache. An upload that times out takes 100 seconds per package, and vcpkg
+      # waits for all of them, twice per job: over 40 minutes of the limit above when GitHub Packages did not
+      # answer. Master pushes and the merge queue fill the cache.
+      VCPKG_BINARY_SOURCES: "clear;nuget,GitHub,${{ github.event_name == 'pull_request' && 'read' || 'readwrite' }}"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # The pinned lint tools (actionlint, typos) that `check_workflows` and `check_spelling` download from
