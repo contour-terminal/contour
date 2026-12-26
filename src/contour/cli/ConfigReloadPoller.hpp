@@ -10,6 +10,7 @@
 #include <expected>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -28,15 +29,14 @@ enum class ReloadOutcome : uint8_t
     Failed = 2,    ///< It changed and did not load; the old catalog stays, until the file changes again.
 };
 
-/// Polls a configuration file's last-write time and reloads the profile catalog when it moves.
+/// Reloads the catalog when the configuration file or one of its profile files changes.
 class ConfigReloadPoller
 {
   public:
     /// Loads the configuration into a fresh catalog, or says why it could not.
     using Loader = std::function<std::expected<std::shared_ptr<vthost::ProfileCatalog const>, std::string>()>;
 
-    /// Reads the file's last-write time once, so the configuration the daemon started from is not loaded a
-    /// second time.
+    /// Records the initial file times so the configuration is not loaded twice.
     /// @param fileSystem Where the file's time is read (not owned; outlives this).
     /// @param configFile The configuration file.
     /// @param load What loads it into a catalog.
@@ -52,8 +52,9 @@ class ConfigReloadPoller
     core::platform::FileSystem const& _fileSystem;
     std::filesystem::path _configFile;
     Loader _load;
-    /// The last-write time last seen; nullopt while the file could not be read, as when it is absent.
-    std::optional<std::filesystem::file_time_type> _lastSeen;
+    using FileTimes = std::map<std::filesystem::path, std::filesystem::file_time_type>;
+    [[nodiscard]] std::optional<FileTimes> fileTimes() const;
+    std::optional<FileTimes> _lastSeen;
 };
 
 } // namespace contour::cli
