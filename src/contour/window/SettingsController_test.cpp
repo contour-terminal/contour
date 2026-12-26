@@ -914,6 +914,181 @@ TEST_CASE("SettingsController: a contour.yml profile cannot be deleted", "[setti
     CHECK(refused.error().kind == config::SettingsErrorKind::ReadOnly);
 }
 
+TEST_CASE("SettingsController: a generated profile is edited into its side file", "[settings][generated]")
+{
+    auto fx = Fixture(config::defaultConfigString());
+    auto const contourYml = fx.fileContent("contour.yml");
+    auto const row = rowNamed(fx.controller->profiles(), "main");
+    CHECK(row.value("origin").toString() == "generated");
+    CHECK(row.value("editable").toBool());
+    CHECK(row.value("banner").toString().isEmpty());
+    CHECK(row.value("notice").toString().isEmpty());
+    CHECK_FALSE(row.value("canTakeOver").toBool());
+
+    // Opening it writes nothing.
+    fx.controller->editProfile("main");
+    REQUIRE_FALSE(fx.controller->editingReadOnly());
+    CHECK_FALSE(fx.controller->hasChanges());
+    CHECK(fx.scheduler->pendingDelay() == std::nullopt);
+
+    // Nothing of Settings' to delete or rename yet.
+    CHECK_FALSE(fx.controller->deleteProfile("main").has_value());
+    CHECK_FALSE(fx.controller->renameProfile("main", "mine").has_value());
+
+    REQUIRE(fx.controller->setProfileField("font_size", 21.0).has_value());
+    fx.fire();
+    auto const file = config::relativePathOf(config::profileFile("main"));
+    REQUIRE(fx.fileContent(file).has_value());
+    CHECK(fx.fileContent("contour.yml") == contourYml);
+    CHECK(fx.cfg.profileOrigins.at("main") == config::SettingsOrigin::SideFile);
+    CHECK(fx.cfg.findProfile("main")->fonts.value().size.pt == 21.0);
+    CHECK_FALSE(fx.controller->editingReadOnly());
+
+    SECTION("it is there after a restart")
+    {
+        fx.reload();
+        fx.restartController();
+        fx.controller->editProfile("main");
+        CHECK_FALSE(fx.controller->editingReadOnly());
+        CHECK(fx.cfg.findProfile("main")->fonts.value().size.pt == 21.0);
+    }
+
+    SECTION("Revert takes the side file away again")
+    {
+        fx.controller->revertChanges();
+        CHECK_FALSE(fx.fileContent(file).has_value());
+        CHECK(fx.cfg.profileOrigins.at("main") == config::SettingsOrigin::Generated);
+        CHECK(fx.cfg.findProfile("main")->fonts.value().size.pt != 21.0);
+        CHECK_FALSE(fx.controller->editingReadOnly());
+    }
+
+    SECTION("it cannot be renamed, as main would still be there")
+    {
+        auto const refused = fx.controller->renameProfile("main", "mine");
+        REQUIRE_FALSE(refused.has_value());
+        CHECK(refused.error().kind == config::SettingsErrorKind::ReadOnly);
+        CHECK(refused.error().message.contains("Duplicate it instead"));
+        CHECK(fx.fileContent(file).has_value());
+    }
+
+    SECTION("deleting it returns to contour.yml's, which stays open")
+    {
+        CHECK(rowNamed(fx.controller->profiles(), "main").value("remainsWhenDeleted").toBool());
+        REQUIRE(fx.controller->deleteProfile("main").has_value());
+        CHECK_FALSE(fx.fileContent(file).has_value());
+        CHECK(fx.cfg.profileOrigins.at("main") == config::SettingsOrigin::Generated);
+        CHECK(fx.controller->editingProfile() == "main");
+        CHECK_FALSE(fx.controller->editingReadOnly());
+        CHECK(rowWithKey(fx.controller->profileFields(), "font_size").value("value").toDouble() != 21.0);
+        CHECK(fx.fileContent("contour.yml") == contourYml);
+    }
+    CHECK(fx.errors.isEmpty());
+}
+
+TEST_CASE("SettingsController: the built-in fallback profile is editable", "[settings][generated]")
+{
+    auto fx = Fixture("default_profile: main\n");
+    auto const contourYml = fx.fileContent("contour.yml");
+    fx.controller->editProfile("main");
+    REQUIRE_FALSE(fx.controller->editingReadOnly());
+    REQUIRE(fx.controller->setProfileField("font_size", 21.0).has_value());
+    fx.fire();
+    CHECK(fx.cfg.findProfile("main")->fonts.value().size.pt == 21.0);
+    CHECK(fx.fileContent("contour.yml") == contourYml);
+}
+
+TEST_CASE("SettingsController: a generated profile of a locked configuration is read-only",
+          "[settings][generated]")
+{
+    auto fx = Fixture("gui_config_locked: true\n");
+    fx.controller->editProfile("main");
+    CHECK(fx.controller->editingReadOnly());
+    CHECK_FALSE(fx.controller->setProfileField("font_size", 21.0).has_value());
+    CHECK_FALSE(fx.controller->takeOverProfile("main").has_value());
+}
+
+TEST_CASE("SettingsController: a generated profile changed by hand while it is open turns read-only",
+          "[settings][generated]")
+{
+    auto fx = Fixture("default_profile: main\n");
+    fx.controller->editProfile("main");
+    REQUIRE_FALSE(fx.controller->editingReadOnly());
+
+    fx.handEdit("contour.yml", BasicConfig);
+    fx.reload();
+    CHECK(fx.controller->editingReadOnly());
+    CHECK_FALSE(fx.controller->setProfileField("font_size", 21.0).has_value());
+}
+
+TEST_CASE("SettingsController: a side file that does not parse is never written over",
+          "[settings][generated]")
+{
+    auto const broken = std::string { "font: [unclosed\n" };
+    auto const file = config::relativePathOf(config::profileFile("main"));
+    auto fx = Fixture("default_profile: main\n");
+    std::filesystem::create_directories(fx.configDir() / "profiles");
+    fx.handEdit(file, broken);
+
+    SECTION("beside a generated profile")
+    {
+    }
+    SECTION("beside one maintained by hand")
+    {
+        fx.handEdit("contour.yml", BasicConfig);
+    }
+    fx.reload();
+    fx.controller->editProfile("main");
+    CHECK(fx.controller->editingReadOnly());
+    auto const row = rowNamed(fx.controller->profiles(), "main");
+    CHECK(row.value("notice").toString().contains("profiles/main.yml cannot be read"));
+    CHECK_FALSE(row.value("canTakeOver").toBool());
+    CHECK_FALSE(fx.controller->takeOverProfile("main").has_value());
+    fx.fire();
+    CHECK(fx.fileContent(file) == broken);
+}
+
+TEST_CASE("SettingsController: Edit in Settings saves contour.yml's profile as it is",
+          "[settings][generated]")
+{
+    auto fx = Fixture(BasicConfig);
+    auto const contourYml = fx.fileContent("contour.yml");
+    auto const before = config::emitProfileYaml(*fx.cfg.findProfile("main"));
+    fx.controller->editProfile("main");
+    REQUIRE(fx.controller->editingReadOnly());
+    REQUIRE(rowNamed(fx.controller->profiles(), "main").value("canTakeOver").toBool());
+
+    fx.controller->editInSettings("main");
+    CHECK(fx.controller->editingProfile() == "main");
+    CHECK_FALSE(fx.controller->editingReadOnly());
+    fx.fire();
+    CHECK(config::emitProfileYaml(*fx.cfg.findProfile("main")) == before);
+    CHECK(fx.cfg.profileOrigins.at("main") == config::SettingsOrigin::SideFile);
+    CHECK(fx.fileContent("contour.yml") == contourYml);
+
+    // Both files define it now: the page says which one counts.
+    auto const row = rowNamed(fx.controller->profiles(), "main");
+    CHECK(row.value("notice").toString().contains("contour.yml also defines this profile"));
+    CHECK_FALSE(row.value("canTakeOver").toBool());
+    REQUIRE(fx.controller->setProfileField("font_size", 21.0).has_value());
+    fx.fire();
+    CHECK(fx.cfg.findProfile("main")->fonts.value().size.pt == 21.0);
+
+    SECTION("Revert makes it read-only again")
+    {
+        fx.controller->revertChanges();
+        CHECK(fx.controller->editingReadOnly());
+        CHECK(config::emitProfileYaml(*fx.cfg.findProfile("main")) == before);
+    }
+    SECTION("so does deleting what Settings saved")
+    {
+        REQUIRE(fx.controller->deleteProfile("main").has_value());
+        CHECK(fx.controller->editingProfile() == "main");
+        CHECK(fx.controller->editingReadOnly());
+        CHECK(config::emitProfileYaml(*fx.cfg.findProfile("main")) == before);
+    }
+    CHECK(fx.errors.isEmpty());
+}
+
 TEST_CASE("SettingsController: setDefaultProfile persists to settings.yml and overrides", "[settings]")
 {
     auto fx = Fixture(BasicConfig);

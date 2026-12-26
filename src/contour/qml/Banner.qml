@@ -1,6 +1,6 @@
 // vim:syntax=qml
 // A full-width band that says one thing and offers up to two ways to answer it: a glyph, a word-wrapped
-// message, an optional action button and a dismiss button.
+// message, up to two optional action buttons and a dismiss button.
 //
 // Placed by its user; it only fills the width it is given. It takes its fill, text and glyph colours
 // (the buttons' labels included), its insets and its font from the `chromeStyle` tokens, so under the
@@ -29,7 +29,12 @@ Control {
     /// The action button's objectName, for a host whose action has a name of its own.
     property string actionName: "bannerAction"
 
+    /// A second action button's label, and its objectName. Empty: no such button.
+    property string secondActionText
+    property string secondActionName: "bannerSecondAction"
+
     signal actionTriggered()
+    signal secondActionTriggered()
     signal dismissed()
 
     visible: text.length > 0
@@ -90,6 +95,17 @@ Control {
             font: chromeStyle.type.footnote
             Accessible.name: text
             onClicked: root.actionTriggered()
+        }
+
+        Button {
+            objectName: root.secondActionName
+            // The label sits on the banner's fill, not on the window, so it takes the banner's text colour.
+            palette.buttonText: chromeStyle.colors.bannerText
+            visible: root.secondActionText.length > 0
+            text: root.secondActionText
+            font: chromeStyle.type.footnote
+            Accessible.name: text
+            onClicked: root.secondActionTriggered()
         }
 
         Button {

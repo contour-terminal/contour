@@ -1471,6 +1471,9 @@ constexpr StringLiteral ProfilesConfig {
     "{comment}\n"
     "{comment} Dominates how your terminal visually looks like. You will need at least one terminal "
     "profile.\n"
+    "{comment}\n"
+    "{comment} The settings window never changes this file. What it saves for a profile is in\n"
+    "{comment} profiles/<name>.yml beside it, and is used instead of the profile of that name here.\n"
     "profiles:\n"
     "\n"
 };
