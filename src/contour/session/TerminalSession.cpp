@@ -1849,12 +1849,41 @@ std::string TerminalSession::foregroundProcessName() const
     return _terminal.device().foregroundProcessName().value_or(std::string {});
 }
 
-window::PaneActivity TerminalSession::paneActivity() const
+window::PaneProgram TerminalSession::paneProgram() const
 {
-    // Same rule as foregroundProcessName(): a remote-hosted pane's program is the host's to name.
-    if (_hosting == SessionHosting::Remote)
-        return window::PaneActivity::Unknown;
-    return window::paneActivityOf(_profile.shell.value().program, _terminal.device().foregroundProcessName());
+    if (paneState() == window::PaneState::Ended)
+        return { .activity = window::PaneActivity::Idle, .program = {} };
+    // Asked of the process table for a local pane; what the daemon last said for a mirrored one.
+    auto fromDevice = window::paneProgramOf(_terminal.device().foregroundActivity());
+    if (fromDevice.activity == window::PaneActivity::Running)
+        return fromDevice;
+    // A shell with integration says what it runs. That tells where the device cannot (an older daemon, a tmux
+    // pane, a shell behind flatpak-spawn), and where it sees the shell alone: a function or a builtin runs in
+    // the shell itself.
+    auto fromShell = programOfCurrentBlock();
+    auto const shellKnowsMore = fromDevice.activity == window::PaneActivity::Unknown
+                                || fromShell.activity == window::PaneActivity::Running;
+    return shellKnowsMore ? std::move(fromShell) : std::move(fromDevice);
+}
+
+window::PaneProgram TerminalSession::programOfCurrentBlock() const
+{
+    return core::locked(_terminal, [this]() -> window::PaneProgram {
+        auto const* const block = _terminal.commandBlocks().current();
+        if (block == nullptr)
+            return {};
+        switch (block->state)
+        {
+            case vtbackend::CommandBlockState::Prompting:
+                return { .activity = window::PaneActivity::Idle, .program = {} };
+            case vtbackend::CommandBlockState::Running: {
+                auto const line = block->commandLine.display();
+                return window::runningProgram(std::string_view { line }.substr(0, line.find(' ')));
+            }
+            case vtbackend::CommandBlockState::Finished: break;
+        }
+        return {};
+    });
 }
 
 std::vector<std::string> TerminalSession::tabHoverLines() const
@@ -6606,14 +6635,19 @@ bool TerminalSession::operator()(actions::PasteSelection paste)
 
 bool TerminalSession::operator()(actions::Quit)
 {
-    // TODO: later warn here when more then one terminal view is open
-    // Deliberately NOT locked: closing the device is precisely the mechanism that breaks the parser
-    // thread out of its blocking read. Serializing it behind that thread's own lock is what we are
-    // trying to avoid.
-    terminal().device().close();
-    // Unwind the event loop rather than calling exit(): the PTY reader thread may still be
-    // running, and exit() would run static destructors underneath it.
-    QCoreApplication::exit(EXIT_SUCCESS);
+    // The session may end while the question is open; quitting goes on without it.
+    auto const quit = [self = QPointer<TerminalSession> { this }] {
+        // Deliberately NOT locked: closing the device is precisely the mechanism that breaks the parser
+        // thread out of its blocking read. Serializing it behind that thread's own lock is what we are
+        // trying to avoid.
+        if (self)
+            self->terminal().device().close();
+        // Unwind the event loop rather than calling exit(): the PTY reader thread may still be
+        // running, and exit() would run static destructors underneath it.
+        QCoreApplication::exit(EXIT_SUCCESS);
+    };
+    if (_manager->askBeforeQuitting(quit) == window::CloseConfirmation::None)
+        quit();
     return true;
 }
 
@@ -7252,7 +7286,7 @@ bool TerminalSession::operator()(actions::SetTabBarPosition action)
 
 bool TerminalSession::operator()(actions::CloseTab)
 {
-    _manager->closeTab(this);
+    _manager->requestCloseTab(this);
     return true;
 }
 
@@ -7500,7 +7534,7 @@ bool TerminalSession::operator()(actions::ClosePane)
 {
     // The user's explicit "end this" affordance: Destroy, so a daemon-hosted session is closed on
     // the daemon too rather than left running with no view.
-    _manager->closeActivePane(/*acting*/ this, SessionEnd::Destroy);
+    _manager->requestClosePane(this);
     return true;
 }
 

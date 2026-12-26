@@ -50,6 +50,7 @@
 #include <contour/platform/PlatformAppearance.hpp>
 #include <contour/platform/QtInvoke.hpp>
 #include <contour/platform/QtPath.hpp>
+#include <contour/platform/QuitGate.hpp>
 #include <contour/platform/SecureInput.hpp>
 #include <contour/remote/DaemonLink.hpp>
 #include <contour/remote/DaemonSwitchDirectory.hpp>
@@ -196,6 +197,7 @@
 #include <ranges>
 #include <system_error>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -2833,6 +2835,29 @@ void ContourGuiApp::runMenuBarAction(actions::Action const& action, command::Act
     }
 }
 
+platform::QuitVerdict ContourGuiApp::decideQuit(platform::QuitOrigin origin)
+{
+    using Consent = session::TerminalSessionManager::QuitConsent;
+    if (origin == platform::QuitOrigin::System)
+    {
+        // The windows are closed next, and none may keep the logout waiting. Another application can still
+        // cancel it; then the windows ask again.
+        _sessionManager.setQuitConsent(Consent::Given);
+        QTimer::singleShot(SystemQuitConsentTime, &_sessionManager, [this] {
+            _sessionManager.setQuitConsent(Consent::None);
+        });
+        return platform::QuitVerdict::Proceed;
+    }
+    auto const asked = _sessionManager.askBeforeQuitting([this] {
+        // Delivered before it returns: the Quit event, and with it every window's close.
+        _sessionManager.setQuitConsent(Consent::Given);
+        QCoreApplication::quit();
+        _sessionManager.setQuitConsent(Consent::None);
+    });
+    return asked == window::CloseConfirmation::Ask ? platform::QuitVerdict::Hold
+                                                   : platform::QuitVerdict::Proceed;
+}
+
 void ContourGuiApp::warnOfMenuOwnedBindings() const
 {
     for (auto const& chord: window::menuOwnedBindings(_config.inputMappings.value(), _menuBarPlacement))
@@ -2852,10 +2877,15 @@ void ContourGuiApp::runWithoutWindow(actions::Action const& action, QScreen* anc
     }
     if (std::holds_alternative<actions::Quit>(action))
     {
-        // The prompts that are open end with the app: ssh's helpers are told, and the attach is given up.
-        _askpassRouter->shutdown();
-        // As TerminalSession's Quit does: unwind the event loop rather than exit().
-        _exitEventLoop(EXIT_SUCCESS);
+        auto const quit = [this] {
+            // The prompts that are open end with the app: ssh's helpers are told, and the attach is given up.
+            _askpassRouter->shutdown();
+            // As TerminalSession's Quit does: unwind the event loop rather than exit().
+            _exitEventLoop(EXIT_SUCCESS);
+        };
+        // A quick terminal may still run a program, though no ordinary window is left to ask in.
+        if (_sessionManager.askBeforeQuitting(quit) == window::CloseConfirmation::None)
+            quit();
         return;
     }
     if (std::holds_alternative<actions::NewTerminal>(action))
@@ -3731,6 +3761,18 @@ int ContourGuiApp::terminalGuiAction()
     // status to the process exit code. The mapping is the pure exitCodeFor() (ExitCode.h), extracted
     // so it is unit-testable without the event loop. NB: sequenced explicitly — passing exec() as an
     // argument alongside _exitStatus would read _exitStatus before the loop populated it.
+    // A quit that reaches the application rather than a window (the Dock's, the tray's) asks once, as the
+    // Quit action does; one that ends the login session never waits for an answer.
+    auto const quitGate = platform::QuitGate {
+        platform::currentQuitOrigin,
+        [this](platform::QuitOrigin origin) { return decideQuit(origin); },
+    };
+#ifndef QT_NO_SESSIONMANAGER
+    QObject::connect(qGuiApp,
+                     &QGuiApplication::commitDataRequest,
+                     &_sessionManager,
+                     [this](QSessionManager&) { std::ignore = decideQuit(platform::QuitOrigin::System); });
+#endif
     auto const loopResult = QApplication::exec();
     // A probe the app quit before has the last word too: a closed window or an ended session is not a run.
     if (_latencyProbeRequest && !_latencyProbeExitCode)
@@ -3933,6 +3975,13 @@ void ContourGuiApp::startQuickTerminal()
     connect(&_sessionManager, &session::TerminalSessionManager::windowRemoved, this, [this] {
         platform::postToObject(this, [this] { quitIfNothingKeepsAppAlive(); });
     });
+    connect(&_sessionManager, &session::TerminalSessionManager::panelNeeded, this, [this] {
+        // Posted: the question may be put while the quick terminal goes off the screen.
+        platform::postToObject(this, [this] {
+            if (_quickTerminal)
+                _quickTerminal->reveal();
+        });
+    });
 }
 
 void ContourGuiApp::quitIfNothingKeepsAppAlive()
@@ -3945,7 +3994,9 @@ void ContourGuiApp::quitIfNothingKeepsAppAlive()
                                      : window::WindowVisibility::Hidden;
     auto const facts =
         window::windowFactsOf(QGuiApplication::topLevelWindows(), _quickTerminal->window(), panelVisibility);
-    if (!window::anyWindowKeepsAppAlive(facts))
+    // Told not to quit while a program runs in the quick terminal: hiding it, or its losing the focus, does
+    // not ask once more.
+    if (!window::anyWindowKeepsAppAlive(facts) && !_sessionManager.holdsQuitQuestion())
         QCoreApplication::quit();
 }
 

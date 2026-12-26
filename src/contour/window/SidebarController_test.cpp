@@ -35,6 +35,7 @@
 #include <optional>
 #include <ranges>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <QtTest/QSignalSpy>
@@ -584,6 +585,45 @@ TEST_CASE("a Terminal-row sidebar width is remembered in cells, not pixels", "[c
     contour::geometry::rememberSidebarUnits(prefs, LengthUnit::Pixel, 300);
     CHECK(prefs.widthPx == 300);
     CHECK(prefs.widthCells == 30);
+}
+
+TEST_CASE("under confirm_close: running a sidebar menu's Close Tab… asks only while a program runs",
+          "[contour][sidebar][controller][close]")
+{
+    auto factoryOwned = std::make_unique<contour::test::MockPtySessionFactory>();
+    auto* const factory = factoryOwned.get();
+    auto app = contour::test::TestApp { std::move(factoryOwned) };
+    app.app().config().confirmClose = contour::config::ConfirmClose::Running;
+    auto const window =
+        contour::test::ScopedController { app.manager(), contour::config::MenuPresentation::InScene };
+    auto const made = contour::test::createSessionTabs(app.manager(), *window, 3);
+    REQUIRE(factory->createdPtys.size() == 3);
+    factory->createdPtys[0]->setForegroundProcessName("vim");
+    factory->createdPtys[1]->setForegroundProcessName("zsh");
+
+    auto always =
+        QSignalSpy { &*window, &contour::window::WindowController::sidebarCloseConfirmationRequested };
+    auto asked = QSignalSpy { &*window, &contour::window::WindowController::closeQuestionRequested };
+    auto const closeFromMenu = [&](std::size_t index) {
+        window->sidebar().openContextMenu(tabRowOf(*window, made.tabs[index].value), QPointF { 3, 4 });
+        auto const close = actionIdOf(window->sidebarContextMenuModel(), "Close Tab…");
+        REQUIRE(close.has_value());
+        window->triggerSidebarContextMenuAction(*close);
+    };
+
+    closeFromMenu(0);
+    REQUIRE(asked.count() == 1);
+    CHECK(asked.front().at(0).toMap().value("message").toString().contains("vim"));
+    CHECK_FALSE(factory->createdPtys[0]->isClosed());
+    window->confirmRequestedClose();
+    CHECK(factory->createdPtys[0]->isClosed());
+
+    // An idle shell closes at once, and the tab the menu was opened on, not the one the window shows.
+    closeFromMenu(1);
+    CHECK(asked.count() == 1);
+    CHECK(factory->createdPtys[1]->isClosed());
+    CHECK_FALSE(factory->createdPtys[2]->isClosed());
+    CHECK(always.isEmpty());
 }
 
 TEST_CASE("a sidebar menu's Close Tab… asks first and closes the row it was opened on only once confirmed",

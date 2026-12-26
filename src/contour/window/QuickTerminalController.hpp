@@ -110,6 +110,10 @@ class QuickTerminalController: public QObject
     /// @param activationToken The desktop's focus-stealing token; empty where there is none.
     void press(std::string activationToken);
 
+    /// Brings an existing quick terminal onto the screen and gives it the focus, for a question asked in it;
+    /// one that is there already stays, and none is made.
+    void reveal();
+
   private:
     void applyHotkey();
     void dispatch(QuickTerminalEvent event);

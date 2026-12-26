@@ -249,6 +249,7 @@ set(_header_files
     window/SidebarDropPolicy.hpp
     window/SidebarSelection.hpp
     window/CloseDialogTable.hpp
+    window/ClosePolicy.hpp
     window/PickerAccessory.hpp
     window/SidebarControls.hpp
     window/SidebarToggle.hpp
@@ -1141,6 +1142,7 @@ if(CONTOUR_FRONTEND_GUI)
             window/SettingsWindowRules_test.cpp
             platform/PopupShadow_test.cpp
             platform/OffThreadJobs_test.cpp
+            platform/QuitGate_test.cpp
             platform/QtInvoke_test.cpp
             platform/ExecutionPolicySource_test.cpp
             platform/Clipboard_test.cpp
@@ -1281,6 +1283,7 @@ if(CONTOUR_FRONTEND_GUI)
             test/SettingsPageQml_test.cpp
             window/AppMenuBar_test.cpp
             window/ChromeFocusController_test.cpp
+            window/CloseQuestion_test.cpp
             window/MenuRouting_test.cpp
             window/MultiWindow_test.cpp
             window/WindowMenus_test.cpp
@@ -1881,6 +1884,7 @@ if(CONTOUR_TESTING)
         window/SidebarDropPolicy_test.cpp
         window/SidebarSelection_test.cpp
         window/CloseDialogTable_test.cpp
+        window/ClosePolicy_test.cpp
         window/SidebarToggle_test.cpp
         window/PopupAnchor_test.cpp
         window/Utf16Offsets_test.cpp

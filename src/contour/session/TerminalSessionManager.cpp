@@ -43,6 +43,7 @@
 #include <QtQuick/QQuickWindow>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <exception>
 #include <filesystem>
@@ -52,6 +53,7 @@
 #include <memory>
 #include <optional>
 #include <ranges>
+#include <set>
 #include <string>
 #include <tuple>
 #include <type_traits>
@@ -1253,7 +1255,8 @@ void TerminalSessionManager::createNewTab(TerminalSession* acting,
 
 void TerminalSessionManager::closeAllTabs(TerminalSession* acting)
 {
-    if (auto* controller = controllerHostingSession(acting))
+    auto* const controller = controllerHostingSession(acting);
+    if (controller != nullptr && !controller->askBeforeClosingWindow())
         controller->closeWindow();
 }
 
@@ -2080,20 +2083,20 @@ void TerminalSessionManager::nameNewWorkspace(vtworkspace::WorkspaceId workspace
 
 void TerminalSessionManager::closeWorkspace(window::WindowController& window, uint64_t workspace)
 {
-    auto activities = std::vector<window::PaneActivity> {};
-    auto program = std::string {};
-    auto label = std::string {};
+    auto const* const source = window.directorySource();
+    auto const directory =
+        listsRemotely(window) && source != nullptr ? source->directory() : window::WorkspaceDirectory {};
+    auto subject = window::CloseSubject {};
+    auto panes = std::vector<window::PaneProgram> {};
     if (listsRemotely(window))
     {
-        auto const* const source = window.directorySource();
-        auto const directory = source != nullptr ? source->directory() : window::WorkspaceDirectory {};
         // The daemon keeps its last workspace, as an in-process window keeps its own.
         auto const* const listed = window::findWorkspace(directory, workspace);
         if (listed == nullptr || directory.workspaces.size() < 2)
             return;
-        label = listed->name;
-        // A daemon's pane runs a program this process cannot name: it may be running vim.
-        activities.assign(window::sessionsOf(listed->tabs).size(), window::PaneActivity::Unknown);
+        subject.label = listed->name;
+        subject.tabs = listed->tabs.size();
+        panes = window.programsListed(window::CloseDoor::IfBusy, listed->tabs);
     }
     else
     {
@@ -2101,22 +2104,134 @@ void TerminalSessionManager::closeWorkspace(window::WindowController& window, ui
         auto const* const held = _model->workspace(id);
         if (held == nullptr || !ownsWorkspace(window, id) || ownsOneWorkspaceOnly(window))
             return;
-        label = std::string { _workspaceNames.nameOf(id) };
-        for (auto const* const session: sessionsInWorkspace(*held))
-        {
-            auto const activity = session->paneActivity();
-            activities.push_back(activity);
-            if (activity == window::PaneActivity::Running && program.empty())
-                program = session->foregroundProcessName();
-        }
+        subject.label = std::string { _workspaceNames.nameOf(id) };
+        subject.tabs = static_cast<size_t>(held->tabCount());
+        panes = programsOf(window::CloseDoor::IfBusy, sessionsInWorkspace(*held));
     }
-    if (window::closeConfirmationFor(activities) == window::CloseConfirmation::None)
+
+    auto const policy = _app.config().confirmClose.value();
+    if (policy != config::ConfirmClose::Sidebar)
+    {
+        window.closeOrAsk({ .kind = window::CloseKind::Workspace,
+                            .door = window::CloseDoor::IfBusy,
+                            .subject = std::move(subject),
+                            .panes = std::move(panes),
+                            .tab = std::nullopt,
+                            .session = std::nullopt,
+                            .close = [&window, workspace] { window.confirmCloseWorkspace(workspace); } });
+        return;
+    }
+    if (window::closeConfirmationFor(policy, window::CloseDoor::IfBusy, panes)
+        == window::CloseConfirmation::None)
     {
         confirmCloseWorkspace(window, workspace);
         return;
     }
-    emit window.closeWorkspaceConfirmationRequested(
-        workspace, QString::fromStdString(label), QString::fromStdString(program));
+    emit window.closeWorkspaceConfirmationRequested(workspace,
+                                                    QString::fromStdString(subject.label),
+                                                    QString::fromStdString(window::firstProgramOf(panes)));
+}
+
+bool TerminalSessionManager::dependsOnPrograms(window::CloseDoor door) const
+{
+    return window::dependsOnPrograms(_app.config().confirmClose.value(), door);
+}
+
+std::vector<window::PaneProgram> TerminalSessionManager::programsOf(
+    window::CloseDoor door, std::span<TerminalSession* const> sessions) const
+{
+    if (!dependsOnPrograms(door))
+        return {};
+    return std::ranges::to<std::vector>(std::views::transform(
+        sessions, [](TerminalSession const* session) { return session->paneProgram(); }));
+}
+
+std::vector<TerminalSession*> TerminalSessionManager::endingWithThisProcess() const
+{
+    return std::ranges::to<std::vector<TerminalSession*>>(
+        std::views::filter(std::views::values(_sessionsById), &TerminalSession::endsWithThisProcess));
+}
+
+window::WindowController* TerminalSessionManager::quitAskingController() const noexcept
+{
+    if (auto* const controller = applicationController(); controller != nullptr)
+        return controller;
+    // Only panels are left, and there is one kind: the quick terminal.
+    return _controllersByWindow.empty() ? nullptr : _controllersByWindow.begin()->second;
+}
+
+bool TerminalSessionManager::holdsQuitQuestion() const
+{
+    auto const* const controller = quitAskingController();
+    if (controller == nullptr || !controller->isAskingToQuit())
+        return false;
+    auto const door = window::CloseDoor::Direct;
+    auto const panes = programsOf(door, endingWithThisProcess());
+    return window::closeConfirmationFor(_app.config().confirmClose.value(), door, panes)
+           == window::CloseConfirmation::Ask;
+}
+
+window::CloseConfirmation TerminalSessionManager::askBeforeQuitting(std::function<void()> quit)
+{
+    if (_quitConsent == QuitConsent::Given)
+        return window::CloseConfirmation::None;
+    // What a daemon or a tmux server hosts lives on; every pane this process runs ends, the quick terminal's
+    // too.
+    auto const ending = endingWithThisProcess();
+    auto* const controller = quitAskingController();
+    if (ending.empty() || controller == nullptr)
+        return window::CloseConfirmation::None;
+    auto tabs = std::set<uint64_t> {};
+    for (auto const* const session: ending)
+        if (auto const* const tab = tabHostingSession(session))
+            tabs.insert(tab->id().value);
+    auto const asked = controller->askBeforeClosing(
+        { .kind = window::CloseKind::Application,
+          .door = window::CloseDoor::Direct,
+          .subject = { .label = {}, .tabs = tabs.size(), .panes = ending.size(), .program = {} },
+          .panes = programsOf(window::CloseDoor::Direct, ending),
+          .tab = std::nullopt,
+          .session = std::nullopt,
+          .close = std::move(quit) });
+    if (asked == window::CloseConfirmation::Ask && !isNormalWindow(controller->displayedWorkspace()))
+        emit panelNeeded();
+    return asked;
+}
+
+void TerminalSessionManager::requestCloseTab(TerminalSession* acting)
+{
+    auto* const controller = controllerHostingSession(acting);
+    auto* const tab = acting != nullptr ? tabHostingSession(acting) : nullptr;
+    if (controller != nullptr && tab != nullptr && controller->closeTabAskingFirst(tab->id()))
+        return;
+    closeTab(acting);
+}
+
+void TerminalSessionManager::requestClosePane(TerminalSession* acting)
+{
+    auto* const controller = controllerHostingSession(acting);
+    auto* const tab = paneActionTargetTab(acting);
+    auto const* const pane = tab != nullptr ? tab->activePane() : nullptr;
+    auto* const session = pane != nullptr ? sessionForId(pane->session()) : nullptr;
+    if (controller == nullptr || session == nullptr)
+    {
+        // The user's explicit "end this" affordance: Destroy, so a daemon-hosted session is closed on the
+        // daemon too rather than left running with no view.
+        closeActivePane(acting, SessionEnd::Destroy);
+        return;
+    }
+    controller->closeOrAsk(
+        { .kind = window::CloseKind::Pane,
+          .door = window::CloseDoor::Direct,
+          .subject = { .label = session->title().toStdString(), .tabs = 0, .panes = 1, .program = {} },
+          .panes = programsOf(window::CloseDoor::Direct, std::array { session }),
+          .tab = tab->id(),
+          .session = session->modelSessionId(),
+          .close = [this, closing = QPointer<TerminalSession> { session }] {
+              // The pane asked about, whichever is active by now; it may also have ended.
+              if (closing)
+                  closePaneOf(*closing, SessionEnd::Destroy);
+          } });
 }
 
 void TerminalSessionManager::confirmCloseWorkspace(window::WindowController& window, uint64_t workspace)
@@ -3251,6 +3366,8 @@ void TerminalSessionManager::paneSplit(vtworkspace::TabId tab, vtworkspace::Pane
 
 void TerminalSessionManager::paneClosed(vtworkspace::TabId tab, vtworkspace::PaneId, vtworkspace::PaneId)
 {
+    for (auto* const controller: _controllersByWindow | std::views::values)
+        controller->withdrawQuestionOfGonePane();
     layoutChanged();
     notifyDirectoriesChanged();
     if (auto* c = controllerDisplaying(_model->workspaceOfTab(tab)))
@@ -5248,10 +5365,20 @@ void TerminalSessionManager::closeActivePane(TerminalSession* acting, SessionEnd
     auto* tab = paneActionTargetTab(acting);
     if (tab == nullptr)
         return;
-    auto* active = tab->activePane();
-    if (active == nullptr)
+    auto const* const active = tab->activePane();
+    auto const* const session = active != nullptr ? sessionForId(active->session()) : nullptr;
+    if (session != nullptr)
+        closePaneOf(*session, end);
+    else if (active != nullptr)
+        _model->closePane(_model->workspaceOfTab(tab->id()), tab->id(), active->id());
+}
+
+void TerminalSessionManager::closePaneOf(TerminalSession const& closing, SessionEnd end)
+{
+    auto const sessionId = closing.modelSessionId();
+    auto const [workspace, tab, pane] = _model->findSessionLeaf(sessionId);
+    if (pane == nullptr)
         return;
-    auto const sessionId = active->session();
     // On Destroy, a daemon-hosted session must be closed upstream too, or it lingers there with no view; on
     // Detach it is let go of, to be shown again (endRemotely()).
     // Authored before the model pane closes: a tab's only pane takes the tab with it, and with the tab goes
@@ -5261,7 +5388,7 @@ void TerminalSessionManager::closeActivePane(TerminalSession* acting, SessionEnd
     // sessionClosed -> removeSession, but by then the leaf is already gone from the model, so
     // removeSession's findLeaf() returns nullptr and it does not close the pane a second time — it
     // only drops the local bookkeeping.
-    _model->closePane(_model->workspaceOfTab(tab->id()), tab->id(), active->id());
+    _model->closePane(workspace->id(), tab->id(), pane->id());
     if (auto* session = sessionForId(sessionId))
         session->terminate();
 }

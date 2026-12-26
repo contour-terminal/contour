@@ -48,6 +48,7 @@ add_library(contour_config STATIC
     OptionAsAlt.hpp
     QuickTerminalConfig.hpp
     ScrollBarMode.hpp
+    ConfirmClose.hpp
     SecureInputMode.hpp
     SettingsEditSession.cpp SettingsEditSession.hpp
     ShellKind.hpp

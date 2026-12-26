@@ -10,7 +10,6 @@
 #include <array>
 #include <cstdint>
 #include <optional>
-#include <span>
 #include <string>
 #include <string_view>
 
@@ -236,7 +235,7 @@ enum class PaneActivity : uint8_t
 {
     Idle = 0, ///< The foreground process is the pane's shell.
     Running,  ///< A program other than the shell is in the foreground.
-    Unknown,  ///< No answer (a remote pane, Windows): cannot be told idle, so closing asks.
+    Unknown,  ///< No answer (a pane of a daemon that does not say): cannot be told idle.
 };
 
 /// Classifies a pane from its foreground process.
@@ -271,22 +270,11 @@ enum class PaneActivity : uint8_t
     return programBaseName(foreground);
 }
 
-/// Whether closing a tab should ask first.
+/// Whether a close asks first. @see ClosePolicy.hpp
 enum class CloseConfirmation : uint8_t
 {
     None = 0, ///< Close at once.
-    Ask,      ///< Ask: a program is running, or none can be ruled out.
+    Ask,      ///< Put the question.
 };
-
-/// Whether closing a tab holding @p panes should ask.
-/// @param panes The activity of every pane of the tab.
-/// @return None only when every pane is known to be Idle; Ask otherwise. A pane whose program cannot be
-///         known (every pane under daemon hosting) fails toward keeping work: it may be running vim.
-[[nodiscard]] constexpr CloseConfirmation closeConfirmationFor(std::span<PaneActivity const> panes) noexcept
-{
-    return std::ranges::all_of(panes, [](PaneActivity activity) { return activity == PaneActivity::Idle; })
-               ? CloseConfirmation::None
-               : CloseConfirmation::Ask;
-}
 
 } // namespace contour::window

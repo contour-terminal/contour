@@ -226,6 +226,21 @@ TEST_CASE("QuickTerminalController.aPressDuringTheSlideReversesIt", "[quicktermi
     CHECK(fixture.controller->state() == QuickTerminalState::Hiding);
 }
 
+TEST_CASE("QuickTerminalController.revealShowsAnExistingOneAndNeverHidesIt", "[quickterminal][controller]")
+{
+    auto fixture = Fixture {};
+    fixture.controller->reveal();
+    CHECK(fixture.controller->state() == QuickTerminalState::Absent); // none is made
+    CHECK(fixture.windows.empty());
+
+    fixture.hotkey.press("");
+    fixture.controller->reveal();
+    CHECK(fixture.controller->state() == QuickTerminalState::Showing);
+    REQUIRE(fixture.waitFor(QuickTerminalState::Shown));
+    fixture.controller->reveal();
+    CHECK(fixture.controller->state() == QuickTerminalState::Shown);
+}
+
 TEST_CASE("QuickTerminalController.focusLossHidesItUnlessConfiguredToStay", "[quickterminal][controller]")
 {
     struct Row

@@ -155,7 +155,8 @@ filter is only a view: it never changes what a drag or a rename acts on.
   tab strip's own commands) act on what the window shows, so the window shows that row first; a Split row
   then splits the pane the row names, or the tab's active pane.
 
-  The three close rows (Close Workspace…, Close Tab…, Close Pane…) always ask first, in one confirmation
+  The three close rows (Close Workspace…, Close Tab…, Close Pane…) ask first while a program runs in what
+  they close, or always with [`confirm_close: sidebar`](safety.md), the Classic edition's default, in one confirmation
   that names what ends (the tabs and panes, and the running command where known). Cancel is the default
   button and Escape cancels; the answer closes the row the menu was opened on.
 - **Drag** to reorder or move. A row's upper and lower thirds are the gaps beside it, shown as a line where

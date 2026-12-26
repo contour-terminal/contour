@@ -161,6 +161,7 @@ namespace
             .scrollBarMode = ScrollBarModePreference::Always,
             .preeditStyle = vtbackend::PreeditStyle::Highlighted,
             .secureInput = SecureInputMode::Off,
+            .confirmClose = ConfirmClose::Sidebar,
             .scrollBarMarks = { vtbackend::ScrollbarMarkSource::Failures,
                                 vtbackend::ScrollbarMarkSource::Commands,
                                 vtbackend::ScrollbarMarkSource::Running,
@@ -191,6 +192,7 @@ namespace
             .scrollBarMode = ScrollBarModePreference::System,
             .preeditStyle = vtbackend::PreeditStyle::Inline,
             .secureInput = SecureInputMode::Auto,
+            .confirmClose = ConfirmClose::Running,
             .scrollBarMarks = { vtbackend::ScrollbarMarkSource::Failures,
                                 vtbackend::ScrollbarMarkSource::Running,
                                 vtbackend::ScrollbarMarkSource::SearchMatches },
@@ -1994,6 +1996,7 @@ void YAMLConfigReader::load(Config& c)
         loadFromEntry("window_control_style", c.windowControlStyle);
         loadFromEntry("chrome_density", c.chromeDensity);
         loadFromEntry("secure_input", c.secureInput);
+        loadFromEntry("confirm_close", c.confirmClose);
         loadFromEntry("ui_font_family", c.uiFontFamily);
         loadFromEntry("ui_font_size", c.uiFontSize);
         loadFromEntry("experimental", c.experimentalFeatures);
@@ -3311,20 +3314,27 @@ namespace
         }
         return names;
     }
+
+    /// The spellings an enum's reader takes, comma separated, for a diagnostic.
+    /// @param table The tokens.
+    /// @param aliases The spellings read but never written.
+    template <typename Enum>
+    [[nodiscard]] std::string acceptedTokens(std::span<ConfigEnumInfo<Enum> const> table,
+                                             std::span<ConfigEnumInfo<Enum> const> aliases)
+    {
+        auto names = std::string {};
+        for (auto const& rows: { table, aliases })
+            for (auto const& row: rows)
+                names += names.empty() ? std::string { row.token } : std::format(", {}", row.token);
+        return names;
+    }
 } // namespace
 
 void YAMLConfigReader::loadFromEntry(YAML::Node const& node, std::string const& entry, SecureInputMode& where)
 {
-    // The table's tokens and the aliases that read as `off`; a miss is reported, naming both, and keeps
-    // the edition's default.
-    static auto const accepted = [] {
-        auto names = std::string {};
-        for (auto const& rows:
-             { std::span { detail::SecureInputModeTable }, std::span { detail::SecureInputModeAliases } })
-            for (auto const& row: rows)
-                names += names.empty() ? std::string { row.token } : std::format(", {}", row.token);
-        return names;
-    }();
+    // A miss is reported, naming the tokens and the aliases, and keeps the edition's default.
+    static auto const accepted =
+        acceptedTokens<SecureInputMode>(detail::SecureInputModeTable, detail::SecureInputModeAliases);
     (void) detail::loadConfigEnum(
         node,
         entry,
@@ -3332,6 +3342,20 @@ void YAMLConfigReader::loadFromEntry(YAML::Node const& node, std::string const& 
         where,
         logger,
         [](std::string const& token) { return secureInputModeFrom(token); },
+        accepted);
+}
+
+void YAMLConfigReader::loadFromEntry(YAML::Node const& node, std::string const& entry, ConfirmClose& where)
+{
+    static auto const accepted =
+        acceptedTokens<ConfirmClose>(detail::ConfirmCloseTable, detail::ConfirmCloseAliases);
+    (void) detail::loadConfigEnum(
+        node,
+        entry,
+        keyPathTo(node, entry),
+        where,
+        logger,
+        [](std::string const& token) { return confirmCloseFrom(token); },
         accepted);
 }
 
