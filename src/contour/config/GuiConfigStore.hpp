@@ -4,6 +4,7 @@
 #include <core/platform/FileSystem.hpp>
 
 #include <compare>
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <filesystem>
@@ -23,6 +24,14 @@ enum class SideFileKind : uint8_t
     ColorScheme,     ///< `colorschemes/<name>.yml`: one colour scheme.
     Host,            ///< `hosts/<name>.yml`: one saved remote host.
 };
+
+/// How many kinds of side file there are, derived from the last one.
+inline constexpr size_t SideFileKindCount = static_cast<size_t>(SideFileKind::Host) + 1;
+
+/// Where the files of @p kind are kept, relative to the directory holding `contour.yml`.
+/// @param kind The kind of side file.
+/// @return `profiles`, `colorschemes` or `hosts`; empty for `settings.yml`, which is beside `contour.yml`.
+[[nodiscard]] std::filesystem::path sideFileDirectoryOf(SideFileKind kind);
 
 /// One GUI-owned side file, named by what it holds rather than by where it lives.
 struct SideFile
