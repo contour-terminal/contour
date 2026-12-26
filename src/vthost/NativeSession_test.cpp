@@ -61,6 +61,7 @@
 #include <vthost/CommandBlockWire.hpp>
 #include <vthost/DaemonControlWire.hpp>
 #include <vthost/FlushPolicy.hpp>
+#include <vthost/ForegroundWire.hpp>
 #include <vthost/HostIdentity.hpp>
 #include <vthost/KeyAuth.hpp>
 #include <vthost/LoopDrain.hpp>
@@ -6747,6 +6748,93 @@ TEST_CASE("the idle check of the echo state runs only within the activity window
     CHECK(NativeSessionFlushTester::armedDeadline(*client.session).has_value());
 }
 
+namespace
+{
+/// The SessionForeground PDUs among @p frames, in order.
+std::vector<proto::SessionForeground> foregroundFrames(std::vector<proto::DecodedFrame> const& frames)
+{
+    auto found = std::vector<proto::SessionForeground> {};
+    for (auto const& frame: frames)
+        if (auto const* foreground = std::get_if<proto::SessionForeground>(&frame.pdu))
+            found.push_back(*foreground);
+    return found;
+}
+
+/// A hello from a viewer that mirrors what is in front of its sessions' terminals.
+proto::ClientHello foregroundHello()
+{
+    return proto::ClientHello { .capabilities =
+                                    proto::CapabilitySet::of({ proto::Capability::ForegroundActivity }) };
+}
+} // namespace
+
+TEST_CASE("a viewer is told what runs in front of a session's shell", "[vthost][native][flush][foreground]")
+{
+    auto f = FlushHarness {};
+    auto const id = newSession(f.h.host);
+    auto const& flush = f.h.options.services.flush;
+    mockPtyOf(f.h, id).setForegroundProcessName("bash");
+    auto& client = f.attach(id, foregroundHello());
+
+    // The snapshot states the idle shell.
+    auto const idle = proto::SessionForeground { .session = id.value,
+                                                 .state = std::to_underlying(vtpty::ForegroundState::Idle),
+                                                 .program = {} };
+    REQUIRE(turnUntil(f.h.loop, [&] { return !foregroundFrames(client.received).empty(); }));
+    CHECK(foregroundFrames(client.received) == std::vector { idle });
+
+    // A program that starts and prints nothing more is told by the check that follows the output.
+    f.update(client, id, "$ sleep 100\r\n");
+    mockPtyOf(f.h, id).setForegroundProcessName("sleep");
+    auto const running = proto::SessionForeground {
+        .session = id.value, .state = std::to_underlying(vtpty::ForegroundState::Running), .program = "sleep"
+    };
+    f.clock.advance(flush.foregroundCheck);
+    REQUIRE(turnUntil(f.h.loop, [&] { return foregroundFrames(client.received).size() == 2; }));
+    CHECK(foregroundFrames(client.received).back() == running);
+
+    // Past the window nothing is asked, nothing is sent, and no timer runs.
+    for ([[maybe_unused]] auto const round: std::views::iota(0, 8))
+    {
+        f.clock.advance(flush.foregroundCheck);
+        turnIdle(f.h.loop);
+    }
+    CHECK(foregroundFrames(client.received).size() == 2);
+    CHECK_FALSE(NativeSessionFlushTester::armedDeadline(*client.session).has_value());
+}
+
+TEST_CASE("a snapshot states a foreground that can no longer be told", "[vthost][native][flush][foreground]")
+{
+    // The client holds the idle shell it was told of; a snapshot that said nothing would leave it there.
+    auto f = FlushHarness {};
+    auto const id = newSession(f.h.host);
+    mockPtyOf(f.h, id).setForegroundProcessName("bash");
+    auto& client = f.attach(id, foregroundHello());
+    REQUIRE(turnUntil(f.h.loop, [&] { return foregroundFrames(client.received).size() == 1; }));
+
+    mockPtyOf(f.h, id).setForegroundProcessName(std::nullopt);
+    client.session->sessionResized(id);
+    REQUIRE(turnUntil(f.h.loop, [&] { return foregroundFrames(client.received).size() == 2; }));
+    CHECK(foregroundFrames(client.received).back()
+          == proto::SessionForeground { .session = id.value,
+                                        .state = std::to_underlying(vtpty::ForegroundState::Unknown),
+                                        .program = {} });
+}
+
+TEST_CASE("a viewer that does not mirror the foreground is not told of it",
+          "[vthost][native][flush][foreground]")
+{
+    auto f = FlushHarness {};
+    auto const id = newSession(f.h.host);
+    mockPtyOf(f.h, id).setForegroundProcessName("vim");
+    auto& client = f.attach(id);
+    f.update(client, id, "text");
+    f.clock.advance(f.h.options.services.flush.foregroundCheck * 2);
+    turnIdle(f.h.loop);
+    CHECK(foregroundFrames(client.received).empty());
+    CHECK_FALSE(NativeSessionFlushTester::armedDeadline(*client.session).has_value());
+}
+
 TEST_CASE("a closed session's echo bookkeeping is dropped with the rest of its per-session state",
           "[vthost][native][flush][inputecho]")
 {
@@ -9466,6 +9554,41 @@ TEST_CASE("program status of an unselected pane reaches every client",
 
     CHECK(SummaryFixture::countOf<proto::ProgramStatus>(one, f.inSecond) == 1);
     CHECK(SummaryFixture::countOf<proto::ProgramStatus>(two, f.inSecond) == 1);
+}
+
+TEST_CASE("what runs in an unselected pane reaches a window that follows the daemon",
+          "[vthost][native][daemon-follow][foreground]")
+{
+    auto f = SummaryFixture {};
+    mockPtyOf(f.flush.h, f.inSecond).setForegroundProcessName("bash");
+    auto hello = SummaryFixture::helloSelecting(f.first);
+    hello.capabilities.idents.push_back(std::to_underlying(proto::Capability::ForegroundActivity));
+    auto& client = f.flush.attach(f.inFirst, std::move(hello));
+
+    auto const told = [&] {
+        auto states = std::vector<vtpty::ForegroundActivity> {};
+        for (auto const& frame: foregroundFrames(client.received))
+            if (frame.session == f.inSecond.value)
+                states.push_back(vthost::foregroundFromWire(frame));
+        return states;
+    };
+    auto const idle = vtpty::ForegroundActivity { .state = vtpty::ForegroundState::Idle, .program = {} };
+    auto const running =
+        vtpty::ForegroundActivity { .state = vtpty::ForegroundState::Running, .program = "make" };
+
+    // Announced with the pane, which had no output since.
+    f.settle();
+    f.flush.clock.advance(f.flush.h.options.services.flush.foregroundCheck);
+    REQUIRE(turnUntil(f.flush.h.loop, [&] { return !told().empty(); }));
+    CHECK(told() == std::vector { idle });
+
+    // And told again once its output says that something changed.
+    mockPtyOf(f.flush.h, f.inSecond).setForegroundProcessName("make");
+    f.flush.h.host.terminal(f.inSecond)->writeToScreen("cc main.c\r\n");
+    f.settle();
+    f.flush.clock.advance(f.flush.h.options.services.flush.foregroundCheck);
+    REQUIRE(turnUntil(f.flush.h.loop, [&] { return told().size() == 2; }));
+    CHECK(told().back() == running);
 }
 
 TEST_CASE("the most recently focused client holds the raise role", "[vthost][native][daemon-follow][raise]")

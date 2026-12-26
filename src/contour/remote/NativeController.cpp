@@ -19,6 +19,7 @@
 #include <utility>
 
 #include <vthost/CommandBlockWire.hpp>
+#include <vthost/ForegroundWire.hpp>
 #include <vthost/HostIdentity.hpp>
 #include <vthost/InputEchoWire.hpp>
 #include <vthost/SessionSettings.hpp>
@@ -104,6 +105,7 @@ namespace
             vthost::proto::Capability::ExtensionPresence,
             // A window opens the links a daemon extension asks for, as a hyperlink's follow gesture does.
             vthost::proto::Capability::UrlOpen,
+            vthost::proto::Capability::ForegroundActivity,
         });
         if (switchRequests == NativeController::SwitchRequests::Answered)
             offered.idents.push_back(std::to_underlying(vthost::proto::Capability::WorkspaceSwitch));
@@ -348,8 +350,9 @@ std::unique_ptr<NativeClient> NativeController::makeClient(core::net::EventLoop&
             // configuration. TabEdits because the user's changes to a tab's presentation are reported
             // (reportTabPresentation). ProgramStatus because the mirrors take the OSC 7501 records the daemon
             // pushes, for the tab strip to show. InputEcho because a pane at a password prompt is locked, and
-            // turns secure keyboard entry on, only when the daemon says its terminal hides typing. TabMerge
-            // so that a tab dropped on a pane's edge is merged into the split by the daemon
+            // turns secure keyboard entry on, only when the daemon says its terminal hides typing.
+            // ForegroundActivity because closing a pane asks first when the daemon says a program runs in it.
+            // TabMerge so that a tab dropped on a pane's edge is merged into the split by the daemon
             // (requestRemoteTabMerge) instead of torn off. TabEditAcks so that a pane or tab the user
             // activates stays active over a layout the daemon pushed before it read the change, rather than
             // flipping back until the echo arrives. MoveNode so that a pane or tab dragged in a daemon-hosted
@@ -570,7 +573,7 @@ void NativeController::onConnectionState(vthost::client::ConnectionState state, 
                 beginAttachAttempt(lock);
                 _client = nullptr;
                 _inputConnection = 0;
-                forgetInputEchoes();
+                forgetTerminalStates();
                 // Before the first session arrived the attach still waits; awaitConnected() sees it through.
                 if (_state == State::Ready)
                     _state = State::Reconnecting;
@@ -585,7 +588,7 @@ void NativeController::onConnectionState(vthost::client::ConnectionState state, 
             case ConnectionState::Stopped:
                 _client = nullptr;
                 _inputConnection = 0;
-                forgetInputEchoes();
+                forgetTerminalStates();
                 if (state == ConnectionState::Stopped)
                 {
                     if (_state == State::Connecting || _state == State::Ready
@@ -635,15 +638,19 @@ void NativeController::reactorDied(std::string const& reason)
         onConnectionState(ConnectionState::Failed, reason);
 }
 
-void NativeController::forgetInputEchoes()
+void NativeController::forgetTerminalStates()
 {
     // With the connection down, typed input is dropped and nothing reads the program's reply: a stale Hidden
     // would keep the lock, and the OS's secure input, on for a prompt nobody is answering. The reconnect's
-    // snapshot states each pane's echo again.
+    // snapshot states each pane's echo again. What runs in each pane may change unseen as well.
     _inputEchoes.clear();
+    _foregrounds.clear();
     for (auto const& binding: _bindings | std::views::values)
         if (binding.pty != nullptr)
+        {
             binding.pty->setInputEcho(vtpty::InputEcho::Unknown);
+            binding.pty->setForegroundActivity({});
+        }
 }
 
 void NativeController::adoptReconnect(std::lock_guard<std::mutex> const& /*held*/)
@@ -687,6 +694,7 @@ void NativeController::adoptReconnect(std::lock_guard<std::mutex> const& /*held*
         _bindings.clear();
         // The new run's sessions count from 1 again: an old Hidden is no pane's of this run.
         _inputEchoes.clear();
+        _foregrounds.clear();
         // The new run's sessions count from 1 again: an old status is no session's of this run.
         _paneStatus.clear();
         _closedSessions.clear();
@@ -1224,6 +1232,13 @@ window::WorkspaceDirectory NativeController::directory() const
                                         _selected != 0 ? std::optional { _selected } : std::nullopt);
 }
 
+vtpty::ForegroundActivity NativeController::foregroundOf(window::PaneKey pane) const
+{
+    auto const lock = std::lock_guard { _mutex };
+    auto const found = _foregrounds.find(pane.value);
+    return found != _foregrounds.end() ? found->second : vtpty::ForegroundActivity {};
+}
+
 namespace
 {
     /// @return @p directory as the sidebar lists it, by the pane header's rule: home-abbreviated only when it
@@ -1358,7 +1373,12 @@ void NativeController::pruneStatus()
         for (auto const& tab: layout->tabs)
             window::forEachLeaf(
                 tab.root, [&named](vthost::proto::WirePane const& leaf) { named.insert(leaf.session); });
-    std::erase_if(_paneStatus, [&named](auto const& entry) { return !named.contains(entry.first); });
+    auto const isGone = [&named](auto const& entry) {
+        return !named.contains(entry.first);
+    };
+    std::erase_if(_paneStatus, isGone);
+    // Not as a pane is unbound: a workspace this window left is still listed, and may be closed from there.
+    std::erase_if(_foregrounds, isGone);
     // A workspace's metadata goes with its layout, which comes first: one whose layout is gone, or emptied as
     // the daemon removes it, is gone.
     std::erase_if(_workspaceMeta, [this](auto const& entry) {
@@ -2165,9 +2185,11 @@ void NativeController::primeBinding(uint64_t session)
     // What the app shows, for a session whose pane was bound before the connection could take the request.
     stateColorPreference(*_client, session);
 
-    // The daemon may already have described this session before its pane existed.
+    // The daemon may already have described this session before its pane existed. A screen that only holds
+    // events of a session not mirrored until now is no description: replayed, it would pass for the first
+    // one, and the snapshot that follows for news.
     auto const screen = _client->screens().find(session);
-    if (screen == _client->screens().end())
+    if (screen == _client->screens().end() || screen->second.columns == 0)
         return;
     // Discard: this pane's mirror terminal is brand new, so there is no local
     // scrollback of its own to preserve.
@@ -2249,6 +2271,16 @@ void NativeController::onSessionEvent(RemoteScreen const& screen, vthost::proto:
         if (auto const binding = _bindings.find(screen.session);
             binding != _bindings.end() && binding->second.pty != nullptr)
             binding->second.pty->setInputEcho(value);
+        return;
+    }
+    // The same way: read when the user closes the pane (TerminalSession::paneActivity).
+    if (auto const* foreground = std::get_if<vthost::proto::SessionForeground>(&event))
+    {
+        auto activity = vthost::foregroundFromWire(*foreground);
+        if (auto const binding = _bindings.find(screen.session);
+            binding != _bindings.end() && binding->second.pty != nullptr)
+            binding->second.pty->setForegroundActivity(activity);
+        _foregrounds.insert_or_assign(screen.session, std::move(activity));
         return;
     }
     if (auto const binding = _bindings.find(screen.session);
@@ -2509,6 +2541,8 @@ std::unique_ptr<vtpty::Pty> NativeController::createPty(std::optional<std::strin
     // A prompt that was waiting before this pane was bound.
     if (auto const echo = _inputEchoes.find(session); echo != _inputEchoes.end())
         pty->setInputEcho(echo->second);
+    if (auto const foreground = _foregrounds.find(session); foreground != _foregrounds.end())
+        pty->setForegroundActivity(foreground->second);
     // The birth size is this pane's first known grid, so the composition is complete from the
     // moment the pane exists rather than only once something resizes it.
     {

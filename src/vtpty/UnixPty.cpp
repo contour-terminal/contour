@@ -431,6 +431,21 @@ std::optional<std::string> UnixPty::foregroundProcessName() const
     return foregroundProcessGroup().and_then(&util::processNameOf);
 }
 
+ForegroundActivity UnixPty::foregroundActivityBeside(pid_t child, std::string_view loginShell) const
+{
+    auto const group = foregroundProcessGroup();
+    if (!group)
+        return {};
+    if (*group != child)
+        return foregroundActivityOf(ForegroundLeader::Other, util::processNameOf(*group), loginShell);
+    // Its own arguments, not the configured ones: `bash -c 'make; exec bash'` ends as a prompting shell, and
+    // an adopted child was configured by another process.
+    return foregroundActivityOf(ForegroundLeader::Spawned,
+                                util::processNameOf(child),
+                                loginShell,
+                                shellUseOf(util::processArgumentsOf(child)));
+}
+
 bool UnixPty::isClosed() const noexcept
 {
     // Published by close(), rather than read under its lock: it is asked from the GUI thread, or a daemon's

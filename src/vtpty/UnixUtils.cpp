@@ -10,13 +10,16 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <iterator>
 #include <limits>
 #include <ranges>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 #ifdef __linux__
     #include <sys/syscall.h>
@@ -24,6 +27,7 @@
 
 #ifdef __APPLE__
     #include <sys/param.h>
+    #include <sys/sysctl.h>
 
     #include <libproc.h>
 #endif
@@ -345,6 +349,71 @@ std::optional<std::string> processNameOf(pid_t pid)
 #else
     std::ignore = pid;
     return std::nullopt;
+#endif
+}
+
+namespace
+{
+    /// @return The strings of @p block, each ended by a NUL, or the last one by the block's end.
+    [[nodiscard, maybe_unused]] std::vector<std::string> splitAtNul(std::string_view block)
+    {
+        auto strings = std::vector<std::string> {};
+        while (!block.empty())
+        {
+            auto const end = block.find('\0');
+            strings.emplace_back(block.substr(0, end));
+            block.remove_prefix(end == std::string_view::npos ? block.size() : end + 1);
+        }
+        return strings;
+    }
+
+#if defined(__APPLE__) || defined(__FreeBSD__)
+    /// @return What sysctl() has under @p name, however long it is; empty where it has nothing.
+    [[nodiscard]] std::string sysctlBlock(std::span<int> name)
+    {
+        auto const count = static_cast<u_int>(name.size());
+        auto size = std::size_t { 0 };
+        if (::sysctl(name.data(), count, nullptr, &size, nullptr, 0) != 0 || size == 0)
+            return {};
+        auto block = std::string(size, '\0');
+        if (::sysctl(name.data(), count, block.data(), &size, nullptr, 0) != 0)
+            return {};
+        block.resize(std::min(size, block.size()));
+        return block;
+    }
+#endif
+} // namespace
+
+std::vector<std::string> processArgumentsOf(pid_t pid)
+{
+    if (pid <= 0)
+        return {};
+#ifdef __linux__
+    // Streamed, as in processNameOf().
+    auto in = std::ifstream { std::format("/proc/{}/cmdline", pid), std::ios::binary };
+    auto const block =
+        std::string { std::istreambuf_iterator<char> { in }, std::istreambuf_iterator<char> {} };
+    return splitAtNul(block);
+#elifdef __APPLE__
+    // The number of arguments, the path of the executable, NULs up to an aligned address, the arguments, and
+    // then the environment, which is not looked at.
+    auto name = std::array { CTL_KERN, KERN_PROCARGS2, static_cast<int>(pid) };
+    auto const block = sysctlBlock(name);
+    auto count = 0;
+    if (block.size() <= sizeof(count))
+        return {};
+    std::memcpy(&count, block.data(), sizeof(count));
+    auto rest = std::string_view { block }.substr(sizeof(count));
+    rest.remove_prefix(std::min(rest.find('\0'), rest.size()));
+    rest.remove_prefix(std::min(rest.find_first_not_of('\0'), rest.size()));
+    auto arguments = splitAtNul(rest);
+    arguments.resize(std::min(arguments.size(), static_cast<std::size_t>(std::max(count, 0))));
+    return arguments;
+#elifdef __FreeBSD__
+    auto name = std::array { CTL_KERN, KERN_PROC, KERN_PROC_ARGS, static_cast<int>(pid) };
+    return splitAtNul(sysctlBlock(name));
+#else
+    return {};
 #endif
 }
 

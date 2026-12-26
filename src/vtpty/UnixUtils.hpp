@@ -307,6 +307,13 @@ inline void saveDup2(int a, int b) noexcept
 /// @return The name, as the operating system shortens it; none where it cannot be told.
 [[nodiscard]] std::optional<std::string> processNameOf(pid_t pid);
 
+/// The arguments a process runs with, `argv[0]` first, as its last exec() set them (or as it rewrote them
+/// itself). They may hold secrets: decide by them, but neither log nor show them. Linux, macOS and FreeBSD
+/// only.
+/// @param pid The process.
+/// @return Its arguments; none where they cannot be told.
+[[nodiscard]] std::vector<std::string> processArgumentsOf(pid_t pid);
+
 /// The working directory of a process. Linux and macOS only.
 /// @param pid The process.
 /// @return Its working directory; none where it cannot be told.

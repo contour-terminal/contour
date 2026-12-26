@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <vtpty/ForegroundProcess.hpp>
 #include <vtpty/ImageSize.hpp>
 #include <vtpty/InheritedPty.hpp>
 #include <vtpty/InputEcho.hpp>
@@ -260,6 +261,11 @@ class Pty
     /// The name of the program leading the device's foreground process group.
     /// @return The name; none for a device with no local process to ask, as a mirrored pane's.
     [[nodiscard]] virtual std::optional<std::string> foregroundProcessName() const { return std::nullopt; }
+
+    /// Whether a program runs in front of the shell the device was started with. One question to the system
+    /// per call, on Windows a snapshot of the process table: for a decision, not for a poll per byte.
+    /// @return What is in front; Unknown for a device with no local process to ask.
+    [[nodiscard]] virtual ForegroundActivity foregroundActivity() const { return {}; }
 
     /// What the terminal does with typed text now. GUI-thread safe; a device that cannot tell answers
     /// Unknown.

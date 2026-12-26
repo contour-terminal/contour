@@ -277,6 +277,64 @@ TEST_CASE("Process.withChild", "[process]")
     CHECK_FALSE(process.alive());
 }
 
+    #if defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__)
+TEST_CASE("Process.foregroundActivity", "[process]")
+{
+    // Real processes: whether a close would end something is decided from them.
+    using vtpty::ForegroundState;
+
+    // Until the terminal says @p state, or five seconds have passed.
+    auto const settles = [](vtpty::Process const& process, ForegroundState state) {
+        auto const deadline = std::chrono::steady_clock::now() + 5s;
+        while (process.foregroundActivity().state != state && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(10ms);
+        return process.foregroundActivity().state == state;
+    };
+
+    SECTION("a shell at its prompt is idle, and one with a job is not")
+    {
+        auto exec = execInfo("/bin/sh", { "-i" });
+        exec.env["PS1"] = "prompting";
+        exec.env["ENV"] = "";
+        auto process = vtpty::testing::unplacedProcess(exec, PageSize);
+        REQUIRE(process.start().has_value());
+        auto const processHangUp = HangUpOnExit { process };
+        REQUIRE(printed(process, "prompting"));
+        CHECK(settles(process, ForegroundState::Idle));
+
+        REQUIRE(process.write("sleep 30\r") > 0);
+        CHECK(settles(process, ForegroundState::Running));
+        CHECK(process.foregroundActivity().program == "sleep");
+
+        REQUIRE(process.write("\x03") > 0);
+        CHECK(settles(process, ForegroundState::Idle));
+    }
+
+    SECTION("a shell carrying out a command is not idle")
+    {
+        // What it runs stays in the shell's own process group.
+        auto process =
+            shellRunning({ "-c", "echo ready; sleep 30; echo done" }, std::make_shared<vtpty::NoPlacement>());
+        REQUIRE(process.start().has_value());
+        auto const processHangUp = HangUpOnExit { process };
+        REQUIRE(printed(process, "ready"));
+        CHECK(process.foregroundActivity().state == ForegroundState::Running);
+    }
+
+    SECTION("a shell carrying out a script is not idle")
+    {
+        auto const directory = core::testing::ScopedTempDir { "vtpty-foreground" };
+        auto const script = directory.path() / "build.sh";
+        std::ofstream { script } << "echo ready\nsleep 30\necho done\n";
+        auto process = shellRunning({ script.string() }, std::make_shared<vtpty::NoPlacement>());
+        REQUIRE(process.start().has_value());
+        auto const processHangUp = HangUpOnExit { process };
+        REQUIRE(printed(process, "ready"));
+        CHECK(process.foregroundActivity().state == ForegroundState::Running);
+    }
+}
+    #endif
+
     #ifdef __linux__
 TEST_CASE("Process.foregroundProcessName", "[process]")
 {
@@ -286,6 +344,7 @@ TEST_CASE("Process.foregroundProcessName", "[process]")
     {
         auto process = shellOn(std::make_unique<vtpty::MockPty>(PageSize));
         CHECK_FALSE(process.foregroundProcessName().has_value());
+        CHECK(process.foregroundActivity() == vtpty::ForegroundActivity {});
     }
 
     SECTION("the child that leads the foreground")
@@ -302,6 +361,9 @@ TEST_CASE("Process.foregroundProcessName", "[process]")
             name = process.foregroundProcessName();
         }
         CHECK(name == "sleep");
+        // Not a shell, though it is the terminal's own process.
+        CHECK(process.foregroundActivity()
+              == vtpty::ForegroundActivity { .state = vtpty::ForegroundState::Running, .program = "sleep" });
         CHECK(endedByHangup(hangUp(process)));
     }
 }

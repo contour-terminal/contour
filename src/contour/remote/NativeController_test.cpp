@@ -4802,6 +4802,31 @@ TEST_CASE("a PaneSummary updates the directory without a mirror", "[attach][cont
     controller.stop();
 }
 
+TEST_CASE("the foreground of a pane no window mirrors is known",
+          "[attach][controller][directory][foreground]")
+{
+    auto daemon = DaemonFixture {};
+    std::ignore = daemon.seedSession("first");
+    auto const second = addWorkspace(daemon);
+    daemon.onDaemon([&] {
+        auto& tapped = dynamic_cast<vthost::TappingPty&>(daemon.host->terminal(second.session)->device());
+        dynamic_cast<vtpty::MockPty&>(tapped.inner()).setForegroundProcessName("vim");
+        return 0;
+    });
+
+    auto timeline = TestTimeline {};
+    auto const controllerOwned = makeNativeController(daemon.endpoint(), timeline);
+    auto& controller = *controllerOwned;
+    requireConnected(controller);
+    auto const key = contour::window::PaneKey { second.session.value };
+    CHECK(waitUntil([&] {
+        return controller.foregroundOf(key)
+               == vtpty::ForegroundActivity { .state = vtpty::ForegroundState::Running, .program = "vim" };
+    }));
+    CHECK(controller.foregroundOf(contour::window::PaneKey { 4711 }) == vtpty::ForegroundActivity {});
+    controller.stop();
+}
+
 TEST_CASE("a PaneSummary's directory is home-abbreviated only when it is local",
           "[attach][controller][directory]")
 {
@@ -5900,6 +5925,36 @@ TEST_CASE("the daemon's echo report reaches the pane's device and its observer, 
     CHECK(woken.load() == 2);
 
     pane.pty().setInputEchoObserver({}); // before the counter goes
+    controller.stop();
+    pane.terminal.reset();
+}
+
+TEST_CASE("the daemon's foreground report reaches the pane's device, and is not trusted while disconnected",
+          "[attach][controller][foreground][reconnect]")
+{
+    auto daemon = DaemonFixture { {}, vthost::NativeSessionServices {} };
+    auto const session = daemon.seedSession("prompt");
+    daemon.onDaemon([&] {
+        auto& tapped = dynamic_cast<vthost::TappingPty&>(daemon.host->terminal(session)->device());
+        dynamic_cast<vtpty::MockPty&>(tapped.inner()).setForegroundProcessName("vim");
+        return 0;
+    });
+
+    auto timeline = TestTimeline {};
+    auto const controllerOwned = makeNativeController(daemon.endpoint(), timeline);
+    auto& controller = *controllerOwned;
+    requireConnected(controller);
+    auto pane = MirrorPane { controller, controller.createPty(std::nullopt) };
+    REQUIRE(pane.shows("prompt"));
+    auto const running =
+        vtpty::ForegroundActivity { .state = vtpty::ForegroundState::Running, .program = "vim" };
+    REQUIRE(waitUntil([&] { return pane.pty().foregroundActivity() == running; }));
+
+    daemon.refuseConnections();
+    CHECK(waitUntil([&] { return pane.pty().foregroundActivity() == vtpty::ForegroundActivity {}; }));
+    daemon.serveAgain();
+    CHECK(waitUntil([&] { return pane.pty().foregroundActivity() == running; }, 3000));
+
     controller.stop();
     pane.terminal.reset();
 }

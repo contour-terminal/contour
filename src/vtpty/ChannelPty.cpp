@@ -35,6 +35,18 @@ void ChannelPty::setInputEchoObserver(InputEchoObserver const& observer)
     _inputEchoObserver = observer;
 }
 
+void ChannelPty::setForegroundActivity(ForegroundActivity activity)
+{
+    auto const lock = std::lock_guard { _foregroundMutex };
+    _foregroundActivity = std::move(activity);
+}
+
+ForegroundActivity ChannelPty::foregroundActivity() const
+{
+    auto const lock = std::lock_guard { _foregroundMutex };
+    return _foregroundActivity;
+}
+
 void ChannelPty::feed(std::string_view data)
 {
     append(data, ReadOrigin::Live);

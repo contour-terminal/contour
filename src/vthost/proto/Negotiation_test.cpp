@@ -293,3 +293,12 @@ TEST_CASE("capability 36 is url-open", "[vthost][negotiation][presence]")
     REQUIRE(row != CapabilityTable.end());
     CHECK(row->name == "url-open");
 }
+
+TEST_CASE("capability 37 is foreground-activity", "[vthost][negotiation][foreground]")
+{
+    STATIC_CHECK(std::to_underlying(Capability::ForegroundActivity) == 37);
+    auto const row =
+        std::ranges::find(CapabilityTable, Capability::ForegroundActivity, &CapabilityRow::capability);
+    REQUIRE(row != CapabilityTable.end());
+    CHECK(row->name == "foreground-activity");
+}

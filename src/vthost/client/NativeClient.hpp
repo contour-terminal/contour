@@ -92,8 +92,10 @@ struct RemoteScreen
     {
     }
 
+    /// The session's id. The client states it as it creates the screen, which an event of a session that is
+    /// never mirrored does too.
     uint64_t session = 0;
-    uint32_t columns = 0;
+    uint32_t columns = 0; ///< 0 until a SessionState described the screen.
     uint32_t lines = 0;
     uint8_t screenType = 0;
     int32_t cursorLine = 0;
