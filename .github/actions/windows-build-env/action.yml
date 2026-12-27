@@ -4,7 +4,8 @@ description: >-
   dependencies, Qt, vcpkg with its NuGet binary cache, CMake, the MSVC developer environment and Rust.
   One copy, so that the job a pull request runs (plain) and the one that ships (production) cannot drift.
   The per-step time limits of a workflow do not exist inside a composite action; the job bounds this step.
-  The calling job sets VCPKG_BINARY_SOURCES, which decides whether vcpkg also writes to its binary cache.
+  The calling job sets VCPKG_BINARY_SOURCES, which decides whether vcpkg also writes to its binary cache;
+  the action adds a folder on the runner to it, for the job's later vcpkg installs.
 inputs:
   github-token:
     description: "The token vcpkg's NuGet binary cache on GitHub Packages is read and written with."
@@ -72,6 +73,15 @@ runs:
         git clone --depth 1 https://github.com/microsoft/vcpkg.git ${{ runner.workspace }}\vcpkg
         ${{ runner.workspace }}\vcpkg\bootstrap-vcpkg.bat
         ${{ runner.workspace }}\vcpkg\vcpkg.exe fetch nuget
+    # The configure installs the same packages again, in the build tree. What this action's install builds
+    # is kept in a folder on the runner, so that the configure copies it, and uploads nothing a second time,
+    # when the NuGet feed does not have it. GITHUB_ENV, because every later step of the job is to see it.
+    - name: "vcpkg: Keep the built packages for the configure"
+      shell: pwsh
+      run: |
+        $packages = Join-Path $env:RUNNER_TEMP 'vcpkg-packages'
+        New-Item -ItemType Directory -Force $packages | Out-Null
+        "VCPKG_BINARY_SOURCES=$env:VCPKG_BINARY_SOURCES;files,$packages,readwrite" >> $env:GITHUB_ENV
     - name: "vcpkg: Install dependencies"
       shell: pwsh
       run: |

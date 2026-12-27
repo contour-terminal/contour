@@ -291,8 +291,13 @@ step has five minutes, since `continue-on-error` does not end a step that hangs.
 
 A cold store costs about two hours: the first plain run compiled all 1502 translation units (a
 median of 14.6 s each) in a build step of 110 minutes, and the job took 127.7. That recurs on the
-first `master` run after a `PACE_VERSION` bump and after GitHub evicts the entry, so the job may run
-200 minutes.
+first `master` run after a `PACE_VERSION` bump and after GitHub evicts the entry.
+
+A new compiler version on the runner image is worse, because it invalidates vcpkg's packages too: all 25
+are built from source. The job installs them twice, once in the `windows-build-env` action and once in
+the configure, and while the NuGet feed did not have them it also built them twice. The action therefore
+adds a folder on the runner to `VCPKG_BINARY_SOURCES`, from which the configure takes what the action
+built. Uploads that time out still delay the first install on `master`, so the job may run 300 minutes.
 
 Whenever a launcher is in use under MSVC, `cmake/CompileCache.cmake` sets
 `CMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded` with `CMAKE_POLICY_DEFAULT_CMP0141=NEW` -- `/Z7`
