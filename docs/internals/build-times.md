@@ -299,6 +299,10 @@ the configure, and while the NuGet feed did not have them it also built them twi
 adds a folder on the runner to `VCPKG_BINARY_SOURCES`, from which the configure takes what the action
 built. Uploads that time out still delay the first install on `master`, so the job may run 300 minutes.
 
+Building from source also depends on gitlab.freedesktop.org, which refuses archive downloads to CI runners
+at times. The action hands vcpkg `scripts/fetch-gitlab-archive.py` as an asset source: it makes the same
+archive from a git clone and accepts it only with the SHA-512 the vcpkg port pins.
+
 Whenever a launcher is in use under MSVC, `cmake/CompileCache.cmake` sets
 `CMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded` with `CMAKE_POLICY_DEFAULT_CMP0141=NEW` -- `/Z7`
 instead of `/Zi`, which no launcher can cache -- and rewrites a legacy `/Zi` in the flag variables; a

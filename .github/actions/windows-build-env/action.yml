@@ -82,10 +82,22 @@ runs:
         $packages = Join-Path $env:RUNNER_TEMP 'vcpkg-packages'
         New-Item -ItemType Directory -Force $packages | Out-Null
         "VCPKG_BINARY_SOURCES=$env:VCPKG_BINARY_SOURCES;files,$packages,readwrite" >> $env:GITHUB_ENV
-    # Up to four attempts, minutes apart. Without a cached package its source is downloaded, and
-    # gitlab.freedesktop.org (freetype, cairo and others) refuses runners at times, with HTTP 429 or a page
-    # that is not the archive; vcpkg's own retries are over within half a minute. An attempt continues where
-    # the last one stopped, since the folder above holds what is already built.
+    # Without a cached package vcpkg downloads its source, and gitlab.freedesktop.org (freetype, cairo,
+    # fontconfig, pixman) refuses a runner's archive downloads at times, for as long as the job lasts. The
+    # script makes those archives by git; vcpkg downloads what the script does not provide. vcpkg runs it with
+    # a minimal PATH, hence the absolute paths, in a file because the template cannot quote them.
+    - name: "vcpkg: Fetch freedesktop.org sources by git"
+      shell: pwsh
+      run: |
+        $python = (Get-Command python).Source
+        $git = (Get-Command git).Source
+        $script = Join-Path $env:GITHUB_WORKSPACE 'scripts\fetch-gitlab-archive.py'
+        $fetch = Join-Path $env:RUNNER_TEMP 'fetch-gitlab-archive.cmd'
+        "@`"$python`" `"$script`" --git `"$git`" %*" | Out-File -Encoding ascii $fetch
+        Get-Content $fetch
+        "X_VCPKG_ASSET_SOURCES=clear;x-script,$fetch {url} {sha512} {dst}" >> $env:GITHUB_ENV
+    # Up to four attempts, minutes apart, for a host that refuses a download now and then. An attempt continues
+    # where the last one stopped, since the folder above holds what is already built.
     - name: "vcpkg: Install dependencies"
       shell: pwsh
       run: |
