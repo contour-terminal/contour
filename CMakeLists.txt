@@ -337,8 +337,8 @@ if(CONTOUR_TESTING)
         # stays, nothing but a ccache entry is touched), against inline fixtures; no network.
         contour_add_lint_gate(prune_cache_generations_selftest prune-cache-generations.py --self-test)
 
-        # What the Windows CI jobs hand vcpkg to fetch archives gitlab.freedesktop.org refuses them. Skips
-        # nothing: git is there wherever the lint gates run.
+        # What the Windows and macOS CI jobs hand vcpkg to fetch archives gitlab.freedesktop.org refuses
+        # them. Skips nothing: git is there wherever the lint gates run.
         contour_add_lint_gate(fetch_gitlab_archive_selftest fetch-gitlab-archive.py --self-test)
 
         # What a nightly run's outcome does to the issue that stands for it (open, comment, close), and what

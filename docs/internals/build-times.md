@@ -300,8 +300,8 @@ adds a folder on the runner to `VCPKG_BINARY_SOURCES`, from which the configure 
 built. Uploads that time out still delay the first install on `master`, so the job may run 300 minutes.
 
 Building from source also depends on gitlab.freedesktop.org, which refuses archive downloads to CI runners
-at times. The action hands vcpkg `scripts/fetch-gitlab-archive.py` as an asset source: it makes the same
-archive from a git clone and accepts it only with the SHA-512 the vcpkg port pins.
+at times. The Windows and macOS actions hand vcpkg `scripts/fetch-gitlab-archive.py` as an asset source:
+it makes the same archive from a git clone and accepts it only with the SHA-512 the vcpkg port pins.
 
 Whenever a launcher is in use under MSVC, `cmake/CompileCache.cmake` sets
 `CMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded` with `CMAKE_POLICY_DEFAULT_CMP0141=NEW` -- `/Z7`

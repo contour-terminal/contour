@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Fetches a source archive of gitlab.freedesktop.org for vcpkg, by git instead of from its archive URL.
 
-The Windows CI jobs build freetype, cairo, fontconfig and pixman from source whenever the binary cache lacks
+The Windows and macOS CI jobs build freetype, cairo, fontconfig and pixman from source whenever the binary cache lacks
 them, and that host's archive URLs refuse CI runners at times: with HTTP 429, or with a page that is not the
 archive. GitLab makes such an archive with `git archive` and `gzip -n`, so the same bytes can be made from a
 clone of the tag, taken from that host or from a mirror.
@@ -21,6 +21,7 @@ import argparse
 import hashlib
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -62,7 +63,7 @@ def sources(archive: Archive) -> tuple[str, ...]:
     return (f"{_HOST}/{archive.project}.git", *_MIRRORS.get(archive.project, ()))
 
 
-def make(git: str, repository: str, archive: Archive) -> bytes:
+def make(git: str, gzip: str, repository: str, archive: Archive) -> bytes:
     """The archive as GitLab makes it, from a clone of the tag in @p repository."""
     environment = os.environ | {"GIT_TERMINAL_PROMPT": "0"}
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
@@ -71,9 +72,9 @@ def make(git: str, repository: str, archive: Archive) -> bytes:
             [git, "clone", "--quiet", "--bare", "--depth=1", f"--branch={archive.ref}", repository, clone],
             check=True, env=environment, timeout=_CLONE_TIMEOUT_SECONDS,
         )
-        # Git for Windows converts line endings unless told not to, in an archive too. gzip and not git's
-        # own compressor, because the two compress to different bytes.
-        settings = ("core.autocrlf=false", "core.eol=lf", "tar.tar.gz.command=gzip -cn")
+        # Git for Windows converts line endings unless told not to, in an archive too. GNU gzip,
+        # because git's own compressor and macOS's gzip compress to different bytes.
+        settings = ("core.autocrlf=false", "core.eol=lf", f"tar.tar.gz.command={shlex.quote(gzip)} -cn")
         return subprocess.run(
             [git, f"--git-dir={clone}", *(word for setting in settings for word in ("-c", setting)),
              "archive", "--format=tar.gz", f"--prefix={archive.name}/", archive.ref],
@@ -81,11 +82,11 @@ def make(git: str, repository: str, archive: Archive) -> bytes:
         ).stdout
 
 
-def fetch(git: str, archive: Archive, sha512: str) -> bytes | None:
+def fetch(git: str, gzip: str, archive: Archive, sha512: str) -> bytes | None:
     """The archive with that SHA-512 from the first source that has it, or None."""
     for repository in sources(archive):
         try:
-            content = make(git, repository, archive)
+            content = make(git, gzip, repository, archive)
         except (OSError, subprocess.SubprocessError) as error:
             print(f"{repository}: {error}", file=sys.stderr)
             continue
@@ -115,12 +116,12 @@ def self_test() -> int:
         for command in (("add", "file"), (*identity, "commit", "--quiet", "-m", "t"), ("tag", "v1")):
             subprocess.run(["git", "-C", repository, "-c", "core.autocrlf=false", *command], check=True)
         archive = Archive("none/none", "v1", "none-v1")
-        content = make("git", Path(repository).as_uri(), archive)
-        assert content == make("git", Path(repository).as_uri(), archive), "the archive is not reproducible"
+        content = make("git", "gzip", Path(repository).as_uri(), archive)
+        assert content == make("git", "gzip", Path(repository).as_uri(), archive), "the archive is not reproducible"
 
         globals()["sources"] = lambda _: ((Path(directory) / "absent").as_uri(), Path(repository).as_uri())
-        assert fetch("git", archive, hashlib.sha512(content).hexdigest()) == content
-        assert fetch("git", archive, "0" * 128) is None
+        assert fetch("git", "gzip", archive, hashlib.sha512(content).hexdigest()) == content
+        assert fetch("git", "gzip", archive, "0" * 128) is None
     print("fetch-gitlab-archive: self-test OK")
     return 0
 
@@ -128,6 +129,7 @@ def self_test() -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Fetch a gitlab.freedesktop.org source archive by git.")
     parser.add_argument("--git", default="git", help="the git to run")
+    parser.add_argument("--gzip", default="gzip", help="the GNU gzip git is to run")
     parser.add_argument("--self-test", action="store_true", help="test this script and exit")
     parser.add_argument("url", nargs="?")
     parser.add_argument("sha512", nargs="?")
@@ -139,7 +141,7 @@ def main() -> int:
         parser.error("url, sha512 and destination are required")
 
     archive = parse(arguments.url)
-    content = fetch(arguments.git, archive, arguments.sha512) if archive else None
+    content = fetch(arguments.git, arguments.gzip, archive, arguments.sha512) if archive else None
     if content is None:
         return 1
     arguments.destination.write_bytes(content)
