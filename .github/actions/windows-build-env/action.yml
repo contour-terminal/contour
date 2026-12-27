@@ -4,7 +4,8 @@ description: >-
   dependencies, Qt, vcpkg with its NuGet binary cache, CMake, the MSVC developer environment and Rust.
   One copy, so that the job a pull request runs (plain) and the one that ships (production) cannot drift.
   The per-step time limits of a workflow do not exist inside a composite action; the job bounds this step.
-  The calling job sets VCPKG_BINARY_SOURCES, which decides whether vcpkg also writes to its binary cache.
+  The calling job sets VCPKG_BINARY_SOURCES, which decides whether vcpkg also writes to its binary cache;
+  the action adds a folder on the runner to it, for the job's later vcpkg installs.
 inputs:
   github-token:
     description: "The token vcpkg's NuGet binary cache on GitHub Packages is read and written with."
@@ -72,10 +73,41 @@ runs:
         git clone --depth 1 https://github.com/microsoft/vcpkg.git ${{ runner.workspace }}\vcpkg
         ${{ runner.workspace }}\vcpkg\bootstrap-vcpkg.bat
         ${{ runner.workspace }}\vcpkg\vcpkg.exe fetch nuget
+    # The configure installs the same packages again, in the build tree. What this action's install builds
+    # is kept in a folder on the runner, so that the configure copies it, and uploads nothing a second time,
+    # when the NuGet feed does not have it. GITHUB_ENV, because every later step of the job is to see it.
+    - name: "vcpkg: Keep the built packages for the configure"
+      shell: pwsh
+      run: |
+        $packages = Join-Path $env:RUNNER_TEMP 'vcpkg-packages'
+        New-Item -ItemType Directory -Force $packages | Out-Null
+        "VCPKG_BINARY_SOURCES=$env:VCPKG_BINARY_SOURCES;files,$packages,readwrite" >> $env:GITHUB_ENV
+    # Without a cached package vcpkg downloads its source, and gitlab.freedesktop.org (freetype, cairo,
+    # fontconfig, pixman) refuses a runner's archive downloads at times, for as long as the job lasts. The
+    # script makes those archives by git; vcpkg downloads what the script does not provide. vcpkg runs it with
+    # a minimal PATH, hence the absolute paths, in a file because the template cannot quote them.
+    - name: "vcpkg: Fetch freedesktop.org sources by git"
+      shell: pwsh
+      run: |
+        $python = (Get-Command python).Source
+        $git = (Get-Command git).Source
+        $script = Join-Path $env:GITHUB_WORKSPACE 'scripts\fetch-gitlab-archive.py'
+        $fetch = Join-Path $env:RUNNER_TEMP 'fetch-gitlab-archive.cmd'
+        "@`"$python`" `"$script`" --git `"$git`" %*" | Out-File -Encoding ascii $fetch
+        Get-Content $fetch
+        "X_VCPKG_ASSET_SOURCES=clear;x-script,$fetch {url} {sha512} {dst}" >> $env:GITHUB_ENV
+    # Up to four attempts, minutes apart, for a host that refuses a download now and then. An attempt continues
+    # where the last one stopped, since the folder above holds what is already built.
     - name: "vcpkg: Install dependencies"
       shell: pwsh
       run: |
-        ${{ runner.workspace }}\vcpkg\vcpkg.exe install --triplet x64-windows
+        foreach ($pause in 60, 120, 240, 0) {
+          & "${{ runner.workspace }}\vcpkg\vcpkg.exe" install --triplet x64-windows
+          if ($LASTEXITCODE -eq 0 -or $pause -eq 0) { break }
+          Write-Output "::warning::vcpkg install failed with exit code $LASTEXITCODE; trying again in $pause seconds"
+          Start-Sleep -Seconds $pause
+        }
+        exit $LASTEXITCODE
       env:
         VCPKG_ROOT: "${{ runner.workspace }}/vcpkg"
     # CMake 3.30 is the first to honour CPACK_WIX_VERSION: older ones run WiX 3's candle and light whatever

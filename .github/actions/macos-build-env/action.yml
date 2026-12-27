@@ -67,6 +67,18 @@ runs:
         git clone --depth 1 https://github.com/microsoft/vcpkg.git "$RUNNER_TEMP/vcpkg"
         "$RUNNER_TEMP/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
         echo "VCPKG_ROOT=$RUNNER_TEMP/vcpkg" >> "$GITHUB_ENV"
+    - name: "vcpkg: fetch freedesktop.org sources by git"
+      # As in the windows-build-env action: gitlab.freedesktop.org (freetype, cairo, fontconfig, pixman)
+      # refuses archive downloads at times. The script makes those archives by git, and vcpkg downloads what
+      # the script does not provide. Homebrew's gzip is GNU's, whose output the pinned hashes are of; the
+      # system's compresses differently.
+      shell: bash
+      run: |
+        set -ex
+        brew install gzip
+        fetch="$(command -v python3) $GITHUB_WORKSPACE/scripts/fetch-gitlab-archive.py"
+        fetch="$fetch --git $(command -v git) --gzip $(brew --prefix gzip)/bin/gzip"
+        echo "X_VCPKG_ASSET_SOURCES=clear;x-script,$fetch {url} {sha512} {dst}" >> "$GITHUB_ENV"
     - name: "install tmux (oracle for the tmux-interop tests)"
       # A CI-only tool, so it is here rather than in install-deps.sh, which lists what Contour
       # needs to BUILD. Without it the tmux oracles self-skip, and the jobs' ctest would otherwise
