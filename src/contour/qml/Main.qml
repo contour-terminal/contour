@@ -318,10 +318,12 @@ ThemedWindow
         // A sidebar beside the band holds the traffic lights over its own top instead.
         nativeControlsInset: appWindow.bandMode === 1 || sidebarSlot.besideBand ? 0
                              : ((appWindow.win && appWindow.win.nativeControlsInset) || 0)
-        // The header bar's part above a sidebar whose title row it draws (the ContourLinux row).
-        sidebarWidth: sidebarSlot.titleInHeaderBar ? sidebarSlot.width : 0
         besideSidebar: sidebarSlot.besideBand
         sidebarToggle: appWindow.sidebarToggle
+        sidebarFilterShown: !!sidebarSlot.item && sidebarSlot.item.filterShown
+        onSidebarFilterToggleRequested: if (sidebarSlot.item) sidebarSlot.item.toggleFilter()
+        workspaceNewTabAnchor: appWindow.sidebarToggle.host === "band" ? titleBar.workspaceNewTabButton
+            : sidebarSlot.item ? sidebarSlot.item.newTabButton : null
         // The window's top corners, rounded only while the band is its top edge. The window itself is
         // transparent, so nothing is painted outside them. `|| 0` as above, for a controller without it.
         cornerRadius: appWindow.band.bandEdge === "bottom" ? 0
@@ -334,6 +336,7 @@ ThemedWindow
         id: tabsBar
         objectName: "tabsBar" // so offscreen layout tests can findChild() this item
         role: "tabs"
+        sidebarToggle: appWindow.sidebarToggle
         // Below the content, so the bar meets it along its top edge.
         footOnTop: true
         // The OS window colour, as a bar holding only the tabs has always been, with tab_style.bar_fill
@@ -439,9 +442,8 @@ ThemedWindow
 
     // The workspace sidebar, at the window's left edge while it is shown (WindowController.sidebarWidth is 0
     // while it is hidden, and the content then takes the whole width). Below the band and the banners, down to
-    // the content's bottom, unless the row's look stands it beside the band (chromeStyle.sidebar.besideBand,
-    // macOS): then it is the window's full height and the band and the banners start at its edge, the
-    // traffic lights over its top. `!== undefined` for a lightweight mock `win` without a sidebar.
+    // the content's bottom. Every row keeps the title band above the sidebar, so the workspace controls
+    // share its leading edge. `!== undefined` supports a lightweight mock without a sidebar.
     Loader {
         id: sidebarSlot
         objectName: "sidebarSlot" // so offscreen tests can findChild() it
@@ -576,9 +578,14 @@ ThemedWindow
     // at the content's corner for want of a band. Their order is the controller's focusedToolbarIndex.
     readonly property var toolbarItems: {
         const items = titleBar.toolbarItems.slice()
+        const sidebarControls = sidebarSlot.item ? sidebarSlot.item.toolbarItems : []
+        items.push(...sidebarControls)
         const sidebarChip = sidebarSlot.item ? sidebarSlot.item.daemonChip : null
         if (sidebarChip !== null && sidebarChip.visible)
-            items.unshift(sidebarChip)
+            items.push(sidebarChip)
+        const attentionButton = sidebarSlot.item ? sidebarSlot.item.attentionButton : null
+        if (attentionButton !== null && attentionButton.visible)
+            items.push(attentionButton)
         if (driftChip.visible && !driftChip.inBand)
             items.push(driftChip)
         return items

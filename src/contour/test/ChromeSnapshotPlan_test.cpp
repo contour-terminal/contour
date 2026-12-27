@@ -940,7 +940,10 @@ TEST_CASE("ChromeSnapshotPlan: a served tab is pictured active and at rest, besi
           "[snapshot][served]")
 {
     using namespace contour::test::snapshot;
-    CHECK(SnapshotScripts.back().script == SnapshotScript::ServedTabMinimal);
+    // The sidebar's filter and idle-footer scripts follow the served tabs', and end the table.
+    CHECK(static_cast<int>(SnapshotScript::SidebarFilter)
+          == static_cast<int>(SnapshotScript::ServedTabMinimal) + 1);
+    CHECK(SnapshotScripts.back().script == SnapshotScript::SidebarAttentionIdle);
     for (auto const& [script, active]: std::array { std::pair { SnapshotScript::ServedTab, 0 },
                                                     std::pair { SnapshotScript::ServedTabInactive, 1 },
                                                     std::pair { SnapshotScript::ServedTabMinimal, 0 } })

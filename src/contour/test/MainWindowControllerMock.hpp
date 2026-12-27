@@ -752,6 +752,7 @@ class MainWindowControllerMock: public QAbstractListModel
     }
     /// Mirrors WindowController::newWorkspace(): counts the request.
     Q_INVOKABLE void newWorkspace() { ++newWorkspaces; }
+    Q_INVOKABLE void jumpToNextAttention() { ++attentionJumps; }
     /// Mirrors WindowController::showWorkspaceDropdown(): records where the chip asked it to drop down.
     Q_INVOKABLE void showWorkspaceDropdown(QRectF const& chip) { workspaceDropdownAnchor = chip; }
     /// Mirrors WindowController::presentSwitcher().
@@ -776,7 +777,12 @@ class MainWindowControllerMock: public QAbstractListModel
     [[nodiscard]] QObject* switcher() const { return _switcher.data(); }
     [[nodiscard]] bool isWorkspaceDropdownOpen() const { return _switcher && _switcherAnchor.has_value(); }
     /// Mirrors WindowController::openSidebarFilter().
-    Q_INVOKABLE void openSidebarFilter() { emit sidebarFilterRequested(); }
+    Q_INVOKABLE void openSidebarFilter()
+    {
+        if (_sidebarVisibility != config::SidebarVisibility::Shown)
+            toggleSidebar();
+        emit sidebarFilterRequested();
+    }
     /// Mirrors WindowController::beginSidebarDrag(): the payload a workspace, tab or pane row carries, as the
     /// sidebar's own host would name it (a tab by its panes' keys, a pane by its own); empty out of range.
     Q_INVOKABLE [[nodiscard]] QString beginSidebarDrag(int row) const
@@ -820,6 +826,7 @@ class MainWindowControllerMock: public QAbstractListModel
     int sidebarToggles = 0;                           ///< How often toggleSidebar() ran.
     int maximizeToggles = 0;                          ///< How often toggleMaximized() ran.
     int newWorkspaces = 0;                            ///< How often newWorkspace() ran.
+    int attentionJumps = 0;                           ///< How often the footer jump ran.
     std::optional<QRectF> workspaceDropdownAnchor;    ///< What showWorkspaceDropdown() was last asked.
     std::vector<quint64> confirmedWorkspaceCloses {}; ///< Every confirmCloseWorkspace() workspace, in order.
     /// One confirmClose() answer: the kind, the workspace, the tab and the pane.
@@ -873,6 +880,8 @@ class MainWindowControllerMock: public QAbstractListModel
     void sidebarCommandRequested(int command, QString const& text);
     /// Mirrors WindowController::sidebarFilterRequested().
     void sidebarFilterRequested();
+    /// Mirrors WindowController::shortcutsChanged().
+    void shortcutsChanged();
     void workspaceRenameRequested();
     void sidebarCloseConfirmationRequested(
         int kind, quint64 workspace, quint64 tab, quint64 pane, QString const& label, QString const& program);

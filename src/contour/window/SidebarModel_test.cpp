@@ -81,6 +81,37 @@ struct SidebarUnderTest
 
 } // namespace
 
+TEST_CASE("SidebarModel: attention availability follows jump eligibility, seen state and filters",
+          "[contour][sidebar][attentionux]")
+{
+    auto t = SidebarUnderTest { { directoryWorkspaceOf(1, "billing", { directoryPaneOf(10) }) } };
+    auto changed = QSignalSpy { &t.sidebar(), &SidebarModel::attentionAvailableChanged };
+    CHECK_FALSE(t.sidebar().attentionAvailable());
+    auto& pane = t.source.listed.workspaces.front().tabs.front().panes.front();
+    for (auto const state:
+         { ProgramState::Working, ProgramState::Blocked, ProgramState::Error, ProgramState::Done })
+    {
+        CAPTURE(static_cast<int>(state));
+        pane.status = { recordOf(state) };
+        t.sidebar().refreshNow();
+        CHECK(t.sidebar().attentionAvailable() == (state != ProgramState::Working));
+    }
+    CHECK(changed.count() == 1);
+    t.sidebar().setFilter(QStringLiteral("nothing matches"));
+    t.sidebar().refreshNow();
+    CHECK(t.sidebar().attentionAvailable());
+    t.attention.adopt(contour::window::PaneKey { 10 },
+                      contour::window::SessionAttention { .seenStatusGeneration = 1 });
+    t.sidebar().refreshNow();
+    CHECK_FALSE(t.sidebar().attentionAvailable());
+    CHECK(changed.count() == 2);
+    t.sidebar().refreshNow();
+    CHECK(changed.count() == 2);
+    t.source.listed.workspaces.clear();
+    t.sidebar().refreshNow();
+    CHECK_FALSE(t.sidebar().attentionAvailable());
+}
+
 TEST_CASE("SidebarModel: an output burst changes the model once", "[contour][sidebar]")
 {
     auto t = SidebarUnderTest { { directoryWorkspaceOf(1, "billing", { directoryPaneOf(10) }) } };

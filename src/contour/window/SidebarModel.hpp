@@ -368,6 +368,8 @@ class SidebarModel: public QAbstractListModel
     Q_OBJECT
     Q_PROPERTY(int footerNeedYou READ footerNeedYou NOTIFY footerChanged)
     Q_PROPERTY(int footerWorking READ footerWorking NOTIFY footerChanged)
+    /// Whether the canonical attention jump has a target, including failures and unseen completions.
+    Q_PROPERTY(bool attentionAvailable READ attentionAvailable NOTIFY attentionAvailableChanged)
     /// The footer's counts as words, zeros left out (footerTextOf()); empty while nothing is pending.
     Q_PROPERTY(QString footerText READ footerText NOTIFY footerChanged)
     /// The same counts in fewer letters (footerCompactTextOf()), for the narrowest sidebar.
@@ -456,6 +458,11 @@ class SidebarModel: public QAbstractListModel
     [[nodiscard]] int footerNeedYou() const noexcept { return static_cast<int>(_footer.needYou); }
     /// @return Panes at work, over every pane the window lists.
     [[nodiscard]] int footerWorking() const noexcept { return static_cast<int>(_footer.working); }
+    /// The cached availability as a boolean at the QML property boundary.
+    [[nodiscard]] bool attentionAvailable() const noexcept
+    {
+        return _attentionAvailability == AttentionAvailability::Available;
+    }
     /// @return The footer's counts as words; empty while nothing is pending.
     [[nodiscard]] QString footerText() const { return footerTextOf(_footer); }
     [[nodiscard]] QString footerCompactText() const { return footerCompactTextOf(_footer); }
@@ -613,6 +620,7 @@ class SidebarModel: public QAbstractListModel
   signals:
     /// The footer's counts changed.
     void footerChanged();
+    void attentionAvailableChanged();
     /// The row of the tab the window shows changed.
     void currentIndexChanged();
     /// The shown workspace, its row or what the other workspaces ask changed.
@@ -635,6 +643,13 @@ class SidebarModel: public QAbstractListModel
 
     /// Carries out @p drop for @p dragged.
     void apply(Dragged const& dragged, SidebarDrop const& drop);
+
+    /// Whether the canonical attention selector has a target.
+    enum class AttentionAvailability : uint8_t
+    {
+        Unavailable = 0, ///< No pane qualifies for a jump.
+        Available,       ///< At least one pane qualifies.
+    };
 
     /// Where the rows stand against what they list.
     enum class RowsState : uint8_t
@@ -673,6 +688,7 @@ class SidebarModel: public QAbstractListModel
     std::vector<SidebarRow> _rows;
     std::vector<SidebarRow> _workspaceRows; ///< @see workspaceRows()
     SidebarFooter _footer;
+    AttentionAvailability _attentionAvailability = AttentionAvailability::Unavailable;
     SidebarSummary _summary;
     int _currentIndex = -1;
     int _currentWorkspaceIndex = -1;
