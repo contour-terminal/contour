@@ -5,11 +5,16 @@ description: >-
   One copy, so that the job a pull request runs (plain) and the one that ships (production) cannot drift.
   The per-step time limits of a workflow do not exist inside a composite action; the job bounds this step.
   The calling job sets VCPKG_BINARY_SOURCES, which decides whether vcpkg also writes to its binary cache;
-  the action adds a folder on the runner to it, for the job's later vcpkg installs.
+  the action adds a folder on the runner to it, for the job's later vcpkg installs, and fills that folder from
+  the packages the last master run kept.
 inputs:
   github-token:
     description: "The token vcpkg's NuGet binary cache on GitHub Packages is read and written with."
     required: true
+outputs:
+  vcpkg-packages-key:
+    description: "The key of the cache entry vcpkg's packages were restored from; empty when there was none."
+    value: ${{ steps.vcpkg_packages.outputs.cache-matched-key }}
 runs:
   using: composite
   steps:
@@ -73,6 +78,15 @@ runs:
         git clone --depth 1 https://github.com/microsoft/vcpkg.git ${{ runner.workspace }}\vcpkg
         ${{ runner.workspace }}\vcpkg\bootstrap-vcpkg.bat
         ${{ runner.workspace }}\vcpkg\vcpkg.exe fetch nuget
+    # The packages master's `windows` job kept, which saves building them. The key matches nothing on purpose: the
+    # real one names the packages (scripts/vcpkg-package-cache.py), and the prefix finds the newest entry.
+    - name: "vcpkg: Restore the kept packages"
+      id: vcpkg_packages
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ${{ runner.temp }}/vcpkg-packages
+        key: vcpkg-packages-${{ runner.os }}-newest
+        restore-keys: vcpkg-packages-${{ runner.os }}-
     # The configure installs the same packages again, in the build tree. What this action's install builds
     # is kept in a folder on the runner, so that the configure copies it, and uploads nothing a second time,
     # when the NuGet feed does not have it. GITHUB_ENV, because every later step of the job is to see it.

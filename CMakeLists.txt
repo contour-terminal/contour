@@ -341,6 +341,9 @@ if(CONTOUR_TESTING)
         # them. Skips nothing: git is there wherever the lint gates run.
         contour_add_lint_gate(fetch_gitlab_archive_selftest fetch-gitlab-archive.py --self-test)
 
+        # Which of vcpkg's packages the Windows and macOS CI jobs keep between runs, and under which key.
+        contour_add_lint_gate(vcpkg_package_cache_selftest vcpkg-package-cache.py --self-test)
+
         # What a nightly run's outcome does to the issue that stands for it (open, comment, close), and what
         # the issue says, against inline fixtures; no network.
         contour_add_lint_gate(report_nightly_failure_selftest report-nightly-failure.py --self-test)
