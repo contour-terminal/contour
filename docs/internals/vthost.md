@@ -1549,10 +1549,11 @@ connection that shares it and names a profile has its stated `sessionSettings` i
 that does not share it keeps the older path, in which its stated emulation settings shape the
 sessions it creates and the daemon's configured shell runs.
 
-The catalog follows the configuration file while the daemon runs. `contour daemon` hands
-`runDaemon` a `ConfigReloadHook` whose poll (every 2 s, on the loop) compares the file's last-write
-time with the one last seen and, when it moved, loads it again into a fresh catalog
-(`contour::cli::ConfigReloadPoller`). `SessionHost::replaceProfiles` then serves new sessions from
+The catalog follows the main configuration file and the `profiles/*.yml` files beside it.
+`contour daemon` hands `runDaemon` a `ConfigReloadHook` whose poll (every 2 s, on the loop) checks
+the file names and last-write times. A profile added, edited or removed in Settings can therefore
+trigger a fresh catalog without a write to `contour.yml` (`contour::cli::ConfigReloadPoller`).
+`SessionHost::replaceProfiles` then serves new sessions from
 it, named or not, and gives every running session its profile's new scrollback limits under the terminal's lock;
 a running session's shell, environment and directory never change. A file that fails to load is
 logged and leaves the running configuration in force, and is not retried until it changes again.

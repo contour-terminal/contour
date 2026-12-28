@@ -1590,15 +1590,19 @@ jobs:
     name: "Windows"
     runs-on: windows-latest
     # A cold store -- the first master run, every PACE_VERSION bump, an evicted entry -- compiles all of
-    # the tree: 127.7 minutes on the first run. That plus room, rather than GitHub's 360-minute default.
-    timeout-minutes: 200
+    # the tree: 127.7 minutes on the first run. A new compiler on the runner image empties the cache of
+    # vcpkg's packages at the same time, and building them can take most of an hour more. Those plus room.
+    timeout-minutes: 300
     permissions:
       contents: read
       # vcpkg's binary cache is a NuGet feed on GitHub Packages.
       packages: write
     env:
       CMAKE_PRESET: "msvc-ci"
-      VCPKG_BINARY_SOURCES: "clear;nuget,GitHub,readwrite"
+      # Pull requests only read the cache. An upload that times out takes 100 seconds per package, and vcpkg
+      # waits for all of them: over 40 minutes of a job when GitHub Packages did not answer. Master pushes and
+      # the merge queue fill the cache.
+      VCPKG_BINARY_SOURCES: "clear;nuget,GitHub,${{ github.event_name == 'pull_request' && 'read' || 'readwrite' }}"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # The pinned lint tools (actionlint, typos) that `check_workflows` and `check_spelling` download from

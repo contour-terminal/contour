@@ -9,16 +9,29 @@
 namespace contour::cli
 {
 
-namespace
+std::optional<ConfigReloadPoller::FileTimes> ConfigReloadPoller::fileTimes() const
 {
-    /// @return @p configFile's last-write time, or nullopt when it cannot be read.
-    [[nodiscard]] std::optional<std::filesystem::file_time_type> lastWriteTimeOf(
-        core::platform::FileSystem const& fileSystem, std::filesystem::path const& configFile)
+    auto const mainTime = _fileSystem.lastWriteTime(_configFile);
+    if (!mainTime)
+        return std::nullopt;
+    auto times = FileTimes { { _configFile, *mainTime } };
+    auto const profiles = _configFile.parent_path() / "profiles";
+    if (!_fileSystem.isDirectory(profiles))
+        return times;
+    auto const entries = _fileSystem.listDirectory(profiles);
+    if (!entries)
+        return std::nullopt;
+    for (auto const& entry: *entries)
     {
-        auto const time = fileSystem.lastWriteTime(configFile);
-        return time ? std::optional { *time } : std::nullopt;
+        if (!entry.isRegularFile || entry.path.extension() != ".yml")
+            continue;
+        auto const time = _fileSystem.lastWriteTime(entry.path);
+        if (!time)
+            return std::nullopt;
+        times.emplace(entry.path, *time);
     }
-} // namespace
+    return times;
+}
 
 ConfigReloadPoller::ConfigReloadPoller(core::platform::FileSystem const& fileSystem,
                                        std::filesystem::path configFile,
@@ -26,17 +39,17 @@ ConfigReloadPoller::ConfigReloadPoller(core::platform::FileSystem const& fileSys
     _fileSystem { fileSystem },
     _configFile { std::move(configFile) },
     _load { std::move(load) },
-    _lastSeen { lastWriteTimeOf(_fileSystem, _configFile) }
+    _lastSeen { fileTimes() }
 {
 }
 
 std::pair<ReloadOutcome, std::shared_ptr<vthost::ProfileCatalog const>> ConfigReloadPoller::poll()
 {
     // A file that vanished mid-save is not a change to load; its reappearance is.
-    auto const seen = lastWriteTimeOf(_fileSystem, _configFile);
+    auto seen = fileTimes();
     if (!seen || seen == _lastSeen)
         return { ReloadOutcome::Unchanged, nullptr };
-    _lastSeen = seen;
+    _lastSeen = std::move(seen);
     auto loaded = _load();
     if (!loaded)
     {
