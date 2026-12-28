@@ -800,6 +800,12 @@ if(CONTOUR_EXTENSIONS)
                 if(MSVC)
                     target_link_options(contour_wasmtime INTERFACE /DELAYLOAD:shell32.dll /DELAYLOAD:ole32.dll)
                     target_link_libraries(contour_wasmtime INTERFACE delayimp)
+                    # No program that links Wasmtime is marked compatible with CET shadow stacks, whatever
+                    # cmake/ProductionBuild.cmake asks for (the last of the two options wins). On a guest's
+                    # trap Wasmtime's vectored exception handler resumes at the trap handler of the frame that
+                    # entered the guest, an address no shadow stack holds, and Windows ends a process that
+                    # enforces them for it (0xc0000409).
+                    target_link_options(contour_wasmtime INTERFACE /CETCOMPAT:NO)
                 endif()
             else()
                 target_link_libraries(contour_wasmtime INTERFACE "${wasmtime_SOURCE_DIR}/lib/libwasmtime.a")
