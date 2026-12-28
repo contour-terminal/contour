@@ -136,9 +136,9 @@ Rules, in `.github/workflows/build.yml`:
   `CCACHE_NOHASHDIR`, and `CCACHE_SLOPPINESS=include_file_mtime,include_file_ctime`. There is no
   `pch_defines` because there is no PCH.
 - **The tidy-diff job has no cache.** It builds generated headers only and compiles nothing.
-- **One generation per key.** The ccache action and the Pace store step save a new entry per run and
-  delete none, so on `master` the job `prune_compiler_caches` waits for every job that saves one and
-  then `scripts/prune-cache-generations.py` deletes each key's entries but the newest. The two kinds
+- **One generation per key.** The ccache action and the Pace store step save a new entry per run, the vcpkg
+  steps one per changed set of packages ("vcpkg's packages" below), and none deletes any, so on `master` the job `prune_compiler_caches` waits for every job that saves one and
+  then `scripts/prune-cache-generations.py` deletes each key's entries but the newest. The kinds
   of entry are the rows of one table, `scripts/lib/compiler_caches.py`, which both that script and
   `scripts/check-workflows.py` read; nothing else in the cache store is touched. The latter fails when
   a job that saves a compiler cache is missing from the prune job's `needs`.
@@ -236,7 +236,7 @@ that is the size of the first build under a cap that no longer bit, on 2026-11-1
 | macOS (arm) | `ccache-macosArm-ci` | 0.2 GB | 1500 MB |
 | Linux matrix, Clang on x86 | `ccache-ubuntu-24.04-Clang 22-...` | 0.7 GB | 900 MB |
 | Packaging for AppImage | `ccache-appimage` | 0.76 GB | 1200 MB |
-| `build_no_extensions` | `ccache-ubuntu2404-no-extensions` | 0.55 GB | 700 MB |
+| `build_no_extensions` | `ccache-ubuntu2404-no-extensions` | about 1 GB (estimated) | 1300 MB |
 | `package_daemon_for_Ubuntu`, 24.04 | `ccache-ubuntu24.04-headless` | 0.33 GB | 500 MB |
 | `windows_package`, `macos_package` | none | | |
 | Linux matrix: GCC (x86, arm), Clang on arm | none | | |
@@ -259,6 +259,10 @@ That headroom is not enough for a second generation, and there is one for a whil
 window the store is over the quota and GitHub evicts whatever was read least recently, which has
 been the FreeBSD image and the apt and lint-tool caches rather than a compiler cache -- a slower
 `master` job, not a slower pull request. Smaller entries are what closes the window.
+
+`build_no_extensions` builds with debug information, and its tree outgrew the former 700 MB: in December 2026
+its cache was full, ran about 200 cleanups per run, and hit 59 to 66 % on commits that changed no source,
+where the Linux matrix job hit 99 %.
 
 The guard jobs (`package_daemon_for_Ubuntu`, `build_no_extensions`) are not read-only restorers of
 the Linux Clang key: they compile with a different preset, so their command lines differ and a
@@ -291,13 +295,26 @@ step has five minutes, since `continue-on-error` does not end a step that hangs.
 
 A cold store costs about two hours: the first plain run compiled all 1502 translation units (a
 median of 14.6 s each) in a build step of 110 minutes, and the job took 127.7. That recurs on the
-first `master` run after a `PACE_VERSION` bump and after GitHub evicts the entry.
+first `master` run after a `PACE_VERSION` bump, after GitHub evicts the entry, and when the runner image brings
+a new compiler. The build step has a limit of its own, 180 minutes inside the job's 300: a job that runs
+out of time is cancelled and saves no store, so the next run is as cold as the last one, while a build step
+that runs out of time fails and what it compiled is still saved. (On 2026-12-26 a cancelled `master` job left
+every pull request at 0 % hits.)
 
-A new compiler version on the runner image is worse, because it invalidates vcpkg's packages too: all 25
-are built from source. The job installs them twice, once in the `windows-build-env` action and once in
-the configure, and while the NuGet feed did not have them it also built them twice. The action therefore
-adds a folder on the runner to `VCPKG_BINARY_SOURCES`, from which the configure takes what the action
-built. Uploads that time out still delay the first install on `master`, so the job may run 300 minutes.
+### vcpkg's packages
+
+The Windows and macOS jobs keep the packages vcpkg built in the Actions cache. The `windows` and `macOSArm`
+jobs save them on `master`, before the build, and every job that uses their build-environment actions
+restores the newest entry. vcpkg names an archive after its ABI hash, which covers the port, the triplet,
+the compiler and vcpkg's own scripts, and takes only one that matches. `scripts/vcpkg-package-cache.py`
+deletes the archives the build did not install and makes the entry's key from the hashes of the rest, so
+a changed set is saved under a new key and an unchanged one is not saved again. The macOS entry used to be
+keyed by the manifest files alone: it had gone stale, was found on every run, and was never replaced, so
+each job built all 26 packages.
+
+The Windows jobs also read a NuGet feed on GitHub Packages. The `windows` job does not write to it: while
+the uploads timed out, each cost 100 seconds. It installs the packages twice, once in the
+`windows-build-env` action and once in the configure, which takes them from the same folder.
 
 Building from source also depends on gitlab.freedesktop.org, which refuses archive downloads to CI runners
 at times. The Windows and macOS actions hand vcpkg `scripts/fetch-gitlab-archive.py` as an asset source:

@@ -4,6 +4,10 @@ description: >-
   dependencies, vcpkg, the tmux and fish the tests drive, and Rust. One copy, so that the job a pull
   request runs (plain) and the one that ships (production) cannot drift. The per-step time limits of a
   workflow do not exist inside a composite action; the job bounds this step as a whole.
+outputs:
+  vcpkg-packages-key:
+    description: "The key of the cache entry vcpkg's packages were restored from; empty when there was none."
+    value: ${{ steps.vcpkg_packages.outputs.cache-matched-key }}
 runs:
   using: composite
   steps:
@@ -46,13 +50,16 @@ runs:
         brew uninstall aws-sam-cli azure-cli
 
         ./scripts/install-deps.sh
-    - name: "Cache vcpkg"
-      uses: actions/cache@v4
+    # The packages master's `macOSArm` job kept; vcpkg looks in this folder by default. The key matches nothing
+    # on purpose, as in the windows-build-env action. (An entry keyed by the manifest files went stale when the
+    # compiler or vcpkg changed, and was never replaced: every run built all packages.)
+    - name: "vcpkg: restore the kept packages"
+      id: vcpkg_packages
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
-        path: |
-          ~/.cache/vcpkg/archives
-        key: vcpkg-macos-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'cmake/vcpkg-triplets/arm64-osx-contour.cmake') }}
-        restore-keys: vcpkg-macos-
+        path: ~/.cache/vcpkg/archives
+        key: vcpkg-packages-${{ runner.os }}-newest
+        restore-keys: vcpkg-packages-${{ runner.os }}-
     - name: "vcpkg: clone and bootstrap"
       # The libraries Contour links (openssl, libssh2, yaml-cpp, libpng, freetype,
       # harfbuzz, cairo) are built from source against CMAKE_OSX_DEPLOYMENT_TARGET rather than
