@@ -131,6 +131,23 @@ TEST_CASE("vi.motions: |", "[vi]")
     CHECK(mock.terminal.normalModeCursorPosition().column.value == 0);
 }
 
+TEST_CASE("vi.motions: l on a wide character at the right margin", "[vi]")
+{
+    auto mock = setupMockTerminal("abcd\u6F22\r\nnext",
+                                  vtbackend::PageSize { vtbackend::LineCount(2), vtbackend::ColumnCount(6) });
+    mock.sendCharSequence("4l");
+    REQUIRE(mock.terminal.normalModeCursorPosition()
+            == vtbackend::CellLocation { .line = vtbackend::LineOffset(0),
+                                         .column = vtbackend::ColumnOffset(4) });
+
+    // The character ends the line, so there is no cell to its right: on to the next line, as from any
+    // other character in the last column.
+    mock.sendCharSequence("l");
+    CHECK(mock.terminal.normalModeCursorPosition()
+          == vtbackend::CellLocation { .line = vtbackend::LineOffset(1),
+                                       .column = vtbackend::ColumnOffset(0) });
+}
+
 TEST_CASE("vi.motions: b after the page scrolled away from under the cursor", "[vi]")
 {
     // The cursor follows its row when the page scrolls, but no further than the oldest row there is.
