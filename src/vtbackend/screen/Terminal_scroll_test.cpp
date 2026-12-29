@@ -450,6 +450,23 @@ TEST_CASE("Terminal.wheelGlide.direction_reversal", "[terminal]")
     CHECK(settled < 180.0f);
 }
 
+TEST_CASE("Terminal.unscroll.clamps_a_view_scrolled_back", "[terminal]")
+{
+    // CSI + T moves rows from the history back onto the page, and a view at the top must not stay above them.
+    auto mc = MockTerm { PageSize { LineCount { 6 }, ColumnCount { 10 } }, LineCount { 20 } };
+    auto& terminal = mc.terminal;
+    for ([[maybe_unused]] auto const _: std::views::iota(0, 14))
+        mc.writeToScreen("line\r\n");
+    REQUIRE(terminal.primaryScreen().historyLineCount() == LineCount(9));
+    terminal.viewport().scrollToTop();
+    REQUIRE(terminal.viewport().scrollOffset().value == 9);
+
+    mc.writeToScreen("\033[5+T");
+
+    CHECK(terminal.primaryScreen().historyLineCount() == LineCount(4));
+    CHECK(terminal.viewport().scrollOffset().value == 4);
+}
+
 TEST_CASE("Terminal.wheelGlide.clamps_at_history_top", "[terminal]")
 {
     auto mc = MockTerm { PageSize { LineCount { 4 }, ColumnCount { 10 } }, LineCount { 20 } };

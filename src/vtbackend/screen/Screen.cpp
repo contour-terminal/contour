@@ -1456,6 +1456,8 @@ void Screen::unscroll(LineCount n)
     followRowMove(_grid.rowMoveOfUnscroll(n));
     _grid.unscroll(n, cursor().graphicsRendition);
     updateCursorIterator();
+    // The rows brought back onto the page left the history, so a view scrolled up to them has to follow.
+    _terminal->clampToHistory();
 }
 
 void Screen::setCurrentColumn(ColumnOffset n)
