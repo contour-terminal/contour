@@ -138,6 +138,7 @@
           <li>Fixes Vi mode freezing on <code>b</code> once the output had scrolled the line under the cursor away, such as after a program switched to the alternate screen (#2456)</li>
           <li>Fixes <code>l</code> in Vi mode moving the cursor past the right edge from a wide character that ends the line (#2456)</li>
           <li>Fixes a view scrolled back staying above the history after <code>CSI Ps + T</code> took lines from it (#2456)</li>
+          <li>Fixes the trace log reading freed memory for the name of a page other than the first (#2456)</li>
           <li>Fixes some sixel images being drawn with the wrong colours or cut off, such as images that use colours they never define or that do not state their size</li>
           <li>Fixes a kitty graphics delete (<code>a=d</code>) arriving during a chunked image transmission being taken for the transmission's last chunk: as in kitty, the transmission is now aborted and the delete carried out</li>
           <li>Fixes the kitty graphics delete <code>a=d,d=A</code> freeing every stored image, even one never placed: as in kitty, it now frees only the images whose placements it removed, so an image transmitted for a later <code>a=p</code> survives it</li>
