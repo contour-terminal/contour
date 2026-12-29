@@ -58,7 +58,7 @@ TEST_CASE("PermissionPrompt: the rows cover every guarded role, in enumerator or
 {
     for (auto const index: std::views::iota(std::size_t { 0 }, GuardedRoleRows.size()))
         CHECK(std::to_underlying(GuardedRoleRows[index].role) == index);
-    CHECK(GuardedRoleRows.back().role == GuardedRole::SwitchWindow);
+    CHECK(GuardedRoleRows.back().role == GuardedRole::RunLinkedProgram);
 }
 
 TEST_CASE("PermissionPrompt: configuredPermission reads each role's own setting",
