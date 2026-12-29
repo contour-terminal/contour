@@ -181,6 +181,8 @@ class Reader
         auto value = uint64_t { 0 };
         for (auto const index: std::views::iota(std::size_t { 0 }, maxBytes))
         {
+            if (index >= MaxVarint64Bytes)
+                return std::unexpected(DecodeError::MalformedVarint);
             auto const next = u8();
             if (!next)
                 return std::unexpected(next.error());
