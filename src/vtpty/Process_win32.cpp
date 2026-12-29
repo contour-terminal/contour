@@ -36,7 +36,6 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
-#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -926,11 +925,7 @@ ForegroundActivity Process::foregroundActivity() const
     for (auto& process: processes)
         if (process.pid != pid)
             process.console = consoleUseOfProcess(process.pid);
-    // As configured, there being no way to ask a process for its arguments that Windows documents; an adopted
-    // child's are not known, and count as a prompting shell's.
-    auto command = std::vector<std::string> { _d->exec.program };
-    std::ranges::copy(_d->exec.arguments, std::back_inserter(command));
-    return foregroundActivityIn(processes, static_cast<uint32_t>(pid), shellUseOf(command));
+    return foregroundActivityIn(processes, static_cast<uint32_t>(pid));
 }
 
 } // namespace vtpty

@@ -278,7 +278,7 @@ TEST_CASE("Process.withChild", "[process]")
 }
 
     #if defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__)
-TEST_CASE("Process.foregroundActivity", "[process]")
+TEST_CASE("Process.foregroundActivity.a_shell_with_a_job_is_not_idle", "[process]")
 {
     // Real processes: whether a close would end something is decided from them.
     using vtpty::ForegroundState;
@@ -291,47 +291,21 @@ TEST_CASE("Process.foregroundActivity", "[process]")
         return process.foregroundActivity().state == state;
     };
 
-    SECTION("a shell at its prompt is idle, and one with a job is not")
-    {
-        auto exec = execInfo("/bin/sh", { "-i" });
-        exec.env["PS1"] = "prompting";
-        exec.env["ENV"] = "";
-        auto process = vtpty::testing::unplacedProcess(exec, PageSize);
-        REQUIRE(process.start().has_value());
-        auto const processHangUp = HangUpOnExit { process };
-        REQUIRE(printed(process, "prompting"));
-        CHECK(settles(process, ForegroundState::Idle));
+    auto exec = execInfo("/bin/sh", { "-i" });
+    exec.env["PS1"] = "prompting";
+    exec.env["ENV"] = "";
+    auto process = vtpty::testing::unplacedProcess(exec, PageSize);
+    REQUIRE(process.start().has_value());
+    auto const processHangUp = HangUpOnExit { process };
+    REQUIRE(printed(process, "prompting"));
+    CHECK(settles(process, ForegroundState::Idle));
 
-        REQUIRE(process.write("sleep 30\r") > 0);
-        CHECK(settles(process, ForegroundState::Running));
-        CHECK(process.foregroundActivity().program == "sleep");
+    REQUIRE(process.write("sleep 30\r") > 0);
+    CHECK(settles(process, ForegroundState::Running));
+    CHECK(process.foregroundActivity().program == "sleep");
 
-        REQUIRE(process.write("\x03") > 0);
-        CHECK(settles(process, ForegroundState::Idle));
-    }
-
-    SECTION("a shell carrying out a command is not idle")
-    {
-        // What it runs stays in the shell's own process group.
-        auto process =
-            shellRunning({ "-c", "echo ready; sleep 30; echo done" }, std::make_shared<vtpty::NoPlacement>());
-        REQUIRE(process.start().has_value());
-        auto const processHangUp = HangUpOnExit { process };
-        REQUIRE(printed(process, "ready"));
-        CHECK(process.foregroundActivity().state == ForegroundState::Running);
-    }
-
-    SECTION("a shell carrying out a script is not idle")
-    {
-        auto const directory = core::testing::ScopedTempDir { "vtpty-foreground" };
-        auto const script = directory.path() / "build.sh";
-        std::ofstream { script } << "echo ready\nsleep 30\necho done\n";
-        auto process = shellRunning({ script.string() }, std::make_shared<vtpty::NoPlacement>());
-        REQUIRE(process.start().has_value());
-        auto const processHangUp = HangUpOnExit { process };
-        REQUIRE(printed(process, "ready"));
-        CHECK(process.foregroundActivity().state == ForegroundState::Running);
-    }
+    REQUIRE(process.write("\x03") > 0);
+    CHECK(settles(process, ForegroundState::Idle));
 }
     #endif
 

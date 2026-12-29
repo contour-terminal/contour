@@ -436,14 +436,8 @@ ForegroundActivity UnixPty::foregroundActivityBeside(pid_t child, std::string_vi
     auto const group = foregroundProcessGroup();
     if (!group)
         return {};
-    if (*group != child)
-        return foregroundActivityOf(ForegroundLeader::Other, util::processNameOf(*group), loginShell);
-    // Its own arguments, not the configured ones: `bash -c 'make; exec bash'` ends as a prompting shell, and
-    // an adopted child was configured by another process.
-    return foregroundActivityOf(ForegroundLeader::Spawned,
-                                util::processNameOf(child),
-                                loginShell,
-                                shellUseOf(util::processArgumentsOf(child)));
+    auto const leader = *group == child ? ForegroundLeader::Spawned : ForegroundLeader::Other;
+    return foregroundActivityOf(leader, util::processNameOf(*group), loginShell);
 }
 
 bool UnixPty::isClosed() const noexcept

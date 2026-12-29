@@ -13,7 +13,6 @@
 #include <csignal>
 #include <string>
 #include <system_error>
-#include <vector>
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -123,18 +122,3 @@ TEST_CASE("inputEchoOf.decidesFromEchoAndCanonical", "[vtpty][inputecho]")
     CHECK(inputEchoOf(0) == InputEcho::Raw);
     CHECK(inputEchoOf(ICANON | ISIG) == InputEcho::Hidden);
 }
-
-#if defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__)
-TEST_CASE("processArgumentsOf.reads_a_running_process", "[vtpty][unix]")
-{
-    // The test's own: at least its name, and nothing of its environment.
-    auto const own = vtpty::util::processArgumentsOf(::getpid());
-    REQUIRE_FALSE(own.empty());
-    CHECK(own.front().contains("vtpty_test"));
-    CHECK(
-        std::ranges::none_of(own, [](std::string const& argument) { return argument.starts_with("PATH="); }));
-
-    CHECK(vtpty::util::processArgumentsOf(0).empty());
-    CHECK(vtpty::util::processArgumentsOf(-1).empty());
-}
-#endif

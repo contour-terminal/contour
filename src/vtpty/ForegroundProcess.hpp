@@ -41,34 +41,17 @@ enum class ForegroundLeader : uint8_t
     Other,       ///< Another one, which that process started: a job of the shell.
 };
 
-/// What a shell was started to do, as its command line has it.
-enum class ShellUse : uint8_t
-{
-    Prompt = 0, ///< To read commands from its terminal: it waits at a prompt between them.
-    Command,    ///< To carry out one command, or a script (`bash -c 'make'`, `bash ./build.sh`), and end.
-};
-
-/// Reads from a shell's command line whether it was started for a prompt. A shell carrying out a command has
-/// no job control: what it runs stays in its own process group, so the terminal's foreground alone does not
-/// tell it from a waiting one.
-/// @param arguments The shell's arguments, its own name (`argv[0]`) the first.
-/// @return Command where it was given a command or a script to run; Prompt otherwise, also for none.
-[[nodiscard]] ShellUse shellUseOf(std::span<std::string const> arguments);
-
-/// Decides whether a terminal's foreground is an idle shell. A shell script counts as running even where the
-/// system names it by its interpreter: either it is not the process the terminal was started with, or @p use
-/// tells it. A terminal started with a program that is no shell (`contour vim`) is never idle.
+/// Decides whether a terminal's foreground is an idle shell. One started to carry out a command
+/// (`bash -c 'make'`) has no job control, and cannot be told from one at its prompt. A terminal started with
+/// a program that is no shell (`contour vim`) is never idle.
 /// @param leader Which process leads the foreground.
 /// @param name The leader's name; nullopt when it cannot be read.
 /// @param loginShell The user's login shell, a path or a name, which may be one this build does not list;
 ///        empty for unknown.
-/// @param use What the process the terminal was started with is there for, if it is a shell; Prompt where its
-///        arguments cannot be told.
 /// @return What is in front.
 [[nodiscard]] ForegroundActivity foregroundActivityOf(ForegroundLeader leader,
                                                       std::optional<std::string> name,
-                                                      std::string_view loginShell,
-                                                      ShellUse use = ShellUse::Prompt);
+                                                      std::string_view loginShell);
 
 /// Whether a program is attached to the console it is started from, as its image declares it.
 enum class ConsoleUse : uint8_t
@@ -113,14 +96,11 @@ struct ProcessEntry
 
 /// What is in front of the console whose first process is @p rootPid, by foregroundProcessOf()'s rule. A
 /// shell in front has no child, so it waits: it is idle however deep it runs, as Git's `bash.exe`, which only
-/// starts another `bash.exe`, needs -- unless the first one was started for a command (@p use). A batch file
-/// `cmd` itself carries out at its prompt cannot be told from that prompt.
+/// starts another `bash.exe`, needs.
 /// @param processes The snapshot, in any order.
 /// @param rootPid The console's first process: the shell the terminal started.
-/// @param use What that shell was started for. @see shellUseOf
 /// @return What is in front; Unknown when @p rootPid is not in @p processes.
 [[nodiscard]] ForegroundActivity foregroundActivityIn(std::span<ProcessEntry const> processes,
-                                                      uint32_t rootPid,
-                                                      ShellUse use = ShellUse::Prompt);
+                                                      uint32_t rootPid);
 
 } // namespace vtpty

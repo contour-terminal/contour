@@ -18,9 +18,9 @@ tab's close button or a middle click on it, menus, the window's close button, an
 `contour` on the command line or the [control API](control-api.md) does not ask.
 
 - A shell waiting at its prompt is idle; its background jobs (`make &`) are not asked about. Anything in front of
-  the shell runs, a shell inside the shell too (on Windows, that one is idle), and so do a program a pane was
-  started with and a shell started to carry out a command or a script (`bash -c 'make; ./deploy'`). With
-  [shell integration](vt-extensions/osc-133-shell-integration.md), so does a function or a builtin.
+  the shell runs, a shell inside the shell too (on Windows, that one is idle), and so does a program a pane was
+  started with, and, with [shell integration](vt-extensions/osc-133-shell-integration.md), a function or a builtin.
+  A shell started to carry out a command (`bash -c 'make; ./deploy'`) counts as idle.
 - On Windows, a graphical program started from the shell is not asked about.
 - A window whose shells a [daemon](persistent-sessions.md) or tmux keeps running closes without a question: nothing
   ends. Closing one of their tabs or panes does end it, and asks. What a daemon tells can be half a second old.
