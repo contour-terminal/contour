@@ -59,6 +59,13 @@ atlas::Buffer draw(char32_t codepoint, ImageSize size = TileSize, int lineThickn
     return std::move(*tile);
 }
 
+TEST_CASE("LegacyComputingGlyphs spiral strokes survive small cells", "[legacy-computing]")
+{
+    auto constexpr Size = ImageSize { Width(8), Height(16) };
+    auto const tile = draw(0x1CC7C, Size, 1);
+    CHECK(pixelAt(tile, Size, 6, 4) > 0);
+}
+
 /// A glyph, a point its ink must cover and the point that would be covered were it upside down
 /// or facing the other way.
 struct Orientation

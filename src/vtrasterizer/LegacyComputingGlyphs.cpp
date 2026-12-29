@@ -2132,9 +2132,10 @@ namespace
         {
             auto const& a = path[index - 1];
             auto const& b = path[index];
-            auto const from = frame(std::min(a.x, b.x) - (Band / 2), std::min(a.y, b.y) - (Band / 2));
-            auto const to = frame(std::max(a.x, b.x) + (Band / 2), std::max(a.y, b.y) + (Band / 2));
-            canvas.block(from, to);
+            rectangle(canvas,
+                      frame,
+                      Vec { .x = std::min(a.x, b.x) - (Band / 2), .y = std::min(a.y, b.y) - (Band / 2) },
+                      Vec { .x = std::max(a.x, b.x) + (Band / 2), .y = std::max(a.y, b.y) + (Band / 2) });
         }
     }
 
