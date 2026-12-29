@@ -141,6 +141,17 @@
           <li>Fixes <code>l</code> in Vi mode moving the cursor past the right edge from a wide character that ends the line (#2456)</li>
           <li>Fixes a view scrolled back staying above the history after <code>CSI Ps + T</code> took lines from it (#2456)</li>
           <li>Fixes the trace log reading freed memory for the name of a page other than the first (#2456)</li>
+          <li>Asks before a link that names a local program runs it: a program's output can hold such a link, and Ctrl+click ran it at once (#2456)</li>
+          <li>Fixes half of a wide character staying behind when the other half is erased or overwritten (<code>EL</code>, <code>ED</code>, <code>ECH</code>, <code>SL</code>, <code>SR</code> and the rectangle operations), and inserting or deleting characters erasing the wide characters to the right of the cursor instead of moving them (#2456)</li>
+          <li>Fixes the cursor not moving home when origin mode (<code>DECOM</code>) is set or reset (#2456)</li>
+          <li>Fixes <code>contour capture</code>'s logical lines: a wrapped line comes back as one line, and a line count of 0 captures the page (#2456)</li>
+          <li>Fixes Vi mode freezing on <code>F</code> and <code>T</code> at the start of the oldest line, <code>]m</code>, <code>[[</code> and <code>]]</code> not leaving the current line from a column other than the first, and a crash or a wrong selection when the window is resized in visual mode (#2456)</li>
+          <li>Fixes a program being able to block the daemon's live upgrade with kitty keyboard flags the protocol does not define, turn on Contour's debug log (mode 46), make the terminal answer its own clipboard replies (<code>OSC 5522</code>) without end, or freeze it with a ReGIS curve (#2456)</li>
+          <li>Fixes <code>XTSMGRAPHICS</code> acknowledging more colour registers than it set, and an over-long font size in <code>OSC 60</code> being misread (#2456)</li>
+          <li>Fixes output missing from the scrollback of a pane shown from a daemon when much was printed at once, or while another screen was shown (#2456)</li>
+          <li>Fixes a window losing its connection to the daemon when a program shows two large images at once (#2456)</li>
+          <li>Fixes crashes and use of freed memory when a pane closes while a bell is announced to a screen reader, while its panes are laid out anew, or while a display is in no window (#2456)</li>
+          <li>No longer loads <code>conpty.dll</code> from the working directory on Windows (#2456)</li>
           <li>Fixes some sixel images being drawn with the wrong colours or cut off, such as images that use colours they never define or that do not state their size</li>
           <li>Fixes a kitty graphics delete (<code>a=d</code>) arriving during a chunked image transmission being taken for the transmission's last chunk: as in kitty, the transmission is now aborted and the delete carried out</li>
           <li>Fixes the kitty graphics delete <code>a=d,d=A</code> freeing every stored image, even one never placed: as in kitty, it now frees only the images whose placements it removed, so an image transmitted for a later <code>a=p</code> survives it</li>

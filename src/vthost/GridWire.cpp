@@ -114,7 +114,18 @@ uint32_t rawColor(vtbackend::Color color) noexcept
 
 vtbackend::Color colorFromRaw(uint32_t raw) noexcept
 {
-    return std::bit_cast<vtbackend::Color>(raw);
+    auto const color = std::bit_cast<vtbackend::Color>(raw);
+    switch (color.type())
+    {
+        case vtbackend::ColorType::Undefined:
+        case vtbackend::ColorType::Default:
+        case vtbackend::ColorType::Indexed:
+        case vtbackend::ColorType::RGB: return color;
+        case vtbackend::ColorType::Bright:
+            // The palette has eight bright colors, and the index is used unchecked from here on.
+            return color.index() < 8 ? color : vtbackend::Color::Default();
+    }
+    return vtbackend::Color::Default();
 }
 
 proto::WireCell toWireCell(vtbackend::LineSoA const& soa, std::size_t column)

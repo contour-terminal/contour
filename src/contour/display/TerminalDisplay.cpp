@@ -788,15 +788,20 @@ void TerminalDisplay::logDisplayInfo()
 
     Require(_renderer);
 
+    // The first frame asks on the render thread, by when the display may have left its window: read once.
+    auto* const shownIn = window();
+    if (shownIn == nullptr || shownIn->screen() == nullptr)
+        return;
+
     // clang-format off
     auto const fontSizeInPx = static_cast<int>(ceil((
         profile().fonts.value().size.pt / 72.0) * average(fontDPI())
     ));
     auto const normalScreenSize = vtbackend::ImageSize {
-        Width::cast_from(window()->screen()->size().width()),
-        Height::cast_from(window()->screen()->size().height())
+        Width::cast_from(shownIn->screen()->size().width()),
+        Height::cast_from(shownIn->screen()->size().height())
     };
-    auto const actualScreenSize = normalScreenSize * window()->effectiveDevicePixelRatio();
+    auto const actualScreenSize = normalScreenSize * shownIn->effectiveDevicePixelRatio();
     // Snapshot the mutex-guarded grid metrics and font descriptions once each, then read fields off the
     // locals: gridMetrics()/fontDescriptions() each take _reconfigMutex and deep-copy a full struct, so
     // reading them per line (5 + 2 times) would do 7 locked deep copies for one diagnostic dump.
@@ -809,8 +814,8 @@ void TerminalDisplay::logDisplayInfo()
     displayLog()("[FYI] Qt platform         : {}", QGuiApplication::platformName().toStdString());
     displayLog()("[FYI] Refresh rate        : {} Hz", refreshRate().value);
     displayLog()("[FYI] Screen size         : {}", actualScreenSize);
-    displayLog()("[FYI] Device pixel ratio  : {}", window()->devicePixelRatio());
-    displayLog()("[FYI] Effective DPR       : {}", window()->effectiveDevicePixelRatio());
+    displayLog()("[FYI] Device pixel ratio  : {}", shownIn->devicePixelRatio());
+    displayLog()("[FYI] Effective DPR       : {}", shownIn->effectiveDevicePixelRatio());
     displayLog()("[FYI] Content scale       : {}", contentScale());
     displayLog()("[FYI] Font DPI            : {} ({})", fontDPI(), fd.dpi);
     displayLog()("[FYI] Font size           : {} ({} px)", fd.size, fontSizeInPx);
@@ -2251,6 +2256,10 @@ void TerminalDisplay::setWindowNormal()
 
 void TerminalDisplay::setBlurBehind(bool enable)
 {
+    // A profile change reaches a display that is in no window yet, or no longer. Joining one configures it
+    // anew, blur included (TerminalSession::configureDisplay()).
+    if (window() == nullptr)
+        return;
     platform::setBlurBehind(window(), enable ? platform::BlurBehindWish::On : platform::BlurBehindWish::Off);
 }
 

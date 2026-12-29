@@ -5,9 +5,11 @@
 #include <vtbackend/testing/StateHandover.hpp>
 #include <vtbackend/vt/DesktopNotification.hpp>
 
+#include <core/Escape.hpp>
 #include <core/log/LogSink.hpp>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <array>
@@ -583,4 +585,29 @@ TEST_CASE("a screen that logged an image dropped for want of a cell size does no
     auto target = handOver(*source);
 
     CHECK(target->terminal.captureState().pages.front().cellSizeDropLog == CellSizeDropLog::Logged);
+}
+
+TEST_CASE("kitty keyboard flags the protocol does not define do not keep a terminal from handing over",
+          "[Handover]")
+{
+    struct Case
+    {
+        std::string_view sequence;
+        std::string_view flags;
+    };
+    auto const [sequence, flags] = GENERATE(Case { .sequence = "\033[>32u", .flags = "\033[?0u" },
+                                            Case { .sequence = "\033[>33u", .flags = "\033[?1u" },
+                                            Case { .sequence = "\033[=255u", .flags = "\033[?31u" },
+                                            Case { .sequence = "\033[=255;2u", .flags = "\033[?31u" });
+    CAPTURE(core::escape(sequence));
+    auto const setup = test::HandoverSetup {};
+    auto const source = setup.makeTerminal();
+
+    source->writeToScreen(sequence);
+    source->writeToScreen("\033[?u");
+    CHECK(source->terminal.peekInput() == flags);
+
+    auto const mismatch = test::findHandoverMismatch(sequence, setup);
+    INFO((mismatch ? mismatch->what : std::string {}));
+    CHECK_FALSE(mismatch.has_value());
 }

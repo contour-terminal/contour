@@ -45,7 +45,8 @@ namespace vthost
 
 /// The inverse of @ref rawColor.
 /// @param raw The bits off the wire.
-/// @return The color they denote.
+/// @return The color they denote; the default one where they denote none this build knows, as a newer or a
+///         broken peer may send.
 [[nodiscard]] vtbackend::Color colorFromRaw(uint32_t raw) noexcept;
 
 /// Converts one column into its wire form.

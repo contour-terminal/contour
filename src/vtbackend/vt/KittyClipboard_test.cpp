@@ -57,6 +57,19 @@ TEST_CASE("KittyClipboard.parse.rejects_malformed", "[kittyclipboard]")
     CHECK(parsePacket("type=nonsense;"sv).error() == Error::UnknownType);
 }
 
+TEST_CASE("KittyClipboard.parse.a reply is no request", "[kittyclipboard]")
+{
+    // What the terminal answers with, back at it: a program that echoes its input sends it.
+    for (auto const* const reply:
+         { "type=read:status=OK", "type=write:status=ENOSYS", "status=DONE:type=read" })
+    {
+        CAPTURE(reply);
+        auto const parsed = parsePacket(reply);
+        REQUIRE_FALSE(parsed.has_value());
+        CHECK(parsed.error() == Error::Reply);
+    }
+}
+
 TEST_CASE("KittyClipboard.parse.ignores_unknown_keys", "[kittyclipboard]")
 {
     // `name` and `pw` exist in the protocol but mean nothing here; a packet carrying them must still

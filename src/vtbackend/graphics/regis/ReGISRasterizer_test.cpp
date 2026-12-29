@@ -3,6 +3,10 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
+#include <chrono>
+#include <ranges>
+
 using namespace vtbackend;
 using namespace vtbackend::regis;
 using crispy::Point;
@@ -188,4 +192,41 @@ TEST_CASE("ReGISRasterizer.plotCircle.boundsEnormousRadius", "[regis][raster]")
     auto const pen = Pen { .color = RGBColor { 255, 255, 255 } };
     r.plotCircle(pen, Point { .x = 20, .y = 20 }, 1 << 20);
     SUCCEED("returned without spinning on an out-of-range radius");
+}
+
+TEST_CASE("ReGISRasterizer.plotCurve with far-off points is bounded", "[regis][raster]")
+{
+    // Lines cap their steps, but a curve drew one such line after another: 65536 of them, each shaded.
+    auto r = canvas(800, 480);
+    auto const pen = Pen { .color = RGBColor { 255, 255, 255 }, .shade = true, .shadeReference = 479 };
+    auto const points = std::array {
+        Point { .x = -99999999, .y = 17 },
+        Point { .x = 16, .y = 400 },
+        Point { .x = 99999999, .y = 36 },
+    };
+
+    auto const start = std::chrono::steady_clock::now();
+    r.plotCurve(pen, points, false);
+    r.plotCurve(pen, points, true);
+    // Well under a second now, and minutes before in a debug build.
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(10));
+
+    // What of it lies on the canvas is still drawn.
+    CHECK(painted(r, 16, 400));
+}
+
+TEST_CASE("ReGISRasterizer.plotCurve draws the visible part of a curve that starts far off",
+          "[regis][raster]")
+{
+    auto r = canvas(100, 100);
+    auto const pen = Pen { .color = RGBColor { 255, 255, 255 } };
+    auto const points = std::array { Point { .x = -1000000, .y = 50 }, Point { .x = 1000000, .y = 50 } };
+
+    r.plotCurve(pen, points, false);
+
+    for (auto const x: std::views::iota(0, 100))
+    {
+        CAPTURE(x);
+        CHECK(painted(r, x, 50));
+    }
 }

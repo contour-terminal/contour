@@ -18,6 +18,8 @@ using vim motion keys and then start selecting.
 - **visual block mode**: Block based selection, use motion keys to alter the selection.
 - **[hint mode](demo/hint-mode.md)**: Overlay alphabetic labels on detected patterns (URLs, file paths, etc.) and type a label to act on it.
 
+Resizing the terminal ends a visual mode, as the lines it selected move.
+
 ### Supported operators (Normal Mode)
 
 - Normal: `[count] p` (paste primary clipboard `count` times)

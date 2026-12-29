@@ -1893,6 +1893,9 @@ void Screen::eraseCharacters(ColumnCount n)
         return;
     }
 
+    eraseMulticellBlocksInRange(_cursor.position.line,
+                                _cursor.position.column,
+                                _cursor.position.column + ColumnOffset::cast_from(clampedN - 1));
     auto& line = currentLine();
     for (int i = 0; i < clampedN; ++i)
         line.useCellAt(_cursor.position.column + i).reset(_cursor.graphicsRendition);
@@ -1942,8 +1945,14 @@ void Screen::selectiveErase(LineOffset line, ColumnOffset begin, ColumnOffset en
     for (auto col = begin; col < end; ++col)
     {
         auto cell = at(line, col);
-        if (!cell.isFlagEnabled(protectedFlag))
-            cell.reset(_cursor.graphicsRendition);
+        if (cell.isFlagEnabled(protectedFlag))
+            continue;
+        if (cellCouldBelongToMulticell(cell))
+        {
+            eraseMulticellBlockAt({ .line = line, .column = col });
+            cell = at(line, col); // Erasing the block may have moved the storage. @see selectiveEraseArea
+        }
+        cell.reset(_cursor.graphicsRendition);
     }
     notePlaceholderRowChanged(line);
 
@@ -2073,6 +2082,7 @@ void Screen::clearToEndOfLine()
     // and materialization would only allocate without changing state.
     if (current.isBlankWithFillAttrs(_cursor.graphicsRendition))
         return;
+    eraseMulticellBlockAcross(_cursor.position.line, _cursor.position.column);
     auto& storage = current.materializedStorage();
     auto const from = unbox<size_t>(_cursor.position.column);
     auto const count = unbox<size_t>(pageSize().columns) - from;
@@ -2098,6 +2108,7 @@ void Screen::clearToBeginOfLine()
     auto& currentLineRef = _grid.lineAt(_cursor.position.line);
     if (currentLineRef.isBlankWithFillAttrs(_cursor.graphicsRendition))
         return;
+    eraseMulticellBlockAcross(_cursor.position.line, _cursor.position.column + 1);
     auto& storage = currentLineRef.materializedStorage();
     auto const count = unbox<size_t>(_cursor.position.column) + 1;
     clearRange(storage, 0, count, _cursor.graphicsRendition);
@@ -2168,9 +2179,11 @@ void Screen::insertChars(LineOffset lineOffset, ColumnCount columnsToInsert)
     auto const sanitizedN =
         std::min(*columnsToInsert, *margin().horizontal.to - *realCursorPosition().column + 1);
 
-    // Every cell from here to the right margin is about to move sideways, and a block cannot move
-    // with them. @see eraseMulticellBlocksInRange.
-    eraseMulticellBlocksInRange(lineOffset, realCursorPosition().column, margin().horizontal.to);
+    // Every cell from here to the right margin is about to move sideways, the last ones out of it.
+    eraseMulticellBlocksCutByShift(lineOffset,
+                                   realCursorPosition().column,
+                                   margin().horizontal.to,
+                                   margin().horizontal.to + ColumnOffset::cast_from(1 - sanitizedN));
 
     auto& line = _grid.lineAt(lineOffset);
     // Insert into a blank line with matching fill attrs is a no-op: shifting "all default cells"
@@ -2219,11 +2232,15 @@ void Screen::scrollLeft(ColumnCount n)
         auto& line = _grid.lineAt(lineNo);
         if (line.isBlankWithFillAttrs(_cursor.graphicsRendition))
             continue;
-        auto& storage = line.materializedStorage();
         auto const leftMargin = static_cast<size_t>(*margin().horizontal.from);
         auto const rightMargin = static_cast<size_t>(*margin().horizontal.to);
         auto const width = rightMargin - leftMargin + 1;
         auto const count = std::min(static_cast<size_t>(*n), width);
+        eraseMulticellBlocksCutByShift(lineNo,
+                                       margin().horizontal.from,
+                                       margin().horizontal.to,
+                                       ColumnOffset::cast_from(leftMargin + count));
+        auto& storage = line.materializedStorage();
 
         if (count > 0 && count < width)
             moveColumns(storage, leftMargin + count, leftMargin, width - count);
@@ -2243,11 +2260,15 @@ void Screen::scrollRight(ColumnCount n)
         auto& line = _grid.lineAt(lineNo);
         if (line.isBlankWithFillAttrs(_cursor.graphicsRendition))
             continue;
-        auto& storage = line.materializedStorage();
         auto const leftMargin = static_cast<size_t>(*margin().horizontal.from);
         auto const rightMargin = static_cast<size_t>(*margin().horizontal.to);
         auto const width = rightMargin - leftMargin + 1;
         auto const count = std::min(static_cast<size_t>(*n), width);
+        eraseMulticellBlocksCutByShift(lineNo,
+                                       margin().horizontal.from,
+                                       margin().horizontal.to,
+                                       ColumnOffset::cast_from(rightMargin + 1 - count));
+        auto& storage = line.materializedStorage();
 
         if (count > 0 && count < width)
             moveColumns(storage, leftMargin, leftMargin + count, width - count);
@@ -2358,6 +2379,10 @@ void Screen::copyArea(Rect sourceArea, int page, CellLocation targetTopLeft, int
             targetCell.setTextScale(sourceCell.textScale());
         }
 
+        // Only now, and on the target row alone: what the copy overwrites may be what it reads.
+        targetScreen.eraseCutWideCharAt(dstLine, targetTopLeft.column);
+        targetScreen.eraseCutWideCharAt(dstLine, targetTopLeft.column + ColumnOffset::cast_from(width));
+
         // Kitty Unicode placeholder cells resolve again on the target row: a copy of them shows the picture
         // they name, as printing them there would, and cells copied over a picture take its tiles away
         // -- re-inferring the runs either side of them.
@@ -2428,6 +2453,8 @@ void Screen::eraseArea(int top, int left, int bottom, int right)
     for (int y = top; y <= bottom; ++y)
     {
         notePlaceholderRowChanged(LineOffset::cast_from(y));
+        eraseMulticellBlocksInRange(
+            LineOffset::cast_from(y), ColumnOffset::cast_from(left), ColumnOffset::cast_from(right));
         for (int x = left; x <= right; ++x)
         {
             auto cell = grid().lineAt(LineOffset::cast_from(y)).useCellAt(ColumnOffset::cast_from(x));
@@ -2446,6 +2473,8 @@ void Screen::fillArea(char32_t ch, int top, int left, int bottom, int right)
     for (int y = top; y <= bottom; ++y)
     {
         notePlaceholderRowChanged(LineOffset::cast_from(y));
+        eraseMulticellBlocksInRange(
+            LineOffset::cast_from(y), ColumnOffset::cast_from(left), ColumnOffset::cast_from(right));
         for (int x = left; x <= right; ++x)
         {
             auto cell = grid().lineAt(LineOffset::cast_from(y)).useCellAt(ColumnOffset::cast_from(x));
@@ -2476,9 +2505,12 @@ void Screen::deleteCharacters(ColumnCount n)
 
 void Screen::deleteChars(LineOffset lineOffset, ColumnOffset column, ColumnCount columnsToDelete)
 {
-    // The cells from here to the right margin are about to move left, and a block cannot move with
-    // them. @see eraseMulticellBlocksInRange.
-    eraseMulticellBlocksInRange(lineOffset, column, margin().horizontal.to);
+    // The cells from here to the right margin are about to move left, over those that go.
+    eraseMulticellBlocksCutByShift(
+        lineOffset,
+        column,
+        margin().horizontal.to,
+        std::min(column + boxed_cast<ColumnOffset>(columnsToDelete), margin().horizontal.to + 1));
 
     auto& line = _grid.lineAt(lineOffset);
 
@@ -2744,15 +2776,10 @@ void Screen::notify(string const& title, string const& content)
 
 void Screen::captureBuffer(LineCount lineCount, CaptureLineMode mode)
 {
-    // TODO: Unit test case! (for ensuring line numbering and limits are working as expected)
-
-    auto capturedBuffer = std::string();
-
     // TODO: when capturing lineCount < screenSize.lines, start at the lowest non-empty line.
-    auto const relativeStartLine =
-        mode == CaptureLineMode::Logical
-            ? _grid.computeLogicalLineNumberFromBottom(LineCount::cast_from(lineCount))
-            : unbox(pageSize().lines - lineCount);
+    auto const relativeStartLine = mode == CaptureLineMode::Logical
+                                       ? unbox(_grid.logicalLineFromBottom(lineCount))
+                                       : unbox(pageSize().lines - lineCount);
     auto const startLine =
         LineOffset::cast_from(clamp(relativeStartLine, -unbox(historyLineCount()), unbox(pageSize().lines)));
 
@@ -2778,29 +2805,27 @@ void Screen::captureBuffer(LineCount lineCount, CaptureLineMode mode)
     LineOffset const bottomLine = boxed_cast<LineOffset>(pageSize().lines - 1);
     vtCaptureBufferLog()("Capturing buffer. top: {}, bottom: {}", relativeStartLine, bottomLine);
 
-    for (LineOffset line = startLine; line <= bottomLine; ++line)
+    auto head = startLine;
+    while (head <= bottomLine)
     {
-        if (mode == CaptureLineMode::Logical && _grid.lineAt(line).wrapped() && !capturedBuffer.empty())
-            capturedBuffer.pop_back();
-
-        auto const& lineBuffer = _grid.lineAt(line);
-        auto const trimmedText = lineBuffer.toUtf8Trimmed(false, true);
-        if (trimmedText.empty())
+        auto const last = mode == CaptureLineMode::Logical ? _grid.logicalLineEnd(head, bottomLine) : head;
+        auto const text =
+            _grid.logicalLineText(head, last, ColumnOffset(0), std::nullopt, CaptureRendition::PlainText);
+        if (text.empty())
+            vtCaptureBufferLog()("Skipping blank line {}", head);
+        else
         {
-            vtCaptureBufferLog()("Skipping blank line {}", line);
-            continue;
+            // Push content in chunks
+            auto remaining = std::string_view(text);
+            while (!remaining.empty())
+            {
+                auto const n = std::min(MaxChunkSize, remaining.size());
+                pushContent(remaining.substr(0, n));
+                remaining.remove_prefix(n);
+            }
+            pushContent("\n"sv);
         }
-        auto const tl = trimmedText.size();
-        // Push content in chunks
-        auto remaining = std::string_view(trimmedText);
-        while (!remaining.empty())
-        {
-            auto const n = std::min(MaxChunkSize, remaining.size());
-            pushContent(remaining.substr(0, n));
-            remaining.remove_prefix(n);
-        }
-        vtCaptureBufferLog()("NL ({} len)", tl);
-        pushContent("\n"sv);
+        head = last + 1;
     }
 
     if (currentChunkSize != 0)
@@ -3754,8 +3779,16 @@ void Screen::smGraphics(XtSmGraphics::Item item, XtSmGraphics::Action action, Xt
                 case Action::SetToValue:
                     visit(core::Overloaded {
                               [&](int number) {
-                                  _terminal->sixelColorPalette()->setSize(static_cast<unsigned>(number));
-                                  reply("\033[?{};{};{}S", NumberOfColorRegistersItem, Success, number);
+                                  if (number < 0)
+                                  {
+                                      reply("\033[?{};{};{}S", NumberOfColorRegistersItem, Failure, 0);
+                                      return;
+                                  }
+                                  // The palette caps the size, and says what it took.
+                                  auto& palette = *_terminal->sixelColorPalette();
+                                  palette.setSize(static_cast<unsigned>(number));
+                                  reply(
+                                      "\033[?{};{};{}S", NumberOfColorRegistersItem, Success, palette.size());
                               },
                               [&](ImageSize) {
                                   reply("\033[?{};{};{}S", NumberOfColorRegistersItem, Failure, 0);
@@ -3928,6 +3961,10 @@ namespace impl
                 if (conformanceLevelOf(term.operatingLevel()) < minimumConformanceLevel(modeOpt.value()))
                     return ApplyResult::Ok;
                 term.setMode(modeOpt.value(), enable);
+                // DECOM homes the cursor to the origin it selects, set or reset. Here rather than in
+                // setMode(), which DECSTR and DECRC reach as well, and those leave the cursor alone.
+                if (modeOpt.value() == DECMode::Origin)
+                    term.currentScreen().moveCursorTo({}, {});
                 return ApplyResult::Ok;
             }
             return ApplyResult::Invalid;
@@ -4607,19 +4644,6 @@ namespace impl
             return ok ? ApplyResult::Ok : ApplyResult::Invalid;
         }
 
-        int toInt(string_view value)
-        {
-            int out = 0;
-            for (auto const ch: value)
-            {
-                if (ch < '0' || ch > '9')
-                    return 0;
-
-                out = (out * 10) + (ch - '0');
-            }
-            return out;
-        }
-
         ApplyResult setAllFont(Sequence const& seq, Terminal& terminal)
         {
             // [read]  OSC 60 ST
@@ -4651,7 +4675,7 @@ namespace impl
             }
             else
             {
-                auto const size = double(toInt(param(0))) / 100.0;
+                auto const size = core::toInteger<10, int>(param(0)).value_or(0) / 100.0;
                 auto const regular = string(param(1));
                 auto const bold = string(param(2));
                 auto const italic = string(param(3));
@@ -4838,7 +4862,7 @@ namespace impl
                 default: return ApplyResult::Invalid;
             }
 
-            auto const lineCount = LineCount(seq.paramOr(1, *terminal.pageSize().lines));
+            auto const lineCount = LineCount(seq.paramPositiveOr(1, *terminal.pageSize().lines));
 
             terminal.requestCaptureBuffer(lineCount, mode);
 
@@ -5796,7 +5820,7 @@ void Screen::eraseMulticellBlocksInRange(LineOffset line, ColumnOffset from, Col
     // Ask the cheap question per column and the expensive one only where it can be answered yes. The
     // guard above only excludes lines that are blank or uniformly attributed, so every line carrying
     // a colored prompt reaches here -- and a full-width walk of multicellBlockAt() per column would
-    // put an order of magnitude more work in front of ICH/DCH than the shift they perform.
+    // put an order of magnitude more work in front of an erase than the erase itself.
     //
     // The scan cannot be shortened to the line's `usedColumns`: a block's continuation rows are
     // written with reset(), which stores no codepoint, so a row carrying nothing but continuations
@@ -5806,6 +5830,77 @@ void Screen::eraseMulticellBlocksInRange(LineOffset line, ColumnOffset from, Col
         auto const location = CellLocation { .line = line, .column = ColumnOffset(column) };
         if (cellCouldBelongToMulticell(ConstCellProxy(target.storage(), static_cast<size_t>(column))))
             eraseMulticellBlockAt(location);
+    }
+}
+
+void Screen::eraseMulticellBlockAcross(LineOffset line, ColumnOffset column)
+{
+    if (column <= ColumnOffset(0) || column >= boxed_cast<ColumnOffset>(pageSize().columns))
+        return;
+    auto const& target = grid().lineAt(line);
+    if (target.isTrivialBuffer())
+        return;
+    if (ConstCellProxy(target.storage(), unbox<size_t>(column)).isFlagEnabled(CellFlag::WideCharContinuation))
+        eraseMulticellBlockAt({ .line = line, .column = column });
+}
+
+void Screen::eraseMulticellBlocksCutByShift(LineOffset line,
+                                            ColumnOffset from,
+                                            ColumnOffset to,
+                                            ColumnOffset cut)
+{
+    auto const& target = grid().lineAt(line);
+    if (target.isTrivialBuffer())
+        return;
+
+    for (auto const edge: { from, cut, to + 1 })
+        eraseMulticellBlockAcross(line, edge);
+
+    // Columns through the same cheap screen as eraseMulticellBlocksInRange().
+    for (auto const column: std::views::iota(*from, *to + 1))
+    {
+        auto const cell = ConstCellProxy(target.storage(), static_cast<size_t>(column));
+        if (cell.scale() > 1 || cell.isFlagEnabled(CellFlag::MulticellContinuation))
+            eraseMulticellBlockAt({ .line = line, .column = ColumnOffset(column) });
+    }
+}
+
+void Screen::eraseCutWideCharAt(LineOffset line, ColumnOffset edge)
+{
+    auto& target = grid().lineAt(line);
+    if (target.isTrivialBuffer())
+        return;
+
+    auto const columns = boxed_cast<ColumnOffset>(pageSize().columns);
+    // Not the lower rows of a block of several, which is copied with its scale, as it is. @see copyArea
+    auto const continues = [&](ColumnOffset column) {
+        return column < columns && target.useCellAt(column).isFlagEnabled(CellFlag::WideCharContinuation)
+               && !target.useCellAt(column).isFlagEnabled(CellFlag::MulticellContinuation);
+    };
+    auto const resetCells = [&](ColumnOffset first, ColumnOffset last) {
+        for (auto const column: std::views::iota(*first, *last))
+            target.useCellAt(ColumnOffset(column)).reset(_cursor.graphicsRendition);
+    };
+
+    auto head = edge;
+    while (head > ColumnOffset(0) && (head == edge || continues(head)))
+        --head;
+    auto const cell = target.useCellAt(head);
+    if (head < edge && (cell.scale() > 1 || cell.isFlagEnabled(CellFlag::MulticellContinuation)))
+        return;
+
+    // Whole, or cut: either half goes when the other is not there.
+    auto const headReachesOver = head < edge && head + ColumnOffset::cast_from(cell.width()) > edge;
+    if (headReachesOver == continues(edge))
+        return;
+    if (headReachesOver)
+        resetCells(head, edge);
+    else
+    {
+        auto end = edge;
+        while (continues(end))
+            ++end;
+        resetCells(edge, end);
     }
 }
 
@@ -5911,8 +6006,8 @@ void Screen::writeSizedText(std::u32string_view codepoints, uint8_t columns, Cel
     // into each of them, so shifting only the head left the rows beneath to be overwritten -- the
     // very loss insert mode exists to prevent, fixed on one row out of the block's height.
     //
-    // A block already sitting in the way cannot be shifted intact, so each is destroyed whole first --
-    // which insertChars() now does for itself, for every caller. @see eraseMulticellBlocksInRange.
+    // A tall block already sitting in the way cannot be shifted intact, so each is destroyed whole first --
+    // which insertChars() does for itself, for every caller. @see eraseMulticellBlocksCutByShift.
     if (_terminal->isModeEnabled(AnsiMode::Insert))
     {
         for (auto const row: std::views::iota(0, static_cast<int>(unbox(height))))
@@ -9480,7 +9575,7 @@ ApplyResult Screen::apply(Function const& function, Sequence const& seq)
                     seq.paramOr<int>(0, toModifyKeysResourceNum(ModifyKeysResource::FunctionKeys)),
                     InitialModifyOtherKeys));
         case CSIUENTER: {
-            auto const flags = KeyboardEventFlags::fromValue(seq.paramOr(0, 1));
+            auto const flags = definedKeyboardEventFlags(seq.paramOr(0, 1));
             _terminal->changeKeyboardProtocol([&](auto& protocol) { protocol.enter(flags); });
             return ApplyResult::Ok;
         }
@@ -9490,7 +9585,7 @@ ApplyResult Screen::apply(Function const& function, Sequence const& seq)
         }
         case CSIUENHCE: {
             // Defaulting flags to 0. (Seems not to be documented by the spec, but Fish shell is doing that!)
-            auto const flags = KeyboardEventFlags::fromValue(seq.paramOr(0, 0));
+            auto const flags = definedKeyboardEventFlags(seq.paramOr(0, 0));
             auto const mode = seq.paramOr(1, 1);
             switch (mode)
             {

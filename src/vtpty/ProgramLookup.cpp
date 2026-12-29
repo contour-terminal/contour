@@ -34,7 +34,7 @@ namespace
         /// resolving a name against the cwd is the ambiguity a PATH walk exists to remove.
         NonEmpty,
         /// The absolute entries only: an empty or relative one would name a file inside a held directory
-        /// (findProgramInHeldDirectory()).
+        /// (findProgramInHeldDirectory()) or the working directory (findLibraryOnPath()).
         AbsoluteOnly,
     };
 
@@ -83,6 +83,19 @@ std::string resolveExecutablePath(std::string_view program,
     };
     return findOnPath(*named, searchPath, PathEntries::NonEmpty, executable)
         .value_or(std::string { program });
+}
+
+std::optional<std::string> findLibraryOnPath(std::string_view name,
+                                             std::string_view searchPath,
+                                             core::platform::FileSystem const& fileSystem)
+{
+    auto const named = core::pathFromUtf8(name);
+    if (name.empty() || !named || named->has_parent_path())
+        return std::nullopt;
+    auto const libraryFile = [&fileSystem](std::filesystem::path const& candidate) {
+        return fileSystem.isRegularFile(candidate) ? std::optional { candidate } : std::nullopt;
+    };
+    return findOnPath(*named, searchPath, PathEntries::AbsoluteOnly, libraryFile);
 }
 
 std::optional<std::string> findProgram(std::string_view program, ProgramSearch const& search)

@@ -3834,6 +3834,11 @@ void Terminal::resizeScreen(PageSize totalPageSize, optional<ImageSize> pixels)
     // Reset smooth scroll state on resize.
     resetSmoothScroll();
 
+    // The rows of a visual selection move, or are reflowed into others, and nothing maps its ends along.
+    if (_inputHandler.isVisualMode()
+        && currentScreen().grid().pageSize() != totalPageSize - statusLineHeight())
+        _inputHandler.setMode(ViMode::Normal);
+
     // NOTE: This will only resize the currently active buffer.
     // Any other buffer will be resized when it is switched to.
     auto const mainDisplayPageSize = totalPageSize - statusLineHeight();
@@ -8113,11 +8118,9 @@ void Terminal::setMode(DECMode mode, bool enable)
             }
             break;
         case DECMode::DebugLogging:
-            // Since this mode (Xterm extension) does not support finer graind control,
-            // we'll be just globally enable/disable all debug logging.
-            for (auto& category: core::log::get())
-                category.get().enable(enable);
-            break;
+            // xterm's own logging mode, which it leaves off unless asked for at build time. Known, but never
+            // set: what Contour logs is the user's choice, and no program's.
+            return;
         case DECMode::UseAlternateScreen: // DECSET 47
         case DECMode::OptionalAltScreen:  // DECSET 1047
         case DECMode::ExtendedAltScreen:  // DECSET 1049

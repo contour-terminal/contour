@@ -3920,7 +3920,7 @@ class Terminal: public IStatusLinePublishTarget
     /// (TerminalSessionManager::updateStatusLine()), so an unlocked read would be a data race on the
     /// underlying std::string (torn read / use-after-free on reallocation).
     [[nodiscard]] std::optional<std::string> resolvedProgramTabTitle() const;
-    [[nodiscard]] bool focused() const noexcept { return _focused; }
+    [[nodiscard]] bool focused() const noexcept { return _focused.load(std::memory_order_relaxed); }
     /// Read-only by design: @c Search::query is derived from the other fields, and the setters
     /// are what keep it in step. A mutable handle here is how the matcher and the highlighter came to
     /// disagree in the first place, so there is no longer one.
@@ -5800,8 +5800,9 @@ class Terminal: public IStatusLinePublishTarget
 
     /// Whether this terminal currently has focus. Seeded from Settings::focused (NOT defaulted here, so
     /// there is one source of truth) and thereafter written only by sendFocus{In,Out}Event.
+    /// Atomic: written by the thread the window's events arrive on, read by the one that renders.
     /// Not captured: pushed by the frontend.
-    bool _focused;
+    std::atomic<bool> _focused;
 
     /// The terminal identity DA1/DA2 report, and the conformance level in force. Both seeded from
     /// Settings::terminalId (NOT defaulted here, so there is one source of truth) and thereafter
