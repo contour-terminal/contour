@@ -449,7 +449,7 @@ using vthost::testing::upgradeWithProbeTab;
 
 } // namespace
 
-TEST_CASE("open shows the probe's tab", "[daemon][e2e][served]")
+TEST_CASE("open shows the probe's tab", "[daemon][e2e][guest][served]")
 {
     auto world = DaemonProbeWorld { CONTOUR_DAEMON_PROBE_WASM, CONTOUR_DAEMON_PROBE_TESTDATA };
     auto const live = std::make_unique<LiveHost>(catDevice, world.hostConfig());
@@ -479,7 +479,7 @@ TEST_CASE("open shows the probe's tab", "[daemon][e2e][served]")
     CHECK_FALSE(live->pageText(*opened.session).contains("keys x"));
 }
 
-TEST_CASE("a live upgrade with the probe tab open", "[daemon][e2e][served][upgrade]")
+TEST_CASE("a live upgrade with the probe tab open", "[daemon][e2e][guest][served][upgrade]")
 {
     auto world = DaemonProbeWorld { CONTOUR_DAEMON_PROBE_WASM, CONTOUR_DAEMON_PROBE_TESTDATA };
     auto u = ServedUpgrade { world.hostConfig() };
@@ -504,7 +504,8 @@ TEST_CASE("a live upgrade with the probe tab open", "[daemon][e2e][served][upgra
     checkShellsAnswer(*next, shells);
 }
 
-TEST_CASE("a live upgrade with the probe tab open as the last session", "[daemon][e2e][served][upgrade]")
+TEST_CASE("a live upgrade with the probe tab open as the last session",
+          "[daemon][e2e][guest][served][upgrade]")
 {
     auto world = DaemonProbeWorld { CONTOUR_DAEMON_PROBE_WASM, CONTOUR_DAEMON_PROBE_TESTDATA };
     auto u = ServedUpgrade { world.hostConfig() };
@@ -537,7 +538,7 @@ TEST_CASE("a live upgrade with the probe tab open as the last session", "[daemon
     CHECK(reinstantiated(oldWorld, world));
 }
 
-TEST_CASE("a keeper recovery with the probe tab open", "[daemon][e2e][served][keeper]")
+TEST_CASE("a keeper recovery with the probe tab open", "[daemon][e2e][guest][served][keeper]")
 {
     auto world = DaemonProbeWorld { CONTOUR_DAEMON_PROBE_WASM, CONTOUR_DAEMON_PROBE_TESTDATA };
     auto live = std::make_unique<LiveHost>(catDevice, world.hostConfig());

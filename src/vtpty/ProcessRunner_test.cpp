@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <vtpty/DirectoryHandle.hpp>
 #include <vtpty/ProcessRunner.hpp>
+#include <vtpty/testing/ProcessDeath.hpp>
 
 #include <core/platform/Clock.hpp>
 #include <core/testing/EnvHelper.hpp>
@@ -32,8 +33,6 @@
 #ifndef _WIN32
     #include <sys/types.h>
     #include <sys/wait.h>
-
-    #include <poll.h>
 #endif
 
 using namespace std::chrono_literals;
@@ -73,27 +72,6 @@ constexpr auto MinimumPatience = std::chrono::seconds { 10 };
     if (text.empty() || std::from_chars(text.data(), text.data() + text.size(), pid).ec != std::errc {})
         return std::nullopt;
     return pid;
-}
-
-/// @return Whether @p pid, no child of ours, is dead: gone, or (on Linux) a zombie its new parent has not
-///         reaped yet. Waits a bounded time for a signal already sent to take effect.
-[[nodiscard]] bool isDead(pid_t pid)
-{
-    auto const deadNow = [pid] {
-        if (::kill(pid, 0) != 0 && errno == ESRCH)
-            return true;
-        auto stat = std::string {};
-        std::getline(std::ifstream { std::format("/proc/{}/stat", pid) }, stat);
-        auto const state = stat.rfind(") ");
-        return state != std::string::npos && state + 2 < stat.size() && stat[state + 2] == 'Z';
-    };
-    for ([[maybe_unused]] auto const slice: std::views::iota(0, 500))
-    {
-        if (deadNow())
-            return true;
-        ::poll(nullptr, 0, 10);
-    }
-    return false;
 }
 
 /// A PipedProcessRunner on a ManualClock, the temporary directory its processes run in, and what each
@@ -251,7 +229,7 @@ TEST_CASE("PipedProcessRunner: a timeout terminates", "[processrunner]")
     // clock never reaches here.
     auto const exit = fixture.runToCompletion(token);
     CHECK(fixture.clock.now() < SteadyTimePoint {} + 30s + 1ms + fixture.tuning.terminateGrace);
-    CHECK(isDead(pid));
+    CHECK(vtpty::testing::isDead(pid));
     CHECK(exit.completion == ProcessCompletion::TimedOut);
     CHECK(exit.signal == SIGTERM);
     CHECK_FALSE(exit.exitCode.has_value());
@@ -281,7 +259,7 @@ TEST_CASE("PipedProcessRunner: a timeout kills a grandchild that ignores SIGTERM
     auto const exit = fixture.runToCompletion(token);
     CHECK(exit.completion == ProcessCompletion::TimedOut);
     CHECK(exit.signal == SIGTERM);
-    CHECK(isDead(grandchild));
+    CHECK(vtpty::testing::isDead(grandchild));
 }
 
 TEST_CASE("PipedProcessRunner: a child ignoring SIGTERM is killed after the grace", "[processrunner]")
@@ -610,9 +588,13 @@ TEST_CASE("PipedProcessRunner: a process flooding its pipe does not starve anoth
     // A writer that never pauses would keep a round reading its pipe for ever, were a round's reads of one
     // pipe not capped: every round returns, and the other process completes beside it.
     auto fixture = RunnerFixture {};
-    auto flood = fixture.spec({ "cat", "/dev/zero" });
+    auto const flooding = fixture.directory.path() / "flooding";
+    auto flood = fixture.spec(
+        { "sh", "-c", R"(head -c 262144 /dev/zero; : > "$1"; exec cat /dev/zero)", "sh", flooding.string() });
     flood.standardOutput = vtpty::StreamCapture::Discard;
     auto const flooder = fixture.start(std::move(flood));
+    // On a busy machine the other process could otherwise end before the flood has begun.
+    fixture.pumpUntil([&] { return std::filesystem::exists(flooding); });
     auto const quick = fixture.start(fixture.spec({ "sh", "-c", "echo done" }));
 
     auto const before = std::chrono::steady_clock::now();

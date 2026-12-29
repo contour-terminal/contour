@@ -4,7 +4,6 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include <cerrno>
 #include <charconv>
 #include <chrono>
 #include <csignal>
@@ -19,6 +18,8 @@
 #ifndef _WIN32
     #include <sys/types.h>
 #endif
+
+#include <vtpty/testing/ProcessDeath.hpp>
 
 #include <vthost/CommandRunner.hpp>
 
@@ -199,14 +200,9 @@ TEST_CASE("a command that outlives its deadline is ended with everything it star
     auto pid = pid_t {};
     REQUIRE(std::from_chars(text.data(), text.data() + text.size(), pid).ec == std::errc {});
     // The background sleep was in the command's group: it got the group's SIGTERM, and its SIGKILL once the
-    // leader had ended, before the run answered. Its new parent may not have reaped it yet.
-    auto const stateOf = [pid] {
-        auto stat = std::string {};
-        std::getline(std::ifstream { std::format("/proc/{}/stat", pid) }, stat);
-        auto const end = stat.rfind(") ");
-        return end == std::string::npos || end + 2 >= stat.size() ? 'X' : stat[end + 2];
-    };
-    CHECK(((::kill(pid, 0) != 0 && errno == ESRCH) || stateOf() == 'Z' || stateOf() == 'X'));
+    // leader had ended, before the run answered. The run answers once the pipes are closed, which a dying
+    // process does a moment before the system counts it as dead.
+    CHECK(vtpty::testing::isDead(pid));
 }
 
 TEST_CASE("the native runner refuses an empty command", "[vthost][service][command]")
