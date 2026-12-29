@@ -337,6 +337,13 @@ if(CONTOUR_TESTING)
         # stays, nothing but a ccache entry is touched), against inline fixtures; no network.
         contour_add_lint_gate(prune_cache_generations_selftest prune-cache-generations.py --self-test)
 
+        # What the Windows and macOS CI jobs hand vcpkg to fetch archives gitlab.freedesktop.org refuses
+        # them. Skips nothing: git is there wherever the lint gates run.
+        contour_add_lint_gate(fetch_gitlab_archive_selftest fetch-gitlab-archive.py --self-test)
+
+        # Which of vcpkg's packages the Windows and macOS CI jobs keep between runs, and under which key.
+        contour_add_lint_gate(vcpkg_package_cache_selftest vcpkg-package-cache.py --self-test)
+
         # What a nightly run's outcome does to the issue that stands for it (open, comment, close), and what
         # the issue says, against inline fixtures; no network.
         contour_add_lint_gate(report_nightly_failure_selftest report-nightly-failure.py --self-test)
@@ -451,6 +458,11 @@ if(CONTOUR_TESTING)
         # does a file below its baseline.
         contour_add_lint_gate(check_qml_sizes check-qml-sizes.py)
         contour_add_lint_gate(check_qml_sizes_selftest check-qml-sizes.py --self-test)
+
+        # ...and its faces from chromeStyle.type or the session: a family named in QML ("monospace") is one
+        # the platform may not have, and macOS and Windows substitute a proportional face for it.
+        contour_add_lint_gate(check_qml_fonts check-qml-fonts.py)
+        contour_add_lint_gate(check_qml_fonts_selftest check-qml-fonts.py --self-test)
 
         # The compile-time measurement script's aggregator, checked on embedded fixture traces in both
         # Source event shapes Clang emits; the measurement itself is run by hand (docs/internals/build-times.md).

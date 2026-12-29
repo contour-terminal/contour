@@ -118,18 +118,21 @@ TEST_CASE("tabBadge.progressOnlyForWorking", "[tabbadge]")
     CHECK(resolveTabBadge({ BadgeKind::Working, 40 }).progressPercent == 40);
 }
 
-TEST_CASE("tabBadge.failedIsAnEmojiOnTheNativeRowsAndOneCellOnTheTerminalRow", "[tabbadge]")
+TEST_CASE("tabBadge.failedIsTheCheckMarksPairOnEveryRow", "[tabbadge]")
 {
     using contour::config::SidebarLook;
-    CHECK(tabBadgeGlyph(TabBadgeKind::Error, SidebarLook::SourceList) == "\u274C");
-    CHECK(tabBadgeGlyph(TabBadgeKind::Error, SidebarLook::NavigationPane) == "\u274C");
-    CHECK(tabBadgeGlyph(TabBadgeKind::Error, SidebarLook::HeaderPane) == "\u274C");
-    CHECK(tabBadgeGlyph(TabBadgeKind::Error, SidebarLook::CellTree) == "✕");
-    // Every other status draws its own glyph on every row.
-    for (auto const index: std::views::iota(size_t { 1 }, TabBadgeKindCount))
-        for (auto const look: { SidebarLook::SourceList, SidebarLook::CellTree })
-            if (auto const kind = TabBadgeKind(index); kind != TabBadgeKind::Error)
-                CHECK(tabBadgeGlyph(kind, look) == tabBadgeLook(kind).glyph);
+    // The ballot X beside the check mark, one family, one cell wide -- never the colour emoji.
+    for (auto const look: { SidebarLook::SourceList,
+                            SidebarLook::NavigationPane,
+                            SidebarLook::HeaderPane,
+                            SidebarLook::CellTree })
+    {
+        CHECK(tabBadgeGlyph(TabBadgeKind::Error, look) == "\u2717");
+        CHECK(tabBadgeGlyph(TabBadgeKind::Done, look) == "\u2713");
+        // No glyph of the table is an emoji-presentation character (U+1Fxxx, or U+274C's block).
+        for (auto const index: std::views::iota(size_t { 1 }, TabBadgeKindCount))
+            CHECK(tabBadgeGlyph(TabBadgeKind(index), look) != "\u274C");
+    }
 }
 
 TEST_CASE("tabBadge.everyKindHasALook", "[tabbadge]")
@@ -159,7 +162,7 @@ TEST_CASE("tabBadge.everyKindHasALook", "[tabbadge]")
     CHECK(tabBadgeLook(TabBadgeKind::Bell).ink == StatusColorRole::Warning);
     CHECK(tabBadgeLook(TabBadgeKind::Bell).accessibleName == "Bell");
     CHECK(tabBadgeLook(TabBadgeKind::Done).glyph == "✓");
-    CHECK(tabBadgeLook(TabBadgeKind::Error).glyph == "✕");
+    CHECK(tabBadgeLook(TabBadgeKind::Error).glyph == "✗");
     CHECK(tabBadgeLook(TabBadgeKind::Blocked).glyph == "!");
     CHECK(tabBadgeLook(TabBadgeKind::Done).accessibleName == "Done");
     CHECK(tabBadgeLook(TabBadgeKind::Error).accessibleName == "Failed");

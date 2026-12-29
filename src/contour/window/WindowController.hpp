@@ -854,18 +854,10 @@ class WindowController:
     /// @return This window's notices, as the `notices` property hands them to QML.
     [[nodiscard]] NoticeModel* noticesForQml() noexcept { return &_notices; }
 
-    /// Where this window's toast goes now (placeToast()), from the band QML shows and the active pane's
-    /// cursor row: asked as a toast shows.
-    /// @param band The band's presence, by the name UiStyleProvider::titleBand() gives it ("shown", ...).
-    /// @param edge Its edge, by name ("top" or "bottom").
-    /// @param bandHeight The band's height, in logical pixels.
-    /// @param toastHeight The toast's height (size.toast), in logical pixels.
-    /// @return Where it goes, by name (toastHostName(): "titleBand", "contentTop" or "contentBottom"). The
-    ///         band comes in, and the host goes out, as the band's QML vocabulary has them: names.
-    [[nodiscard]] Q_INVOKABLE QString toastHost(QString const& band,
-                                                QString const& edge,
-                                                int bandHeight,
-                                                int toastHeight) const;
+    /// Where this window's toast goes now (placeToast()), from the active pane's cursor row and footer: asked
+    /// as a toast shows.
+    /// @return Where it goes in the content, by name (toastHostName(): "contentTop" or "contentBottom").
+    [[nodiscard]] Q_INVOKABLE QString toastHost() const;
 
     /// Rebuilds the palette against the CURRENT state — live tabs, the configured profiles/layouts and
     /// the key bindings as they stand after any reload — and asks the QML to show it.
@@ -1468,8 +1460,8 @@ class WindowController:
     /// FocusSidebar action does).
     Q_INVOKABLE void focusSidebar();
 
-    /// Opens the sidebar's filter field with the keyboard in it, showing the sidebar first when it is hidden
-    /// (sidebarFilterRequested()): what every filter button and the FilterWorkspaces action do.
+    /// Opens and focuses the sidebar's filter field, showing the sidebar first when it is hidden
+    /// (sidebarFilterRequested()): what the FilterWorkspaces action does.
     Q_INVOKABLE void openSidebarFilter();
 
     /// @return The other workspaces' roll-up, an Urgency's underlying value.
@@ -1495,7 +1487,7 @@ class WindowController:
     /// pane, in sidebar order, in the most urgent of the classes nextAttention() visits. Its workspace is
     /// selected first; a daemon's selection lands later, and the tab and pane are shown then
     /// (completePendingJump()). Nothing when no pane asks for the user.
-    void jumpToNextAttention();
+    Q_INVOKABLE void jumpToNextAttention();
     /// Shows @p target wherever it is: its workspace is selected first (a daemon's selection lands later, and
     /// the tab and pane are shown then), and it is counted as seen once shown. Replaces a pending jump.
     /// @param target The pane to show.
@@ -1745,9 +1737,8 @@ class WindowController:
     }
 
     /// The chord the configuration binds to a command, as this host spells shortcuts (an ended pane's
-    /// footer names Close's). Each call reads the configuration as it is now, but nothing notifies a
-    /// binding over it: a label already showing keeps its chord until it is evaluated again (the footer
-    /// asks when it appears).
+    /// footer names Close's). Each call reads the current configuration; shortcutsChanged() invalidates
+    /// persistent labels after a reload.
     /// @param commandName The command's id (command::commandId), such as "ClosePane".
     /// @return The chord, e.g. "Ctrl+Shift+X" or "⌃⇧X"; empty when nothing binds the command.
     [[nodiscard]] Q_INVOKABLE QString shortcutText(QString const& commandName) const;
@@ -1761,7 +1752,7 @@ class WindowController:
     [[nodiscard]] QString applicationVersion() const;
 
     /// The OS window title for the active session's @p sessionTitle: prefixed with the host for a remote
-    /// window. @see remoteWindowTitle
+    /// window, followed by the application's name. @see remoteWindowTitle, osWindowTitle
     /// @param sessionTitle The active session's title.
     /// @return The window title.
     Q_INVOKABLE [[nodiscard]] QString windowTitle(QString const& sessionTitle) const;
@@ -1855,8 +1846,10 @@ class WindowController:
     /// inline editor on that row, wherever the window is.
     /// @param row The row, as SidebarModel lists it.
     void sidebarRowRenameRequested(int row);
-    /// The sidebar opens its filter field and puts the keyboard in it (openSidebarFilter()).
+    /// The sidebar opens and focuses its filter field (openSidebarFilter()).
     void sidebarFilterRequested();
+    /// Configured keyboard shortcuts changed; persistent labels must read shortcutText() again.
+    void shortcutsChanged();
     /// @see otherWorkspacesUrgency
     void otherWorkspacesUrgencyChanged();
     /// Closing a tab may end a running program, so the window asks first; QML shows the dialog and calls
@@ -1994,6 +1987,9 @@ class WindowController:
     /// @return Its active pane's session, found through the panes this window holds; null for a tab whose
     ///         panes the window does not hold.
     [[nodiscard]] session::TerminalSession* sessionForDirectoryTab(DirectoryTab const& tab) const;
+    /// @return The source's directory with every tab this window holds named as the strip names it (its
+    ///         TitleRole), found by its panes; what the sidebar lists (ISidebarHost::directory()).
+    [[nodiscard]] WorkspaceDirectory sidebarDirectory() const;
     /// @return What names the other machine this window's daemon runs on (a saved host, or the chrome's label
     /// for
     ///         a `--connect-tcp` daemon); empty for a daemon on this machine and a local window.

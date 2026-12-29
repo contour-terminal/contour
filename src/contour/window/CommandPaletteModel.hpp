@@ -57,6 +57,9 @@ class CommandPaletteModel: public QAbstractListModel
     /// How many group headers the rows draw: the rows that open a group. With every row the same height, it
     /// gives the list's height without laying the list out (PickerPopup sizes itself from it).
     Q_PROPERTY(int groupCount READ groupCount NOTIFY groupCountChanged)
+    /// The row selected as the rows change (command::defaultPaletteRow()): never a destructive command while
+    /// browsing; -1 for none.
+    Q_PROPERTY(int defaultRow READ defaultRow NOTIFY defaultRowChanged)
     QML_ELEMENT
     QML_UNCREATABLE("Created by the window controller")
 
@@ -130,12 +133,14 @@ class CommandPaletteModel: public QAbstractListModel
     /// @param shown Whether the palette is on screen (the property is the parameter: QML's carve-out).
     void setShown(bool shown);
     [[nodiscard]] int groupCount() const noexcept;
+    [[nodiscard]] int defaultRow() const;
 
   signals:
     void filterChanged();
     void levelChanged();
     void shownChanged();
     void groupCountChanged();
+    void defaultRowChanged();
 
   private:
     /// Where the palette is, from _level.

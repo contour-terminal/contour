@@ -270,7 +270,7 @@ constexpr StringLiteral TabLabelConfig {
     "{comment}   {{WindowTitle}}  the active pane's window title\n"
     "{comment}   {{TabPosition}}  the tab's 1-based position\n"
     "{comment} Renaming a tab overrides this default with its name, which is literal text.\n"
-    "{comment} Split tabs show \"Multiple panes\" instead.\n"
+    "{comment} A split tab shows this for its focused pane.\n"
 };
 
 constexpr StringLiteral TabColorConfig {
@@ -2993,8 +2993,8 @@ constexpr StringLiteral TabLabelWeb {
     "\n"
     "Literal text outside placeholders is kept verbatim, and an unknown placeholder is echoed verbatim (you "
     "see exactly the `{{Name}}` you typed). Renaming a tab overrides this default for that tab with its "
-    "name, which is literal text: placeholders in a name are not expanded. A tab holding a split is shown "
-    "as `Multiple panes`.\n"
+    "name, which is literal text: placeholders in a name are not expanded. A tab holding a split shows the "
+    "label of its focused pane.\n"
     "\n"
     "``` yaml\n"
     "profiles:\n"
@@ -3218,7 +3218,8 @@ constexpr StringLiteral SecureInputWeb {
 
 constexpr StringLiteral ConfirmCloseWeb {
     "\n"
-    "When closing a pane, a tab, a workspace or a window, or quitting, asks first: `running` (while a program "
+    "When closing a pane, a tab, a workspace or a window, or quitting, asks first: `running` (while a "
+    "program "
     "other than an idle shell runs in what would end; the default of `defaults_edition: native2026`), "
     "`sidebar` (only from the sidebar; the default of the Classic edition) or `never`. See "
     "[Closing and pasting safely](../safety.md).\n"

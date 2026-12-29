@@ -40,6 +40,7 @@ namespace
         {
             auto wire = vthost::proto::WireTab {};
             wire.tabId = tab.id.value;
+            wire.activePane = tab.view.activePane.value;
             if (auto const* const known = model.findTab(tab.id))
             {
                 wire.name = known->name();

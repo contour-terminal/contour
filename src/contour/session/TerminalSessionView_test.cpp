@@ -928,6 +928,29 @@ TEST_CASE("TerminalSession::attachDisplay publishes the scrollbar's travel it ac
     session->detachDisplay(surface);
 }
 
+TEST_CASE("TerminalSession: dismissing the find bar ends its search", "[contour][session][search][view]")
+{
+    // Escape or the bar's close button: the highlights and the status line's "Search:" echo go with the bar,
+    // both of which are drawn from the terminal's pattern. Closing alone -- the bar handed to another
+    // session -- keeps it.
+    TestApp testApp;
+    auto held = makeSessionWithSurface(testApp.app());
+    held->terminal().writeToScreen("needle in the haystack\r\n");
+
+    held->searchBarOpened();
+    held->setSearchPattern(QStringLiteral("needle"));
+    REQUIRE(held->searchHasMatches());
+    held->searchBarClosed();
+    CHECK(held->terminal().search().pattern == U"needle");
+
+    held->searchBarOpened();
+    held->endSearch();
+    held->searchBarClosed();
+    CHECK(held->terminal().search().pattern.empty());
+    CHECK(held->searchPattern().isEmpty());
+    CHECK(held->searchSummary().isEmpty());
+}
+
 TEST_CASE("TerminalSession: a find-bar search into the scrollback outlives the auto-scroll",
           "[contour][session][search][view]")
 {

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <contour/window/SidebarTree.hpp>
+#include <contour/window/TitleText.hpp>
 
 #include <core/Utils.hpp>
 
@@ -996,4 +997,55 @@ TEST_CASE("an uncoloured workspace's rows carry none", "[sidebar]")
     CHECK(rows[2].key.workspace == 2);
     for (auto const& row: rows | std::views::drop(2))
         CHECK_FALSE(row.workspaceColor.has_value());
+}
+
+TEST_CASE("SidebarTree.an_unnamed_tab_is_called_after_its_focused_pane", "[sidebar]")
+{
+    auto tab = tabOf(3, {}, { paneOf(10, "vim"), paneOf(11, "htop") });
+    tab.focused = 1;
+    auto const rows = rowsOf(directoryOf({ workspaceOf(7, "w", { tab }) }));
+    REQUIRE(rows.size() == 4);
+    // The strip and the breadcrumb say the same (window::chromeTabTitle): not the first pane, the focused
+    // one.
+    CHECK(rows[1].title == "htop");
+    // And a tab whose panes have no title yet reads the one placeholder every other place would.
+    auto const blank = rowsOf(directoryOf({ workspaceOf(7, "w", { tabOf(3, {}, { paneOf(10) }) }) }));
+    CHECK(blank[1].title == DefaultTabTitle);
+}
+
+TEST_CASE("SidebarTree.the_second_line_does_not_repeat_the_title", "[sidebar]")
+{
+    auto pane = paneOf(10, "yaraslau@Green:~");
+    pane.cwd = "~";
+    auto const rows = rowsOf(directoryOf({ workspaceOf(7, "w", { tabOf(3, {}, { pane }) }) }));
+    // The title already says where the shell is: no `~` under it.
+    CHECK(rows[1].folder.empty());
+    CHECK(secondLineOf(rows[1]) == SecondLine::None);
+    // The hover card still says it in full.
+    CHECK(rows[1].fullFolder == "~");
+
+    // A title that does not say it keeps it.
+    pane.title = "vim";
+    auto const vim = rowsOf(directoryOf({ workspaceOf(7, "w", { tabOf(3, {}, { pane }) }) }));
+    CHECK(idleLineOf(vim[1]) == "~");
+}
+
+TEST_CASE("SidebarTree.panes_that_read_alike_are_told_apart_by_their_place", "[sidebar]")
+{
+    auto shell = paneOf(10, "yaraslau@Green:~");
+    shell.cwd = "~";
+    auto other = shell;
+    other.key = PaneKey { 11 };
+    auto editor = paneOf(12, "vim");
+    auto const rows =
+        rowsOf(directoryOf({ workspaceOf(7, "w", { tabOf(3, {}, { shell, other, editor }) }) }));
+    REQUIRE(rows.size() == 5);
+    // Two shells in the same folder would read the same twice over: each says which pane it is.
+    CHECK(rows[2].title == "yaraslau@Green:~");
+    CHECK(idleLineOf(rows[2]) == "Pane 1");
+    CHECK(idleLineOf(rows[3]) == "Pane 2");
+    // A pane that reads as no other does needs no place.
+    CHECK(rows[4].place.empty());
+    // Nor does the tab's own row.
+    CHECK(rows[1].place.empty());
 }

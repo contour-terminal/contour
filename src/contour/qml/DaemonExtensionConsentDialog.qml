@@ -125,7 +125,7 @@ KitDialog {
                         // The daemon's rendering of an extension's own text: text, never markup.
                         textFormat: Text.PlainText
                         font: root._isStrong(modelData) ? chromeStyle.type.footnoteStrong : chromeStyle.type.footnote
-                        color: sys.windowText
+                        color: chromeStyle.colors.paletteText
                         // Between words where it can, inside a path where it must.
                         wrapMode: Text.WrapAtWordBoundaryOrAnywhere
                     }
@@ -142,10 +142,5 @@ KitDialog {
     FontMetrics {
         id: strongLineMetrics
         font: chromeStyle.type.footnoteStrong
-    }
-
-    SystemPalette {
-        id: sys
-        colorGroup: SystemPalette.Active
     }
 }

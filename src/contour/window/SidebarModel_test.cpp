@@ -81,6 +81,37 @@ struct SidebarUnderTest
 
 } // namespace
 
+TEST_CASE("SidebarModel: attention availability follows jump eligibility, seen state and filters",
+          "[contour][sidebar][attentionux]")
+{
+    auto t = SidebarUnderTest { { directoryWorkspaceOf(1, "billing", { directoryPaneOf(10) }) } };
+    auto changed = QSignalSpy { &t.sidebar(), &SidebarModel::attentionAvailableChanged };
+    CHECK_FALSE(t.sidebar().attentionAvailable());
+    auto& pane = t.source.listed.workspaces.front().tabs.front().panes.front();
+    for (auto const state:
+         { ProgramState::Working, ProgramState::Blocked, ProgramState::Error, ProgramState::Done })
+    {
+        CAPTURE(static_cast<int>(state));
+        pane.status = { recordOf(state) };
+        t.sidebar().refreshNow();
+        CHECK(t.sidebar().attentionAvailable() == (state != ProgramState::Working));
+    }
+    CHECK(changed.count() == 1);
+    t.sidebar().setFilter(QStringLiteral("nothing matches"));
+    t.sidebar().refreshNow();
+    CHECK(t.sidebar().attentionAvailable());
+    t.attention.adopt(contour::window::PaneKey { 10 },
+                      contour::window::SessionAttention { .seenStatusGeneration = 1 });
+    t.sidebar().refreshNow();
+    CHECK_FALSE(t.sidebar().attentionAvailable());
+    CHECK(changed.count() == 2);
+    t.sidebar().refreshNow();
+    CHECK(changed.count() == 2);
+    t.source.listed.workspaces.clear();
+    t.sidebar().refreshNow();
+    CHECK_FALSE(t.sidebar().attentionAvailable());
+}
+
 TEST_CASE("SidebarModel: an output burst changes the model once", "[contour][sidebar]")
 {
     auto t = SidebarUnderTest { { directoryWorkspaceOf(1, "billing", { directoryPaneOf(10) }) } };
@@ -1023,10 +1054,8 @@ TEST_CASE("the footer's counts outrank its chord, which is dropped first", "[con
              // The counts alone fill it: the chord is dropped, the counts elide only as the last resort.
              Case { .room = { .available = 100, .countsWidth = 120, .chordWidth = 60, .gap = 8 },
                     .expected = FooterChord::Dropped },
-             // No counts: the chord needs no gap.
-             Case { .room = { .available = 60, .countsWidth = 0, .chordWidth = 60, .gap = 8 },
-                    .expected = FooterChord::Shown },
-             Case { .room = { .available = 59, .countsWidth = 0, .chordWidth = 60, .gap = 8 },
+             // No counts: nothing needs the user, so the chord would be a bare shortcut to nothing.
+             Case { .room = { .available = 500, .countsWidth = 0, .chordWidth = 60, .gap = 8 },
                     .expected = FooterChord::Dropped },
              // No chord bound: nothing to show.
              Case { .room = { .available = 500, .countsWidth = 100, .chordWidth = 0, .gap = 8 },

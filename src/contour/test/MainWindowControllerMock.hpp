@@ -28,6 +28,7 @@
 #include <contour/window/TabBarHitValue.hpp>
 #include <contour/window/TabColorScheme.hpp>
 #include <contour/window/TitleBandGeometry.hpp>
+#include <contour/window/TitleText.hpp>
 #include <contour/window/ToastPlacement.hpp>
 
 #include <vtbackend/core/Color.hpp>
@@ -416,11 +417,12 @@ class MainWindowControllerMock: public QAbstractListModel
     std::vector<std::pair<int, QString>> gapDrops;  ///< Every dropNodeInGap(), in order.
     std::vector<contour::window::TabSpan> tabSpans; ///< What setTabSpans() last reported.
 
-    /// Mirrors WindowController::windowTitle(), through the same remoteWindowTitle().
+    /// Mirrors WindowController::windowTitle(), through the same remoteWindowTitle() and osWindowTitle().
     Q_INVOKABLE [[nodiscard]] QString windowTitle(QString const& sessionTitle) const
     {
-        return QString::fromStdString(
-            contour::window::remoteWindowTitle(attachedHost.toStdString(), sessionTitle.toStdString()));
+        return QString::fromStdString(contour::window::osWindowTitle(
+            contour::window::remoteWindowTitle(attachedHost.toStdString(), sessionTitle.toStdString()),
+            contour::window::ThisBuild));
     }
 
     QString attachedHost; ///< The host hostLabel() reports; empty for a local window.
@@ -562,17 +564,9 @@ class MainWindowControllerMock: public QAbstractListModel
     [[nodiscard]] window::NoticeModel* noticesForQml() noexcept { return &_notices; }
 
     /// Mirrors WindowController::toastHost(), with the active pane's cursor row a test sets.
-    [[nodiscard]] Q_INVOKABLE QString toastHost(QString const& band,
-                                                QString const& edge,
-                                                int bandHeight,
-                                                int toastHeight) const
+    [[nodiscard]] Q_INVOKABLE QString toastHost() const
     {
-        return QString::fromUtf8(window::placeToastNamed(band.toStdString(),
-                                                         edge.toStdString(),
-                                                         bandHeight,
-                                                         toastHeight,
-                                                         cursorRow,
-                                                         window::PaneFooter::Hidden));
+        return QString::fromUtf8(window::placeToastNamed(cursorRow, window::PaneFooter::Hidden));
     }
 
     core::platform::ManualClock noticeClock {}; ///< What the notices' toasts are timed by.
@@ -752,6 +746,7 @@ class MainWindowControllerMock: public QAbstractListModel
     }
     /// Mirrors WindowController::newWorkspace(): counts the request.
     Q_INVOKABLE void newWorkspace() { ++newWorkspaces; }
+    Q_INVOKABLE void jumpToNextAttention() { ++attentionJumps; }
     /// Mirrors WindowController::showWorkspaceDropdown(): records where the chip asked it to drop down.
     Q_INVOKABLE void showWorkspaceDropdown(QRectF const& chip) { workspaceDropdownAnchor = chip; }
     /// Mirrors WindowController::presentSwitcher().
@@ -776,7 +771,12 @@ class MainWindowControllerMock: public QAbstractListModel
     [[nodiscard]] QObject* switcher() const { return _switcher.data(); }
     [[nodiscard]] bool isWorkspaceDropdownOpen() const { return _switcher && _switcherAnchor.has_value(); }
     /// Mirrors WindowController::openSidebarFilter().
-    Q_INVOKABLE void openSidebarFilter() { emit sidebarFilterRequested(); }
+    Q_INVOKABLE void openSidebarFilter()
+    {
+        if (_sidebarVisibility != config::SidebarVisibility::Shown)
+            toggleSidebar();
+        emit sidebarFilterRequested();
+    }
     /// Mirrors WindowController::beginSidebarDrag(): the payload a workspace, tab or pane row carries, as the
     /// sidebar's own host would name it (a tab by its panes' keys, a pane by its own); empty out of range.
     Q_INVOKABLE [[nodiscard]] QString beginSidebarDrag(int row) const
@@ -820,6 +820,7 @@ class MainWindowControllerMock: public QAbstractListModel
     int sidebarToggles = 0;                           ///< How often toggleSidebar() ran.
     int maximizeToggles = 0;                          ///< How often toggleMaximized() ran.
     int newWorkspaces = 0;                            ///< How often newWorkspace() ran.
+    int attentionJumps = 0;                           ///< How often the footer jump ran.
     std::optional<QRectF> workspaceDropdownAnchor;    ///< What showWorkspaceDropdown() was last asked.
     std::vector<quint64> confirmedWorkspaceCloses {}; ///< Every confirmCloseWorkspace() workspace, in order.
     /// One confirmClose() answer: the kind, the workspace, the tab and the pane.
@@ -873,6 +874,8 @@ class MainWindowControllerMock: public QAbstractListModel
     void sidebarCommandRequested(int command, QString const& text);
     /// Mirrors WindowController::sidebarFilterRequested().
     void sidebarFilterRequested();
+    /// Mirrors WindowController::shortcutsChanged().
+    void shortcutsChanged();
     void workspaceRenameRequested();
     void sidebarCloseConfirmationRequested(
         int kind, quint64 workspace, quint64 tab, quint64 pane, QString const& label, QString const& program);

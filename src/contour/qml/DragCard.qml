@@ -23,8 +23,8 @@ Item {
     property color ink: "white"
     /// The last lines the pane shows, oldest first (TerminalSession.visibleTextTail).
     property var lines: []
-    /// The family the lines are set in: the pane's own.
-    property string lineFamily: "monospace"
+    /// The family the lines are set in: the pane's own, else the platform's fixed-pitch face.
+    property string lineFamily: chromeStyle.type.monospace.family
     /// The card's width; its height follows from the header and the lines.
     property real cardWidth: 190
     /// The share of the scene the card lets through, so what lies beneath still reads.

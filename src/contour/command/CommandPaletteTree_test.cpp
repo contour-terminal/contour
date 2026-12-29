@@ -518,3 +518,62 @@ TEST_CASE("paletteTree.childrenOrderNumbersByValue", "[palettetree]")
         CHECK(titlesOf(level) == std::vector<std::string> { "p1", "p9", "p10" });
     }
 }
+
+TEST_CASE("The palette never preselects a destructive command while browsing", "[contour][palette]")
+{
+    auto const tree = treeOf({});
+    auto const rows = listPalette(tree, PaletteQuery {});
+    REQUIRE_FALSE(rows.empty());
+
+    // A fresh install's first row is the first Pane command by title: Close Pane.
+    REQUIRE(rows.front().title == "Close Pane");
+    auto const selected = defaultPaletteRow(tree, rows, {});
+    REQUIRE(selected.has_value());
+    REQUIRE(*selected < rows.size());
+    auto const& entry = rows[*selected];
+    REQUIRE(entry.kind == PaletteEntryKind::Command);
+    CHECK(tree.commands[entry.index].impact == CommandImpact::Safe);
+    CHECK(entry.title != "Close Pane");
+
+    SECTION("a destructive command at the head of Recently used is skipped too")
+    {
+        auto const recent = std::array<std::string, 2> { "Quit", "SplitVertical" };
+        auto const withRecent =
+            listPalette(tree, PaletteQuery { .filter = {}, .level = {}, .recent = recent });
+        REQUIRE(withRecent.front().title == "Quit");
+        auto const row = defaultPaletteRow(tree, withRecent, {});
+        REQUIRE(row.has_value());
+        CHECK(withRecent[*row].title == "Split Vertical");
+    }
+
+    SECTION("a typed query selects its best match, destructive or not: the typing is the intent")
+    {
+        auto const filtered = listPalette(tree, PaletteQuery { .filter = "quit", .level = {}, .recent = {} });
+        REQUIRE_FALSE(filtered.empty());
+        CHECK(filtered.front().title == "Quit");
+        CHECK(defaultPaletteRow(tree, filtered, "quit") == std::optional<std::size_t> { 0 });
+    }
+
+    SECTION("no rows, no selection")
+    {
+        CHECK_FALSE(defaultPaletteRow(tree, {}, {}).has_value());
+    }
+}
+
+TEST_CASE("The palette names Settings as the menu bar does, and finds it by its other names",
+          "[contour][palette]")
+{
+    auto const tree = treeOf({});
+    auto const* settings = tree.find("OpenConfiguration");
+    REQUIRE(settings != nullptr);
+    CHECK(settings->title == "Settings…");
+    CHECK(commandTitle(actions::OpenConfiguration {}) == "Settings…");
+
+    for (auto const query: { "settings", "sett", "preferences", "pref", "config" })
+    {
+        INFO("query: " << query);
+        auto const rows = listPalette(tree, PaletteQuery { .filter = query, .level = {}, .recent = {} });
+        REQUIRE_FALSE(rows.empty());
+        CHECK(rows.front().title == "Settings…");
+    }
+}

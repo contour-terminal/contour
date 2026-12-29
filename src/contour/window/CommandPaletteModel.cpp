@@ -133,12 +133,20 @@ void CommandPaletteModel::rebuildRows()
         _tree, command::PaletteQuery { .filter = filter, .level = _level, .recent = _history.recent() });
     endResetModel();
     emit groupCountChanged();
+    emit defaultRowChanged();
 }
 
 int CommandPaletteModel::groupCount() const noexcept
 {
     return static_cast<int>(std::ranges::count_if(
         _rows, [](command::PaletteEntry const& entry) { return !entry.groupTitle.empty(); }));
+}
+
+int CommandPaletteModel::defaultRow() const
+{
+    auto const filter = _filter.toStdString();
+    auto const row = command::defaultPaletteRow(_tree, _rows, filter);
+    return row ? static_cast<int>(*row) : -1;
 }
 
 command::Command const* CommandPaletteModel::commandById(std::string_view id) const noexcept
