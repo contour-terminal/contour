@@ -1700,26 +1700,6 @@ std::optional<RowMove> Grid::rowMoveOfUnscroll(LineCount n) const noexcept
                      .by = 0 };
 }
 
-void Grid::scrollLeft(GraphicsAttributes defaultAttributes, Margin margin) noexcept
-{
-    for (LineOffset lineNo = margin.vertical.from; lineNo <= margin.vertical.to; ++lineNo)
-    {
-        auto& line = lineAt(lineNo);
-        auto const from = unbox<size_t>(margin.horizontal.from);
-        auto const to = unbox<size_t>(margin.horizontal.to) + 1;
-        auto const count = to - from;
-        if (count > 1)
-        {
-            // Blank line with matching fillAttrs is invariant under this rotation.
-            if (line.isBlankWithFillAttrs(defaultAttributes))
-                continue;
-            auto& storage = line.materializedStorage();
-            moveColumns(storage, from + 1, from, count - 1);
-            clearRange(storage, from + count - 1, 1, defaultAttributes);
-        }
-    }
-}
-
 // }}}
 // {{{ Grid impl: resize
 void Grid::reset()

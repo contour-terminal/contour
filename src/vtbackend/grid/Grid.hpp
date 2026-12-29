@@ -709,7 +709,6 @@ class Grid
     LineCount scrollUp(LineCount linesCountToScrollUp, GraphicsAttributes defaultAttributes = {}) noexcept;
     void scrollDown(LineCount n, GraphicsAttributes const& defaultAttributes, Margin const& margin);
     void unscroll(LineCount n, GraphicsAttributes const& defaultAttributes);
-    void scrollLeft(GraphicsAttributes defaultAttributes, Margin margin) noexcept;
 
     /// What scrollUp(@p n, ..., @p margin) is about to do to the contents the stable ids name.
     ///
