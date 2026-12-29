@@ -2872,9 +2872,9 @@ jobs:
         # budgets expire and the failure says nothing about memory. The Linux matrix runs them
         # natively and asserts they ran.
         #
-        # ~[guest]: the extension cases read the spawner guest from the build tree of the job that
-        # built them, which this artifact does not carry, and measure a command's teardown against its
-        # timeout. The Linux matrix runs them natively and asserts they ran.
+        # ~[guest]: the extension cases read their guests (the spawner, the daemon probe) from the build
+        # tree of the job that built them, which this artifact does not carry, and measure a command's
+        # teardown against its timeout. The Linux matrix runs them natively and asserts they ran.
         #
         # ~[vfork]: posix_spawn reports a failed exec through memory shared with its vfork'd child,
         # which valgrind runs as a fork; the spawn then succeeds, and the child exits 127.

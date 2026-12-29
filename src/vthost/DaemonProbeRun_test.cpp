@@ -473,7 +473,7 @@ void checkPaneCarried(LiveHost& next, DaemonProbeWorld& world, OpenedPane const&
 } // namespace
 
 TEST_CASE("opening a pane puts its tab beside the probe tab, its program in the directory it was given",
-          "[daemon][e2e][probe]")
+          "[daemon][e2e][guest][probe]")
 {
     auto d = ProbeDaemon {};
     auto desk = Desk { *d.live, d.world };
@@ -549,7 +549,7 @@ TEST_CASE("opening a pane puts its tab beside the probe tab, its program in the 
     CHECK(d.world.spawnedAgents().size() == 1);
 }
 
-TEST_CASE("o asks the window that typed it to open the link", "[daemon][e2e][probe][url-open]")
+TEST_CASE("o asks the window that typed it to open the link", "[daemon][e2e][guest][probe][url-open]")
 {
     auto d = ProbeDaemon {};
     auto desk = Desk { *d.live, d.world };
@@ -568,7 +568,7 @@ TEST_CASE("o asks the window that typed it to open the link", "[daemon][e2e][pro
 }
 
 TEST_CASE("a click reaches the guest's tab as a mouse report, and its row is marked",
-          "[daemon][e2e][probe][mouse]")
+          "[daemon][e2e][guest][probe][mouse]")
 {
     auto d = ProbeDaemon {};
     auto desk = Desk { *d.live, d.world };
@@ -596,7 +596,7 @@ TEST_CASE("a click reaches the guest's tab as a mouse report, and its row is mar
     CHECK(moved);
 }
 
-TEST_CASE("the user closing a pane the probe owns is told to it", "[daemon][e2e][probe]")
+TEST_CASE("the user closing a pane the probe owns is told to it", "[daemon][e2e][guest][probe]")
 {
     auto d = ProbeDaemon {};
     auto desk = Desk { *d.live, d.world };
@@ -615,7 +615,7 @@ TEST_CASE("the user closing a pane the probe owns is told to it", "[daemon][e2e]
     CHECK(runCommands(d.world).empty());
 }
 
-TEST_CASE("a pane key and typed text reach the pane's real PTY", "[daemon][e2e][probe]")
+TEST_CASE("a pane key and typed text reach the pane's real PTY", "[daemon][e2e][guest][probe]")
 {
     auto d = ProbeDaemon {};
     auto desk = Desk { *d.live, d.world };
@@ -648,7 +648,7 @@ TEST_CASE("a pane key and typed text reach the pane's real PTY", "[daemon][e2e][
 }
 
 TEST_CASE("a pane that cannot start in its directory here is reported to the guest as not supported",
-          "[daemon][e2e][probe]")
+          "[daemon][e2e][guest][probe]")
 {
     // A Flatpak whose programs run on the host, or Windows: no program can be started in a directory held
     // open. The pane fails at its open, by that name -- not as a pane that never reports.
@@ -673,7 +673,7 @@ TEST_CASE("a pane that cannot start in its directory here is reported to the gue
     CHECK(summaryOf(world).starts_with("probe 0/0"));
 }
 
-TEST_CASE("a live upgrade mid-run keeps the pane", "[daemon][e2e][probe][upgrade]")
+TEST_CASE("a live upgrade mid-run keeps the pane", "[daemon][e2e][guest][probe][upgrade]")
 {
     auto world = DaemonProbeWorld { CONTOUR_DAEMON_PROBE_WASM, CONTOUR_DAEMON_PROBE_TESTDATA };
     auto u = vthost::testing::ServedUpgrade { world.ptys(), world.hostConfig() };
@@ -696,7 +696,7 @@ TEST_CASE("a live upgrade mid-run keeps the pane", "[daemon][e2e][probe][upgrade
     checkPaneCarried(*next, world, opened);
 }
 
-TEST_CASE("a keeper recovery mid-run keeps the pane", "[daemon][e2e][probe][keeper]")
+TEST_CASE("a keeper recovery mid-run keeps the pane", "[daemon][e2e][guest][probe][keeper]")
 {
     auto d = ProbeDaemon {};
     auto opened = OpenedPane {};
@@ -717,7 +717,7 @@ TEST_CASE("a keeper recovery mid-run keeps the pane", "[daemon][e2e][probe][keep
     checkPaneCarried(*next, d.world, opened);
 }
 
-TEST_CASE("a guest fault mid-open adopts the pane by tag", "[daemon][e2e][probe]")
+TEST_CASE("a guest fault mid-open adopts the pane by tag", "[daemon][e2e][guest][probe]")
 {
     auto d = ProbeDaemon {};
     auto desk = Desk { *d.live, d.world };
@@ -738,7 +738,8 @@ TEST_CASE("a guest fault mid-open adopts the pane by tag", "[daemon][e2e][probe]
     CHECK(d.world.storedRun("run-1") == std::format("pane:{}", opened.pane));
 }
 
-TEST_CASE("a pane whose program is bound to nothing is caught by the world's guard", "[daemon][e2e][probe]")
+TEST_CASE("a pane whose program is bound to nothing is caught by the world's guard",
+          "[daemon][e2e][guest][probe]")
 {
     auto d = ProbeDaemon {};
     auto desk = Desk { *d.live, d.world };
