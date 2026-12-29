@@ -2238,14 +2238,18 @@ TEST_CASE("rows that scrolled off unseen reach the mirror's scrollback", "[vthos
         std::string during; ///< Written in one go, its rows never on the mirror's page.
         std::string after;  ///< What brings the mirror back to the primary page; empty if it never left.
     };
-    auto const testCase =
-        GENERATE(Case { .name = "more output than the host keeps", .during = numberedRows(300) },
-                 Case { .name = "output, then the alternate screen",
-                        .during = numberedRows(60) + "\033[?1049h",
-                        .after = "\033[?1049l" },
-                 Case { .name = "the alternate screen left together with output",
-                        .before = "\033[?1049h",
-                        .during = "\033[?1049l" + numberedRows(3) });
+    auto const testCase = GENERATE(Case { .name = "more output than the host keeps",
+                                          .before = {},
+                                          .during = numberedRows(300),
+                                          .after = {} },
+                                   Case { .name = "output, then the alternate screen",
+                                          .before = {},
+                                          .during = numberedRows(60) + "\033[?1049h",
+                                          .after = "\033[?1049l" },
+                                   Case { .name = "the alternate screen left together with output",
+                                          .before = "\033[?1049h",
+                                          .during = "\033[?1049l" + numberedRows(3),
+                                          .after = {} });
     CAPTURE(testCase.name);
 
     auto h = MirrorHarness {};
