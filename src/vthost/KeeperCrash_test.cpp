@@ -410,15 +410,12 @@ class Mirror
             std::move(connection->socket),
             client::NativeClient::HandshakeOptions { .token = connection->token, .attachIntent = intent },
             vtbackend::CommandBlockStoreLimits {},
-            client::NativeClient::UpdateHandler {},
-            client::NativeClient::ImageHandler {},
-            client::NativeClient::SessionEventHandler {},
-            [this](proto::LayoutState const& layout) {
+            client::NativeClient::Handlers { .onLayout = [this](proto::LayoutState const& layout) {
                 _sessions.clear();
                 for (auto const& tab: layout.tabs)
                     collectSessions(tab.root, _sessions);
                 std::ranges::sort(_sessions);
-            });
+            } });
     }
 
     [[nodiscard]] core::async::Task<void> runToEnd()

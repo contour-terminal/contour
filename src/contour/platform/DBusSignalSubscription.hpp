@@ -35,7 +35,7 @@ struct DBusSignalSource
 {
     QLatin1StringView service;
     QLatin1StringView path;
-    QLatin1StringView interface;
+    QLatin1StringView interfaceName;
 };
 
 /// Owns a set of installed match rules and removes them when it dies.
@@ -109,7 +109,7 @@ class DBusSignalSubscriptionGuard
         for (auto const& subscription: _subscriptions)
             _bus.disconnect(_source.service,
                             _source.path,
-                            _source.interface,
+                            _source.interfaceName,
                             subscription.name,
                             _receiver,
                             subscription.slot);
@@ -144,8 +144,12 @@ class DBusSignalSubscriptionGuard
     std::span<DBusSignalSubscription const> subscriptions)
 {
     for (auto const& subscription: subscriptions)
-        bus.connect(
-            source.service, source.path, source.interface, subscription.name, receiver, subscription.slot);
+        bus.connect(source.service,
+                    source.path,
+                    source.interfaceName,
+                    subscription.name,
+                    receiver,
+                    subscription.slot);
 
     return DBusSignalSubscriptionGuard { bus, source, receiver, subscriptions };
 }

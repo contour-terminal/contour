@@ -87,22 +87,30 @@ Flickable {
                                        ? Math.min(chromeStyle.settings.listMaxWidth, root.width - 2 * chromeStyle.space.s8)
                                        : root.width - 2 * chromeStyle.space.s8
 
+    /// Where the list's text starts, from the page's leading edge: the list's own inset and its rows' padding.
+    /// The page header sets its title there, so the title, the group titles and the rows share one edge.
+    readonly property real textInset: (root.width - root._listWidth) / 2 + chromeStyle.settings.rowPadding
+
     clip: true
     contentWidth: width
-    contentHeight: column.implicitHeight + 2 * chromeStyle.space.s8
+    // A small gap under the page's title bar, which already stands apart; the full one at the foot.
+    contentHeight: column.implicitHeight + chromeStyle.space.s4 + chromeStyle.space.s8
     boundsBehavior: Flickable.StopAtBounds
     ScrollBar.vertical: ScrollBar {}
 
     ColumnLayout {
         id: column
         anchors.horizontalCenter: parent.horizontalCenter
-        y: chromeStyle.space.s8
+        y: chromeStyle.space.s4
         width: root._listWidth
         spacing: chromeStyle.settings.groupGap
 
+        // A slot with nothing shown in it takes no room: not even the gap after it, which would open a hole
+        // above the first group.
         ColumnLayout {
             id: headerSlot
             Layout.fillWidth: true
+            Layout.bottomMargin: headerSlot.implicitHeight > 0 ? 0 : -column.spacing
             spacing: chromeStyle.settings.groupGap
         }
 
@@ -140,6 +148,7 @@ Flickable {
         ColumnLayout {
             id: footerSlot
             Layout.fillWidth: true
+            Layout.topMargin: footerSlot.implicitHeight > 0 ? 0 : -column.spacing
             spacing: chromeStyle.settings.groupGap
         }
     }

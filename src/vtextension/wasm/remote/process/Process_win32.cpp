@@ -64,6 +64,8 @@
 #define WIN32_LEAN_AND_MEAN
 #include <Windows.h>
 
+#include <vtextension/CpuTimeConversion.hpp>
+
 namespace vtextension::wasm::remote::process
 {
 
@@ -276,6 +278,17 @@ namespace
                           ? ExitStatus { .kind = ExitKind::Exited, .value = static_cast<int>(code) }
                           : LostExitStatus;
             return _status;
+        }
+
+        [[nodiscard]] std::optional<std::chrono::nanoseconds> cpuTime() const noexcept override
+        {
+            auto created = FILETIME {};
+            auto exited = FILETIME {};
+            auto kernel = FILETIME {};
+            auto user = FILETIME {};
+            if (_status || !::GetProcessTimes(_process.get(), &created, &exited, &kernel, &user))
+                return std::nullopt;
+            return vtextension::detail::durationOf(kernel) + vtextension::detail::durationOf(user);
         }
 
         [[nodiscard]] Waitable waitable() const noexcept override { return _process.get(); }

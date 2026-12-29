@@ -78,11 +78,11 @@ using PortalCaller = std::function<void(QObject* context,
 /// The production PortalCaller for @p interface: an asynchronous session-bus call to that portal,
 /// whose reply watcher is owned by the context object.
 ///
-/// @param interface The portal interface to address, e.g. org.freedesktop.portal.OpenURI. It must
+/// @param interfaceName The portal interface to address, e.g. org.freedesktop.portal.OpenURI. It must
 ///                  name storage that outlives the returned caller -- a string literal, as every
 ///                  caller passes.
 /// @return The caller.
-[[nodiscard]] PortalCaller qtPortalCaller(QLatin1StringView interface);
+[[nodiscard]] PortalCaller qtPortalCaller(QLatin1StringView interfaceName);
 
 } // namespace contour::platform
 

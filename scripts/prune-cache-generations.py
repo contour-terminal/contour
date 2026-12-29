@@ -3,7 +3,8 @@
 
 Every compiler cache CI keeps saves a new entry per run and never deletes one:
 `hendrikmuhs/ccache-action` names it `ccache-<key>-<timestamp>`, the Windows job's Pace store
-`pace-store-<job>-<pace version>-<run id>-<run attempt>` (the families are the rows of
+`pace-store-<job>-<pace version>-<run id>-<run attempt>`, vcpkg's packages
+`vcpkg-packages-<os>-<hash of the packages>` (the families are the rows of
 scripts/lib/compiler_caches.py). Two generations of every key do not fit GitHub's cache quota, and a
 pull request that restores the older one keeps it "recently used", so GitHub evicts some other key
 instead -- which is how a job ends up with no cache at all. This keeps the newest entry of each key
@@ -24,7 +25,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 # A compiler-cache entry is a generation of one key of one family; anything else in the cache store
-# (vcpkg, Qt, FreeBSD, ...) belongs to no family and is never touched.
+# (the vcpkg checkout, Qt, FreeBSD, ...) belongs to no family and is never touched.
 from lib.compiler_caches import generation_name
 
 
@@ -155,6 +156,15 @@ def self_test() -> int:
                 CacheEntry(4, "freebsd-15.1-2.2.9-amd64-v3", _MASTER, _T2),
             ],
             [],
+        ),
+        (
+            "vcpkg's packages: the older set of each system goes",
+            [
+                CacheEntry(1, f"vcpkg-packages-Windows-{'a' * 64}", _MASTER, _T1),
+                CacheEntry(2, f"vcpkg-packages-Windows-{'b' * 64}", _MASTER, _T2),
+                CacheEntry(3, f"vcpkg-packages-macOS-{'c' * 64}", _MASTER, _T1),
+            ],
+            [1],
         ),
         (
             "no timestamp, untouched",

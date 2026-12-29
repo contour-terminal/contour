@@ -129,7 +129,7 @@ class GuiConfigStore
 };
 
 /// The production GuiConfigStore: side files under the directory holding `contour.yml`, each replaced
-/// durably through the injected file system — see writeFileDurably — so an interrupted or failing
+/// durably through the injected file system — see vtpty::writeFileDurably — so an interrupted or failing
 /// write can never leave a truncated file behind.
 class FileGuiConfigStore final: public GuiConfigStore
 {

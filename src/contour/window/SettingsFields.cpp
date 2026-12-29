@@ -25,6 +25,7 @@
 
 #include <core/Assert.hpp>
 #include <core/Utf8Path.hpp>
+#include <core/Utils.hpp>
 #include <core/log/LogStore.hpp>
 
 #include <yaml-cpp/yaml.h>
@@ -278,6 +279,20 @@ namespace
             .value_or(std::filesystem::path {});
     }
 
+    /// What an option a token-to-value table names reads as: the token with its words spaced and its first
+    /// letter capitalised (`dotted-underline` reads "Dotted underline"), so a hand-made table shows labels as
+    /// a ConfigEnum table does, not the configuration's own spelling.
+    /// @param token The configuration token.
+    /// @return Its label.
+    [[nodiscard]] QString tokenLabel(std::string_view token)
+    {
+        auto label = toQString(token);
+        label.replace(QLatin1Char('-'), QLatin1Char(' '));
+        if (!label.isEmpty())
+            label[0] = label[0].toUpper();
+        return label;
+    }
+
     /// Builds an enum profile-field descriptor from a token-to-value table.
     ///
     /// The combo-box options, the getter's display token and the setter's parse are all derived from
@@ -287,41 +302,72 @@ namespace
     /// the formatters render values for people ("host writable", "Logical", "Bold"), not as the tokens
     /// this option list and the config grammar use. A `Decorator` field would have shown nothing
     /// selected, because "dotted-underline" lowercases to itself but "DottedUnderline" does not.
+    /// One value of a hand-listed enum row: its configuration token, and what it reads as where tokenLabel()
+    /// would misspell it (`vt100` is "VT100", never "Vt100").
+    template <typename Enum>
+    struct TokenOption
+    {
+        std::string_view token {}; ///< The configuration's spelling, stored and parsed.
+        Enum value {};             ///< The value it names.
+        std::string_view label {}; ///< What it reads as; empty: tokenLabel() of @ref token.
+    };
+
     template <typename Enum, size_t N, typename Getter, typename Setter>
     ProfileFieldDescriptor enumField(QString key,
                                      QString label,
                                      QString help,
-                                     std::array<std::pair<std::string_view, Enum>, N> mappings,
+                                     std::array<TokenOption<Enum>, N> mappings,
                                      Getter getter,
                                      Setter setter)
     {
         auto options = QStringList {};
-        for (auto const& [token, _]: mappings)
-            options.push_back(toQString(token));
+        auto labels = QStringList {};
+        for (auto const& option: mappings)
+        {
+            options.push_back(toQString(option.token));
+            labels.push_back(option.label.empty() ? tokenLabel(option.token) : toQString(option.label));
+        }
 
-        return { std::move(key),
-                 std::move(label),
-                 std::move(help),
-                 SettingsValueType::Enum,
-                 [mappings, getter](TerminalProfile const& p) -> QVariant {
+        return { .key = std::move(key),
+                 .label = std::move(label),
+                 .help = std::move(help),
+                 .type = SettingsValueType::Enum,
+                 .get = [mappings, getter](TerminalProfile const& p) -> QVariant {
                      auto const current = getter(p);
-                     for (auto const& [token, value]: mappings)
-                         if (value == current)
-                             return QVariant(toQString(token));
+                     for (auto const& option: mappings)
+                         if (option.value == current)
+                             return QVariant(toQString(option.token));
                      // A value this table has no token for cannot be shown in the combo box; an empty
                      // string leaves it unselected rather than silently displaying a neighbour's token.
                      return QVariant { QString {} };
                  },
-                 [mappings, setter](TerminalProfile& p, QVariant const& v) {
-                     auto const token = v.toString().toStdString();
-                     for (auto const& [candidate, value]: mappings)
-                         if (candidate == token)
-                         {
-                             setter(p, value);
-                             return;
-                         }
-                 },
-                 std::move(options) };
+                 .set =
+                     [mappings, setter](TerminalProfile& p, QVariant const& v) {
+                         auto const token = v.toString().toStdString();
+                         for (auto const& option: mappings)
+                             if (option.token == token)
+                             {
+                                 setter(p, option.value);
+                                 return;
+                             }
+                     },
+                 .options = std::move(options),
+                 .optionLabels = std::move(labels) };
+    }
+
+    /// enumField() for a table of token-to-value pairs, each labelled by tokenLabel().
+    template <typename Enum, size_t N, typename Getter, typename Setter>
+    ProfileFieldDescriptor enumField(QString key,
+                                     QString label,
+                                     QString help,
+                                     std::array<std::pair<std::string_view, Enum>, N> const& mappings,
+                                     Getter getter,
+                                     Setter setter)
+    {
+        auto options = std::array<TokenOption<Enum>, N> {};
+        for (auto const [index, mapping]: core::views::enumerate(mappings))
+            options.at(static_cast<std::size_t>(index)) = { .token = mapping.first, .value = mapping.second };
+        return enumField(std::move(key), std::move(label), std::move(help), options, getter, setter);
     }
 
 } // namespace
@@ -340,7 +386,6 @@ std::vector<ProfileFieldGroup> const& profileFieldGroups()
     using Ms = std::chrono::milliseconds;
     static auto const groups = std::vector<ProfileFieldGroup> {
         { SettingsGroup::ProfileShell,
-          "❯",
           {
               { "shell",
                 "Program",
@@ -406,7 +451,6 @@ std::vector<ProfileFieldGroup> const& profileFieldGroups()
                 } },
           } },
         { SettingsGroup::ProfileWindow,
-          "▭",
           {
               boolField("show_title_bar",
                         "Show title bar",
@@ -462,7 +506,6 @@ std::vector<ProfileFieldGroup> const& profileFieldGroups()
                 } },
           } },
         { SettingsGroup::ProfileFont,
-          "A",
           {
               { "font_family",
                 "Font",
@@ -494,7 +537,6 @@ std::vector<ProfileFieldGroup> const& profileFieldGroups()
                         [](auto& p) -> auto& { return p.drawBoldTextWithBrightColors.value(); }),
           } },
         { SettingsGroup::ProfileScrolling,
-          "↕",
           {
               boolField("smooth_scrolling",
                         "Smooth scrolling",
@@ -538,7 +580,6 @@ std::vector<ProfileFieldGroup> const& profileFieldGroups()
                 } },
           } },
         { SettingsGroup::ProfileBehaviour,
-          "⚙",
           {
               boolField("escape_sandbox",
                         "Escape sandbox",
@@ -589,7 +630,6 @@ std::vector<ProfileFieldGroup> const& profileFieldGroups()
                 countFrom(0.0, NumberUnit::Milliseconds) },
           } },
         { SettingsGroup::ProfileTerminal,
-          "▣",
           {
               { "terminal_size_lines",
                 "Terminal rows",
@@ -668,16 +708,26 @@ std::vector<ProfileFieldGroup> const& profileFieldGroups()
                   "Terminal ID",
                   "The VT terminal type to emulate.",
                   std::array {
-                      std::pair { "vt100"sv, vtbackend::VTType::VT100 },
-                      std::pair { "vt220"sv, vtbackend::VTType::VT220 },
-                      std::pair { "vt240"sv, vtbackend::VTType::VT240 },
-                      std::pair { "vt320"sv, vtbackend::VTType::VT320 },
-                      std::pair { "vt330"sv, vtbackend::VTType::VT330 },
-                      std::pair { "vt340"sv, vtbackend::VTType::VT340 },
-                      std::pair { "vt420"sv, vtbackend::VTType::VT420 },
-                      std::pair { "vt510"sv, vtbackend::VTType::VT510 },
-                      std::pair { "vt520"sv, vtbackend::VTType::VT520 },
-                      std::pair { "vt525"sv, vtbackend::VTType::VT525 },
+                      TokenOption<vtbackend::VTType> {
+                          .token = "vt100", .value = vtbackend::VTType::VT100, .label = "VT100" },
+                      TokenOption<vtbackend::VTType> {
+                          .token = "vt220", .value = vtbackend::VTType::VT220, .label = "VT220" },
+                      TokenOption<vtbackend::VTType> {
+                          .token = "vt240", .value = vtbackend::VTType::VT240, .label = "VT240" },
+                      TokenOption<vtbackend::VTType> {
+                          .token = "vt320", .value = vtbackend::VTType::VT320, .label = "VT320" },
+                      TokenOption<vtbackend::VTType> {
+                          .token = "vt330", .value = vtbackend::VTType::VT330, .label = "VT330" },
+                      TokenOption<vtbackend::VTType> {
+                          .token = "vt340", .value = vtbackend::VTType::VT340, .label = "VT340" },
+                      TokenOption<vtbackend::VTType> {
+                          .token = "vt420", .value = vtbackend::VTType::VT420, .label = "VT420" },
+                      TokenOption<vtbackend::VTType> {
+                          .token = "vt510", .value = vtbackend::VTType::VT510, .label = "VT510" },
+                      TokenOption<vtbackend::VTType> {
+                          .token = "vt520", .value = vtbackend::VTType::VT520, .label = "VT520" },
+                      TokenOption<vtbackend::VTType> {
+                          .token = "vt525", .value = vtbackend::VTType::VT525, .label = "VT525" },
                   },
                   [](TerminalProfile const& p) { return p.terminalId.value(); },
                   [](TerminalProfile& p, auto v) { p.terminalId = v; }),
@@ -701,7 +751,6 @@ std::vector<ProfileFieldGroup> const& profileFieldGroups()
                 [](TerminalProfile& p, QVariant const& v) { p.tabIcon = v.toString().toStdString(); } },
           } },
         { SettingsGroup::ProfileKeyboard,
-          "⌥",
           {
               enumFieldFromTable<config::OptionAsAlt>(
                   "option_as_alt",
@@ -711,7 +760,6 @@ std::vector<ProfileFieldGroup> const& profileFieldGroups()
                   [](TerminalProfile& p, auto v) { p.optionAsAlt = v; }),
           } },
         { SettingsGroup::ProfileHistory,
-          "≡",
           {
               historyLimitField("history_max_lines",
                                 "Scrollback lines",
@@ -774,7 +822,6 @@ std::vector<ProfileFieldGroup> const& profileFieldGroups()
                         [](auto& p) -> auto& { return p.scrollbar.value().hideScrollbarInAltScreen; }),
           } },
         { SettingsGroup::ProfileCommandBlocks,
-          "❯",
           {
               scrollbarMarkField(
                   "scrollbar_marks_failures",
@@ -857,7 +904,6 @@ std::vector<ProfileFieldGroup> const& profileFieldGroups()
                   [](TerminalProfile& p, auto v) { p.notifyOnCommandFinish.value().clearOn = v; }),
           } },
         { SettingsGroup::ProfileMouse,
-          "⊙",
           {
               boolField("hide_mouse_while_typing",
                         "Hide mouse while typing",
@@ -912,7 +958,6 @@ std::vector<ProfileFieldGroup> const& profileFieldGroups()
                   }),
           } },
         { SettingsGroup::ProfileVisualEffects,
-          "✦",
           {
               enumField(
                   "blink_style",
@@ -952,7 +997,6 @@ std::vector<ProfileFieldGroup> const& profileFieldGroups()
                 countFrom(0.0, NumberUnit::Milliseconds) },
           } },
         { SettingsGroup::ProfileCursor,
-          "▮",
           {
               { "insert_mode_cursor_blinking",
                 "Insert mode: blinking",
@@ -1082,7 +1126,6 @@ std::vector<ProfileFieldGroup> const& profileFieldGroups()
                 countFrom(0.0, NumberUnit::Milliseconds) },
           } },
         { SettingsGroup::ProfileBell,
-          "♪",
           {
               { "bell_sound",
                 "Bell sound",
@@ -1116,7 +1159,6 @@ std::vector<ProfileFieldGroup> const& profileFieldGroups()
                 PercentRange },
           } },
         { SettingsGroup::ProfileBackground,
-          "▨",
           {
               { "background_opacity",
                 "Background opacity",
@@ -1143,7 +1185,6 @@ std::vector<ProfileFieldGroup> const& profileFieldGroups()
                   [](auto& p) -> auto& { return p.background.value().blur; }),
           } },
         { SettingsGroup::ProfileLinks,
-          "⧉",
           {
               enumFieldFromTable<vtbackend::LinkDecorationMode>(
                   "hyperlink_decoration_mode",
@@ -1239,12 +1280,11 @@ std::vector<ProfileFieldGroup> const& profileFieldGroups()
                   }),
           } },
         { SettingsGroup::ProfileStatusLine,
-          "▤",
           {
               enumField(
                   "status_line_display",
                   "Status line display",
-                  "Initial state of the status line: none (hidden) or indicator (shown).",
+                  "Initial state of the status line: None hides it, Indicator shows it.",
                   // HostWritable is deliberately absent: it is a state the host puts the
                   // terminal into at runtime, not an initial state a profile may request.
                   std::array {
@@ -1727,18 +1767,16 @@ std::vector<GlobalFieldDescriptor> const& globalFieldDescriptors()
                             [](config::Config const& c) { return c.reflowOnResize.value(); }),
             globalBoolField("snap_to_rows",
                             "Snap window height to rows",
-                            "Align startup and manual resizing with one visible pane. Wayland: startup only.",
+                            "Align startup and manual resizing with one visible pane.",
                             [](config::Config const& c) { return c.snapToRows.value(); }),
             globalBoolField("connect_picker_on_start",
                             "Ask where to connect when Contour starts",
                             "A plain launch first shows the Connect picker: this computer's daemon, this "
-                            "window only, or a saved host. For Dock, Spotlight and launcher starts, which "
-                            "carry no arguments.",
+                            "window only, or a saved host.",
                             [](config::Config const& c) { return c.connectPickerOnStart.value(); }),
             globalBoolField("remember_window_position",
                             "Remember window position",
-                            "Remember position and monitor, without saving size. Defaults on for Windows; "
-                            "opt in on macOS/X11. Wayland controls placement. Restores on next startup.",
+                            "Remember position and monitor, without saving size. Restores on next startup.",
                             [](config::Config const& c) { return c.rememberWindowPosition.value(); }),
             globalBoolField("tab_switch_on_horizontal_wheel",
                             "Switch tabs on horizontal wheel",
@@ -1842,9 +1880,7 @@ std::vector<GlobalFieldDescriptor> const& globalFieldDescriptors()
             globalEnumFieldFromTable<config::TabBarMaterial>(
                 "tab_style.material",
                 "Tab bar material",
-                "What the tab bar is made of: opaque, frosted, or see-through glass. Windows draws these "
-                "as Mica and Acrylic, macOS as a blur (Liquid Glass on macOS 26), KDE Plasma over KWin's "
-                "blur.",
+                "What the tab bar is made of: opaque, frosted, or see-through glass.",
                 [](config::Config const& c) { return c.tabStyle.value().material; }),
             globalEnumFieldFromTable<config::TabIndicator>(
                 "tab_style.active_indicator",
@@ -1938,13 +1974,12 @@ std::vector<GlobalFieldDescriptor> const& globalFieldDescriptors()
                 [](config::Config const& c) { return c.uiStyle.value(); }),
             // Takes effect after restart for the same reason as ui_style: the GPU is fixed before the
             // first window exists (see ContourGuiApp::applyGraphicsDevice / applyOpenGlGpuSelection).
-            // Shown on macOS too, where it does nothing, and the help says so: one row table for every
-            // platform beats a platform-gated row whose tests would need the same gate.
+            // Shown on macOS too, where it does nothing, and its platform note says so
+            // (SettingsPlatformNotes): one row table for every platform beats a platform-gated row whose
+            // tests would need the same gate.
             { .key = "renderer.gpu",
               .label = "Rendering GPU",
-              .help =
-                  "Which GPU draws the terminal. Takes effect after restart. OpenGL honours this on Linux "
-                  "only. Has no effect on macOS.",
+              .help = "Which GPU draws the terminal. Takes effect after restart.",
               .type = SettingsValueType::Enum,
               .get =
                   [](config::Config const& c) {
@@ -1996,8 +2031,7 @@ std::vector<GlobalFieldDescriptor> const& globalFieldDescriptors()
             globalEnumFieldFromTable<config::SecureInputMode>(
                 "secure_input",
                 "Secure input",
-                "Whether a pane that hides what you type (a password prompt) shows a lock and, on macOS, "
-                "turns on Secure Keyboard Entry while it has focus.",
+                "Whether a pane that hides what you type (a password prompt) shows a lock.",
                 [](config::Config const& c) { return c.secureInput.value(); }),
             globalBoolField("grapheme_clustering",
                             "Grapheme clustering",

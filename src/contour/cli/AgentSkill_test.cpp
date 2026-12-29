@@ -17,6 +17,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <optional>
 #include <ranges>
 #include <string>
 #include <string_view>
@@ -282,11 +283,11 @@ TEST_CASE("agentSetup.installsHooksAndSkill", "[contour][cli][agent]")
     CHECK(outcomeOf(again, "codex").hooks->result == HookMergeResult::Unchanged);
 
     auto const text = contour::cli::formatSkillOutcomes(
-        outcomes, SetupMode::Write, HookAction::Install, contour::cli::OutcomeFormat::Text);
+        outcomes, SetupMode::Write, HookAction::Install, contour::cli::ReportOutput::Text);
     // The paths come from the outcomes: Windows joins them with its own separator.
     CHECK(text.contains(std::format("hooks  changed  {}", core::pathToUtf8(claude.hooks->path))));
     auto const json = contour::cli::formatSkillOutcomes(
-        outcomes, SetupMode::Write, HookAction::Install, contour::cli::OutcomeFormat::Json);
+        outcomes, SetupMode::Write, HookAction::Install, contour::cli::ReportOutput::Json);
     CHECK(json.contains(std::format(R"("hooks":{{"path":{},"state":"changed","detail":""}})",
                                     vtcontrol::quoteJsonString(core::pathToUtf8(codex.hooks->path)))));
 }
@@ -306,7 +307,7 @@ TEST_CASE("agentSetup.anAgentNotInstalledIsSkippedUnlessNamed", "[contour][cli][
     CHECK_FALSE(fs.exists("/h/.codex"));
     CHECK(fs.exists(AgentsSkill));
     auto const text = contour::cli::formatSkillOutcomes(
-        outcomes, SetupMode::Write, HookAction::Install, contour::cli::OutcomeFormat::Text);
+        outcomes, SetupMode::Write, HookAction::Install, contour::cli::ReportOutput::Text);
     auto const codexDir = core::pathToUtf8(outcomeOf(outcomes, "codex").configDir);
     CHECK(text.contains(
         std::format("skipped  {} not found; name it with --agent codex to set it up", codexDir)));
@@ -314,7 +315,7 @@ TEST_CASE("agentSetup.anAgentNotInstalledIsSkippedUnlessNamed", "[contour][cli][
     auto const uninstalled = contour::cli::formatSkillOutcomes(setupWithHooks(fs, env, HookAction::Uninstall),
                                                                SetupMode::Write,
                                                                HookAction::Uninstall,
-                                                               contour::cli::OutcomeFormat::Text);
+                                                               contour::cli::ReportOutput::Text);
     CHECK(uninstalled.contains(std::format("skipped  {} not found; nothing to remove\n", codexDir)));
     CHECK_FALSE(uninstalled.contains("to set it up"));
 
@@ -395,7 +396,7 @@ TEST_CASE("agentSetup.aMissingCodexHomeIsReportedNotCreated", "[contour][cli][ag
     CHECK(outcomeOf(outcomes, "claude-code").hooks->result
           == HookMergeResult::Unchanged); // Claude's is unaffected (and already installed above).
     auto const text = contour::cli::formatSkillOutcomes(
-        outcomes, SetupMode::Write, HookAction::Install, contour::cli::OutcomeFormat::Text);
+        outcomes, SetupMode::Write, HookAction::Install, contour::cli::ReportOutput::Text);
     CHECK(text.contains("directory missing"));
 }
 
@@ -474,24 +475,63 @@ TEST_CASE("agentSetup.hookExecutablePrefersTheAppImage", "[contour][cli][agent]"
         ++asked;
         return std::filesystem::path { "/tmp/.mount_ContouXXXX/usr/bin/contour" };
     };
+    auto const notStaged = [](std::filesystem::path const&) -> std::optional<std::filesystem::path> {
+        return std::nullopt;
+    };
 
     // Under an AppImage the binary's mount vanishes on exit: the hook runs the AppImage itself.
     auto const appImage =
         core::testing::FakeEnvironment { { { "APPIMAGE", "/home/u/Apps/Contour-x86_64.AppImage" } } };
-    CHECK(contour::cli::hookExecutable(appImage, running)
+    CHECK(contour::cli::hookExecutable(appImage, running, notStaged)
           == std::filesystem::path { "/home/u/Apps/Contour-x86_64.AppImage" });
     CHECK(asked == 0);
 
-    CHECK(contour::cli::hookExecutable(core::testing::FakeEnvironment {}, running)
+    CHECK(contour::cli::hookExecutable(core::testing::FakeEnvironment {}, running, notStaged)
           == std::filesystem::path { "/tmp/.mount_ContouXXXX/usr/bin/contour" });
-    CHECK(contour::cli::hookExecutable(core::testing::FakeEnvironment { { { "APPIMAGE", "" } } }, running)
+    CHECK(contour::cli::hookExecutable(
+              core::testing::FakeEnvironment { { { "APPIMAGE", "" } } }, running, notStaged)
               .has_value());
     CHECK(asked == 2);
 
     auto const unknown = []() -> std::expected<std::filesystem::path, std::string> {
         return std::unexpected(std::string { "no /proc" });
     };
-    CHECK(contour::cli::hookExecutable(core::testing::FakeEnvironment {}, unknown).error() == "no /proc");
+    CHECK(contour::cli::hookExecutable(core::testing::FakeEnvironment {}, unknown, notStaged).error()
+          == "no /proc");
+}
+
+TEST_CASE("agentSetup.hookExecutableNamesTheInstallationOfAStagedCopy", "[contour][cli][agent]")
+{
+    // A daemon runs from a per-version copy of its install, and checks the hooks by running `agent setup
+    // --dry-run` from that copy: it must name the binary a setup from the install writes, which the next
+    // upgrade's copy names too.
+    auto const installed = std::filesystem::path { "C:/Programs/contour/bin/contour.exe" };
+    auto const installationOf =
+        [&](std::filesystem::path const& binary) -> std::optional<std::filesystem::path> {
+        if (binary.string().starts_with("C:/state/bin/"))
+            return installed;
+        return std::nullopt;
+    };
+    auto const runningFrom = [](std::filesystem::path binary) {
+        return [binary = std::move(binary)]() -> std::expected<std::filesystem::path, std::string> {
+            return binary;
+        };
+    };
+    auto const env = core::testing::FakeEnvironment {};
+
+    CHECK(contour::cli::hookExecutable(env, runningFrom(installed), installationOf) == installed);
+    CHECK(contour::cli::hookExecutable(
+              env, runningFrom("C:/state/bin/0.9.0-0db4dd48/bin/contour.exe"), installationOf)
+          == installed);
+    CHECK(contour::cli::hookExecutable(
+              env, runningFrom("C:/state/bin/0.9.1-1a2b3c4d/bin/contour.exe"), installationOf)
+          == installed);
+
+    // A staged AppImage is mapped as the AppImage, which is what is launched.
+    auto const appImage =
+        core::testing::FakeEnvironment { { { "APPIMAGE", "C:/state/bin/0.9.0-0db4dd48/Contour.AppImage" } } };
+    CHECK(contour::cli::hookExecutable(appImage, runningFrom("/tmp/.mount_x/usr/bin/contour"), installationOf)
+          == installed);
 }
 
 TEST_CASE("setup reports its outcomes as text and JSON", "[contour][cli][agent]")
@@ -506,17 +546,34 @@ TEST_CASE("setup reports its outcomes as text and JSON", "[contour][cli][agent]"
     };
 
     CHECK(contour::cli::formatSkillOutcomes(
-              outcomes, SetupMode::Write, HookAction::Install, contour::cli::OutcomeFormat::Text)
+              outcomes, SetupMode::Write, HookAction::Install, contour::cli::ReportOutput::Text)
           == "Claude Code  skill  created  /h/.claude/skills/contour/SKILL.md\n");
     CHECK(contour::cli::formatSkillOutcomes(
-              outcomes, SetupMode::DryRun, HookAction::Install, contour::cli::OutcomeFormat::Text)
+              outcomes, SetupMode::DryRun, HookAction::Install, contour::cli::ReportOutput::Text)
           == "Claude Code  skill  created (dry run)  /h/.claude/skills/contour/SKILL.md\n");
     CHECK(
         contour::cli::formatSkillOutcomes(
-            outcomes, SetupMode::Write, HookAction::Install, contour::cli::OutcomeFormat::Json)
+            outcomes, SetupMode::Write, HookAction::Install, contour::cli::ReportOutput::Json)
         == R"([{"agent":"claude-code","selection":"detected","skill":{"path":"/h/.claude/skills/contour/SKILL.md","state":"created"}}])"
            "\n");
     CHECK(contour::cli::parseAgentList("claude-code,,agents")
           == std::vector<std::string> { "claude-code", "agents" });
     CHECK(contour::cli::parseAgentList("").empty());
+}
+
+TEST_CASE("agentHome.thePlatformsHomeVariableFirstTheOtherOneElse", "[contour][cli][agent]")
+{
+    using contour::cli::agentHome;
+    using contour::cli::AgentHomeVariable;
+    auto const other = AgentHomeVariable == "HOME"sv ? "USERPROFILE"s : "HOME"s;
+    auto const own = std::string { AgentHomeVariable };
+
+    CHECK_FALSE(agentHome(core::testing::FakeEnvironment {}));
+    CHECK(agentHome(core::testing::FakeEnvironment { { { other, "/other" } } })
+          == core::pathFromUtf8("/other"));
+    CHECK(agentHome(core::testing::FakeEnvironment { { { own, "/own" }, { other, "/other" } } })
+          == core::pathFromUtf8("/own"));
+    // A variable that is empty names nothing; the other one is looked at.
+    CHECK(agentHome(core::testing::FakeEnvironment { { { own, "" }, { other, "/other" } } })
+          == core::pathFromUtf8("/other"));
 }

@@ -155,7 +155,8 @@ struct RecordedControlPdus
 
 /// Every PDU a Control-role connection exchanged at protocol version 4, one example each with every optional
 /// field stated (testing/PduExamples.hpp). Recorded from a later build: Delta's was the only encoding 4 -> 5
-/// changed, so this build writes each of these at version 4 as the v4 build did.
+/// changed among them but ServerHello (v5::control::pdus), so this build writes each of these but that at
+/// version 4 as the v4 build did.
 namespace v4::control::pdus
 {
     constexpr auto ClientHello = recorded("\xd2\x01\x01\x01\x04\x00\x00\x00\x61\x04\x0c\x02\x01\xe7\x24\x06"
@@ -218,11 +219,48 @@ namespace v4::control::pdus
     };
 } // namespace v4::control::pdus
 
+/// Every PDU a Control-role connection exchanged at protocol version 5: the version 4 frames, but for
+/// ServerHello, which a version 5 daemon ends with the consentNonce's presence byte
+/// (Capability::DaemonExtensionConsent).
+namespace v5::control::pdus
+{
+    constexpr auto ServerHello = recorded("\x60\x01\x02\x04\x00\x00\x00\x29\x04\x05\x05\x01\x01\x11\x73\x65"
+                                          "\x63\x72\x65\x74\x2d\x6d\x61\x63\x68\x69\x6e\x65\x2d\x69\x64\x0b"
+                                          "\x73\x65\x63\x72\x65\x74\x2d\x68\x6f\x73\x74\x00\x03\x00\x00\x00"
+                                          "\x00");
+
+    constexpr std::array Pdus {
+        RecordedControlPdu { .type = proto::PduType::ClientHello, .frame = v4::control::pdus::ClientHello },
+        RecordedControlPdu { .type = proto::PduType::ServerHello, .frame = ServerHello },
+        RecordedControlPdu { .type = proto::PduType::Unsupported, .frame = v4::control::pdus::Unsupported },
+        RecordedControlPdu { .type = proto::PduType::DaemonStatusRequest,
+                             .frame = v4::control::pdus::DaemonStatusRequest },
+        RecordedControlPdu { .type = proto::PduType::DaemonStatusReply,
+                             .frame = v4::control::pdus::DaemonStatusReply },
+        RecordedControlPdu { .type = proto::PduType::StopDaemon, .frame = v4::control::pdus::StopDaemon },
+        RecordedControlPdu { .type = proto::PduType::Heartbeat, .frame = v4::control::pdus::Heartbeat },
+        RecordedControlPdu { .type = proto::PduType::ControlRequest,
+                             .frame = v4::control::pdus::ControlRequest },
+        RecordedControlPdu { .type = proto::PduType::ControlReply, .frame = v4::control::pdus::ControlReply },
+        RecordedControlPdu { .type = proto::PduType::ControlEvent, .frame = v4::control::pdus::ControlEvent },
+        RecordedControlPdu { .type = proto::PduType::UpgradeDaemon,
+                             .frame = v4::control::pdus::UpgradeDaemon },
+        RecordedControlPdu { .type = proto::PduType::UpgradeDaemonReply,
+                             .frame = v4::control::pdus::UpgradeDaemonReply },
+        RecordedControlPdu { .type = proto::PduType::DaemonUpgrading,
+                             .frame = v4::control::pdus::DaemonUpgrading },
+        RecordedControlPdu { .type = proto::PduType::AuthChallenge,
+                             .frame = v4::control::pdus::AuthChallenge },
+        RecordedControlPdu { .type = proto::PduType::Goodbye, .frame = v4::control::pdus::Goodbye },
+    };
+} // namespace v5::control::pdus
+
 /// Every recorded control PDU set, oldest version first. A version whose control PDUs are written as the
 /// version before's names that version's frames.
 constexpr std::array RecordedControlPduSets {
     RecordedControlPdus { .version = 4, .pdus = v4::control::pdus::Pdus },
-    RecordedControlPdus { .version = 5, .pdus = v4::control::pdus::Pdus }, // 4 -> 5 changed none of them
+    RecordedControlPdus { .version = 5,
+                          .pdus = v5::control::pdus::Pdus }, // 4 -> 5 changed ServerHello's tail
 };
 
 /// Every recorded control conversation, oldest version first.

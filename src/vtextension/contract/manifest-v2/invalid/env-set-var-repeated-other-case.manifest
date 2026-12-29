@@ -1,0 +1,5 @@
+# A set variable declared twice, in two cases: Windows names one variable both ways.
+name = sets
+version = 2
+env-set-var NO_PROXY = host-list
+env-set-var no_proxy = host-list

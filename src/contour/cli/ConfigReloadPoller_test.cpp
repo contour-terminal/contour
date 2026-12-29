@@ -90,3 +90,41 @@ TEST_CASE("a configuration that fails to load keeps the old catalog until the ne
     CHECK(poller.poll().first == ReloadOutcome::Failed); // the next change is tried again
     CHECK(loads == 2);
 }
+
+TEST_CASE("profile file changes reload the catalog while contour.yml stays put", "[cli][reload]")
+{
+    struct ProfileTimes final: vthost::testing::ForwardingFileSystem
+    {
+        std::filesystem::file_time_type profileTime {};
+
+        [[nodiscard]] std::expected<std::filesystem::file_time_type, std::string> lastWriteTime(
+            std::filesystem::path const& path) const override
+        {
+            return path.filename() == "main copy.yml" ? profileTime : std::filesystem::file_time_type {};
+        }
+    };
+
+    auto files = ProfileTimes {};
+    auto const config = std::filesystem::path { "/config/contour.yml" };
+    auto const profiles = config.parent_path() / "profiles";
+    auto const profile = profiles / "main copy.yml";
+    files.files.addFile(config, "default_profile: main copy");
+    files.files.addFile(profile, "shell: /bin/fish");
+    auto poller = ConfigReloadPoller { files, config, [] {
+                                          return std::expected<std::shared_ptr<vthost::ProfileCatalog const>,
+                                                               std::string> { someCatalog() };
+                                      } };
+
+    CHECK(poller.poll().first == ReloadOutcome::Unchanged);
+    files.files.addFile(profiles / "unrelated.txt", "");
+    CHECK(poller.poll().first == ReloadOutcome::Unchanged);
+    files.files.addFile(profile, "shell: /bin/bash");
+    files.profileTime += 1s;
+    CHECK(poller.poll().first == ReloadOutcome::Reloaded);
+    CHECK(poller.poll().first == ReloadOutcome::Unchanged);
+    auto const other = profiles / "other.yml";
+    files.files.addFile(other, "shell: /bin/fish");
+    CHECK(poller.poll().first == ReloadOutcome::Reloaded);
+    REQUIRE(files.remove(other).value());
+    CHECK(poller.poll().first == ReloadOutcome::Reloaded);
+}

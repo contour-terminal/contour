@@ -10,8 +10,11 @@
 
 #include <contour/config/KeyboardPlatformKind.hpp>
 #include <contour/config/OptionAsAlt.hpp>
+#include <contour/input/KeyboardLayout.hpp>
 #include <contour/input/NativeKeyEvent.hpp>
+#include <contour/input/XkbKeymap.hpp>
 
+#include <array>
 #include <cstdint>
 #include <span>
 #include <string_view>
@@ -27,6 +30,7 @@ enum class KeyEncoding : uint8_t
     KittyDisambiguate,     //!< Kitty keyboard protocol, flag 1 (what fish enables).
     KittyReportEventTypes, //!< Kitty keyboard protocol, flag 2 alone: a press is still legacy-encoded.
     KittyReportAll,        //!< Kitty keyboard protocol, flags 1 and 8: every key as an escape code.
+    KittyAlternateKeys,    //!< Kitty keyboard protocol, flags 1 and 4: shifted and base layout keys too.
     Win32InputMode,        //!< ConPTY's win32-input-mode (DECSET 9001).
 };
 
@@ -100,6 +104,21 @@ namespace keybits
     inline constexpr uint32_t XcbCapsLock = 0x02;
     inline constexpr uint32_t XcbNumLock = 0x10;
 } // namespace keybits
+
+/// The layout the Xkb rows are read with: X11 keysyms, an active keymap that knows the US number row's '3'
+/// (keycode 12), and a US keymap that knows the C key (keycode 54) as the base layout key of the Cyrillic
+/// row.
+/// @return The layout, valid for the life of the program.
+[[nodiscard]] inline input::KeyboardLayout const& xkbCharacterizationLayout()
+{
+    static constexpr auto ActiveRows =
+        std::array { input::FixedXkbKey { .keycode = 12, .group = 0, .keysym = 0x33 } };
+    static constexpr auto UsBaseRows =
+        std::array { input::FixedXkbKey { .keycode = 54, .group = 0, .keysym = 0x63 } };
+    static auto const layout = input::makeXkbKeyboardLayout(
+        { .active = input::makeFixedXkbKeymap(ActiveRows), .usBase = input::makeFixedXkbKeymap(UsBaseRows) });
+    return *layout;
+}
 
 /// The table. Rows of the three platform kinds, in one list; a test runs those of its own kind.
 /// @return The rows, in a stable order, valid for the life of the program.
@@ -219,6 +238,18 @@ namespace keybits
               .nativeScanCode = 12 },
             "\033[51;2u",
             KeyEncoding::KittyReportAll);
+        // #2435: the key labelled С on a Ukrainian layout is where a US keyboard has C (keycode 54), so its
+        // base layout key is 'c' (99) -- the field that lets an application read Ctrl+С as Ctrl+C. The
+        // event is the issue's report; the keymap behind the Xkb rows names keycode 54 as the US C key.
+        add("xkb: Ctrl+Cyrillic letter under kitty alternate keys (#2435)",
+            Xkb,
+            { .qtKey = 0x0421,
+              .text = U"\u0441",
+              .qtModifiers = Ctrl,
+              .nativeVirtualKey = 0x06d3,
+              .nativeScanCode = 54 },
+            "\033[1089::99;5u",
+            KeyEncoding::KittyAlternateKeys);
         // }}}
 
         // {{{ Win32. nativeVirtualKey is a VK code; nativeModifiers carries the live lock state, so
@@ -316,6 +347,19 @@ namespace keybits
             .encoding = KeyEncoding::KittyReportAll,
             .event = { .qtKey = 0x0416, .text = U"ж", .nativeVirtualKey = 0xba },
             .expectedPty = "\033[1078u",
+            .layout = KeyLayoutFixture::Russian });
+        // #2435 on Windows: VK_A on a Russian layout types 'ф', and its scan code (0x1E) is where a US
+        // keyboard has A, so the base layout key is 'a' (97).
+        table.push_back(KeyCharacterizationRow {
+            .name = "win32: Ctrl+Cyrillic letter on a Russian layout under kitty alternate keys (#2435)",
+            .kind = Win32,
+            .encoding = KeyEncoding::KittyAlternateKeys,
+            .event = { .qtKey = 0x0424,
+                       .text = U"\u0444",
+                       .qtModifiers = Ctrl,
+                       .nativeVirtualKey = 0x41,
+                       .nativeScanCode = 0x1E },
+            .expectedPty = "\033[1092::97;5u",
             .layout = KeyLayoutFixture::Russian });
         add("win32: AltGr [ under win32-input-mode (#2127)",
             Win32,

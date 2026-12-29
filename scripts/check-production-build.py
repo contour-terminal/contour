@@ -7,7 +7,8 @@ a toolchain that ignores it) or leak into a dependency, and the binary is the on
 certain. This gate reads two things the build leaves behind:
 
 * `compile_commands.json`: every first-party translation unit carries each flag in the manifest's
-  `compile_flags`; no third-party translation unit carries one.
+  `compile_flags`; no third-party translation unit carries one. The targets in `targets_without_ipo` (test
+  programs too large to optimize as a whole) carry all but the `ipo_flags`, and none of those.
 * the linked binary: the PE load-config / ELF dynamic section shows the hardening is really there, found
   by one probe command per format. A Mach-O binary has no row (its only ones were about debug symbols,
   which no build publishes any more), so on macOS only the compile database is checked.
@@ -79,6 +80,12 @@ def entry_path(entry: dict) -> str:
     return normalize(file)
 
 
+def target_of(entry: dict) -> str | None:
+    """The CMake target a translation unit is compiled for, read from its object file's path."""
+    match = re.search(r"(?:^|/)CMakeFiles/([^/]+)\.dir/", entry.get("output", "").replace("\\", "/"))
+    return match.group(1) if match else None
+
+
 def is_under_roots(path: str, directories: list[str], manifest: dict) -> bool:
     """Whether a normalized path lies under one of @p directories, relative to the source or binary directory."""
     roots = [normalize(manifest["source_dir"]), normalize(manifest["binary_dir"])]
@@ -102,6 +109,8 @@ def compile_command_problems(entries: list[dict], manifest: dict) -> list[str]:
 def check_compile_commands(entries: list[dict], manifest: dict) -> tuple[list[str], int, int]:
     """Returns the problems of the compile database and its first-party and third-party translation unit counts."""
     wanted = manifest["compile_flags"]
+    ipo_flags = set(manifest["ipo_flags"])
+    targets_without_ipo = set(manifest["targets_without_ipo"])
     first = third = 0
     # (what is wrong, flag) -> [translation unit count, first offender]: a whole tree missing one flag
     # is one finding, not one line per translation unit.
@@ -120,8 +129,12 @@ def check_compile_commands(entries: list[dict], manifest: dict) -> tuple[list[st
         tokens = set(command_tokens(entry))
         if kind == "first":
             first += 1
+            without = ipo_flags if target_of(entry) in targets_without_ipo else set()
             for flag in wanted:
-                if flag not in tokens:
+                if flag in without:
+                    if flag in tokens:
+                        note("translation units of targets_without_ipo carry", flag, entry["file"])
+                elif flag not in tokens:
                     note("first-party translation units lack", flag, entry["file"])
         else:
             third += 1
@@ -154,16 +167,23 @@ def self_test() -> int:
         "format": "pe", "source_dir": "/w/contour", "binary_dir": "/w/contour/out/b",
         "first_party_dirs": ["src", "examples"], "third_party_dirs": ["_deps", "vendor"],
         "compile_flags": ["/GL", "/guard:cf"], "tool": "/x/dumpbin",
+        "ipo_flags": ["/GL"], "targets_without_ipo": ["big_test"],
     }
 
-    def tu(file: str, *flags: str) -> dict:
-        return {"directory": "/w/contour/out/b", "file": file, "command": "cl " + " ".join(flags) + " /c " + file}
+    def tu(file: str, *flags: str, target: str = "lib") -> dict:
+        return {"directory": "/w/contour/out/b", "file": file, "command": "cl " + " ".join(flags) + " /c " + file,
+                "output": f"src\\CMakeFiles\\{target}.dir\\a.cpp.obj"}
 
     own = tu("/w/contour/src/a.cpp", "/GL", "/guard:cf")
     dep = tu("/w/contour/out/b/_deps/x/b.cpp", "/O2")
     compile_cases = {
         "all flags, clean dependency": ([own, dep], 0),
         "first-party without /GL": ([tu("/w/contour/src/a.cpp", "/guard:cf"), dep], 1),
+        "large test without /GL": ([own, tu("/w/contour/src/t.cpp", "/guard:cf", target="big_test"), dep], 0),
+        "large test with /GL": ([own, tu("/w/contour/src/t.cpp", "/GL", "/guard:cf", target="big_test"), dep], 1),
+        "large test without /guard:cf": ([own, tu("/w/contour/src/t.cpp", target="big_test"), dep], 1),
+        "a target whose name only starts like it": ([tu("/w/contour/src/t.cpp", "/guard:cf", target="big_test_2"),
+                                                     dep], 1),
         "third-party with /guard:cf": ([own, tu("/w/contour/vendor/c.cpp", "/guard:cf")], 1),
         "no third-party entry": ([own], 1),
         "generated moc source": ([tu("/w/contour/out/b/src/contour/x_autogen/mocs_compilation.cpp", "/GL", "/guard:cf"),

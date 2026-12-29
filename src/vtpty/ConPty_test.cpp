@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <vtpty/ConPty.hpp>
+#include <vtpty/DirectoryHandle.hpp>
+#include <vtpty/MockPty.hpp>
 #include <vtpty/Process.hpp>
 #include <vtpty/ProcessPlacement.hpp>
+#include <vtpty/PtyAdoption.hpp>
 #include <vtpty/test/HandoverSupport.hpp>
 #include <vtpty/test/NonAsciiSample.hpp>
 #include <vtpty/test/ProcessTesting.hpp>
 #include <vtpty/test/PtyReading.hpp>
 #ifdef _WIN32
     #include <vtpty/Win32Handle.hpp>
+    #include <vtpty/Win32HeldSpawn.hpp>
+    #include <vtpty/testing/Junction.hpp>
 #endif
 
 #include <crispy/BufferObject.hpp>
@@ -24,6 +29,7 @@
 #include <gsl/gsl>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <array>
@@ -35,6 +41,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <format>
+#include <fstream>
 #include <future>
 #include <memory>
 #include <optional>
@@ -110,6 +117,7 @@ std::string runProbe(vtpty::Process::ExecInfo const& exec = execInfo(core::pathT
     auto const endChild =
         gsl::finally([&process] { process.terminate(vtpty::Process::TerminationHint::Normal); });
 
+    INFO("start failure: " << (started.has_value() ? std::string {} : started.error().detail));
     REQUIRE(started.has_value());
     // The probe itself, not the login shell a failed spawn falls back to.
     REQUIRE(started->diagnostic.empty());
@@ -537,7 +545,7 @@ TEST_CASE("ConPty.closedProcessIsNotHeldUpByItsChild", "[vtpty][conpty]")
     auto process = std::optional<vtpty::Process> {};
     process.emplace(execInfo(core::pathToUtf8(probeProgram()), { "--linger-on-close" }),
                     vtpty::createPty(pageSize(80, 24), std::nullopt),
-                    /*escapeSandbox=*/false,
+                    vtpty::SandboxEscape::Contained,
                     std::make_shared<vtpty::NoPlacement>());
     REQUIRE(process->start().has_value());
     readProbeOutput(*process); // the probe is up, and lingers once closed
@@ -673,6 +681,8 @@ TEST_CASE("ConPty.childReceivesItsProgramPathAndArgumentsIntact", "[vtpty][conpt
     // Not read as a command line either, which would split it at the same space: it names a program.
     auto const output = runProbe(execInfo(core::pathToUtf8(program), arguments));
     CHECK(printedArguments(output) == arguments);
+    // The program it ran is the one it was given, by the path it was given.
+    CHECK(printedFields(output, "module") == std::vector<std::string> { core::pathToUtf8(program) });
 }
 
 // A program configured as a whole command line still runs -- a `shell:` setting "wsl.exe -d Ubuntu",
@@ -826,6 +836,641 @@ TEST_CASE("ConPty.childIsFoundOnThePathConfiguredForIt", "[vtpty][conpty]")
     exec.env = { { "Path", core::pathToUtf8(directory.path()) } }; // spelled as Windows spells it
     auto const output = runProbe(exec);
     CHECK(printedArguments(output) == std::vector<std::string> { "found" });
+}
+
+namespace
+{
+
+/// @return The directory at @p path, held open by the native opener.
+std::shared_ptr<vtpty::DirectoryHandle const> hold(std::filesystem::path const& path)
+{
+    auto opened = vtpty::nativeDirectoryOpener().open(core::pathToUtf8(path));
+    REQUIRE(opened.has_value());
+    return std::make_shared<vtpty::DirectoryHandle const>(std::move(*opened));
+}
+
+/// How to run @p probeCopy, by its name alone, in the directory @p work held open: the program is found on a
+/// PATH of the copy's own directory alone, as an agent is found on the PATH a pane gives it.
+/// @param probeCopy A copy of the probe, in a directory of its own.
+/// @param work The directory to start it in.
+/// @param arguments What to pass it.
+vtpty::Process::ExecInfo heldExec(std::filesystem::path const& probeCopy,
+                                  std::filesystem::path const& work,
+                                  std::vector<std::string> arguments = {})
+{
+    auto exec = execInfo(core::pathToUtf8(probeCopy.stem()), std::move(arguments));
+    exec.env = { { "Path", core::pathToUtf8(probeCopy.parent_path()) } };
+    exec.workingDirectory = work;
+    exec.directory = hold(work);
+    return exec;
+}
+
+/// A directory to hold, `work`, beside `bin`, which holds a copy of the probe.
+struct HeldProbe
+{
+    core::testing::ScopedTempDir directory { "contour-conpty-held" };
+    std::filesystem::path work = directory.path() / "work";
+    std::filesystem::path bin = directory.path() / "bin";
+    std::filesystem::path probe = probeCopiedInto(bin);
+
+    HeldProbe() { std::filesystem::create_directories(work); }
+};
+
+/// Starts @p exec, expecting it to start nothing.
+/// @param error The error the refusal carries: a spawn failure unless the directory is gone.
+/// @return The detail of the failure.
+std::string refusedStart(vtpty::Process::ExecInfo const& exec,
+                         vtpty::StartError error = vtpty::StartError::SpawnFailed)
+{
+    auto process = vtpty::testing::unplacedProcess(exec, pageSize(80, 24));
+    auto const started = process.start();
+    // Ended on the way out should it have started after all -- the program, or a login shell fallen back to.
+    auto const endChild =
+        gsl::finally([&process] { process.terminate(vtpty::Process::TerminationHint::Normal); });
+    REQUIRE_FALSE(started.has_value());
+    CHECK(started.error().error == error);
+    CHECK_FALSE(process.alive());
+    return started.error().detail;
+}
+
+} // namespace
+
+// A child given a directory held open starts there, at the path the handle was read as, and runs the program
+// found on its own PATH: no ladder rung was taken.
+TEST_CASE("ConPty.childStartsInItsHeldDirectory", "[vtpty][conpty][held]")
+{
+    auto const fixture = HeldProbe {};
+    auto const exec = heldExec(fixture.probe, fixture.work, { "held" });
+
+    auto const output = runProbe(exec);
+    CHECK(printedArguments(output) == std::vector<std::string> { "held" });
+    CHECK(printedFields(output, "directory") == std::vector { exec.directory->resolvedPath() });
+    CHECK(printedFields(output, "module") == std::vector { core::pathToUtf8(fixture.probe) });
+}
+
+// A worktree is the agent's to write: a program put in it, or beneath it, under the agent's name is never the
+// one started -- not by an empty, a `.`, a relative or a drive-relative PATH entry, which all name the
+// directory the child starts in, or one beneath it.
+TEST_CASE("ConPty.aProgramPlantedInAHeldDirectoryIsNeverFoundOnThePath", "[vtpty][conpty][held]")
+{
+    auto const fixture = HeldProbe {};
+    std::ignore = probeCopiedInto(fixture.work);
+    std::ignore = probeCopiedInto(fixture.work / "bin");
+    // Only the entries before bin are generated: a generator's values are made once, and each run of the case
+    // has a temporary directory of its own.
+    auto const before = GENERATE(as<std::string> {}, ";", ".;", "bin;", "C:;");
+    auto const path = before + core::pathToUtf8(fixture.bin);
+    INFO("Path: " << path);
+
+    auto exec = heldExec(fixture.probe, fixture.work);
+    exec.env = { { "Path", path } };
+    auto const output = runProbe(exec);
+    CHECK(printedFields(output, "module") == std::vector { core::pathToUtf8(fixture.probe) });
+}
+
+// Only an .exe starts in a held directory: a batch file would run through cmd.exe, which reads its command
+// line by rules of its own. Neither named bare nor with its extension is it run -- nor is a login shell
+// instead.
+TEST_CASE("ConPty.aBatchFileIsNeverRunInAHeldDirectory", "[vtpty][conpty][held]")
+{
+    auto const fixture = HeldProbe {};
+    auto const marker = fixture.directory.path() / "marker";
+    {
+        auto script = std::ofstream { fixture.bin / "tool.cmd" };
+        script << std::format("@echo ran> \"{}\"\r\n", marker.string());
+    }
+    auto const program = GENERATE(std::string { "tool" }, std::string { "tool.cmd" });
+    INFO("program: " << program);
+
+    auto exec = heldExec(fixture.probe, fixture.work);
+    exec.program = program;
+    CHECK(refusedStart(exec).contains(std::format("\"{}\"", program)));
+    std::this_thread::sleep_for(
+        std::chrono::milliseconds { 500 }); // past what a batch file would take to run
+    CHECK_FALSE(std::filesystem::exists(marker));
+}
+
+// A program not found is a spawn that failed: a held directory is entered by the program asked for, or not at
+// all -- a PowerShell in the worktree where an agent was expected would be a fallback no one asked for.
+TEST_CASE("ConPty.aMissingProgramInAHeldDirectoryDoesNotFallBack", "[vtpty][conpty][held]")
+{
+    auto const fixture = HeldProbe {};
+    auto exec = heldExec(fixture.probe, fixture.work);
+    exec.program = "contour-no-such-program";
+    CHECK(refusedStart(exec) == R"(The program "contour-no-such-program" was not found.)");
+}
+
+// A program found but not created -- here no image Windows can load -- fails the spawn after its
+// pseudoconsole was started: that is closed with it, for a started one with no program on it would read
+// nothing forever, and nothing would ever close it, leaving its pane open and empty.
+TEST_CASE("ConPty.aProgramNotCreatedInAHeldDirectoryClosesItsPseudoconsole", "[vtpty][conpty][held]")
+{
+    auto const fixture = HeldProbe {};
+    {
+        auto image = std::ofstream { fixture.bin / "tool.exe", std::ios::binary };
+        image << "MZ";
+    }
+    auto exec = heldExec(fixture.probe, fixture.work);
+    exec.program = "tool";
+
+    auto process = vtpty::testing::unplacedProcess(exec, pageSize(80, 24));
+    auto const started = process.start();
+    REQUIRE_FALSE(started.has_value());
+    CHECK(started.error().error == vtpty::StartError::SpawnFailed);
+    CHECK(started.error().detail.starts_with("Could not create process."));
+    CHECK(process.pty().isClosed());
+}
+
+// A spawn refused after its pseudoconsole started -- here for an environment that is not UTF-8 -- closes it:
+// a started one with no program on it would read nothing forever, and its pane would stay open and empty.
+TEST_CASE("ConPty.aStartRefusedAfterItsPseudoconsoleStartedClosesIt", "[vtpty][conpty]")
+{
+    auto exec = execInfo("cmd.exe", { "/c", "exit" });
+    exec.env = { { "CONTOUR_NOT_UTF8", "\xFF" } };
+    auto process = vtpty::testing::unplacedProcess(exec, pageSize(80, 24));
+    auto const started = process.start();
+    REQUIRE_FALSE(started.has_value());
+    CHECK(started.error().error == vtpty::StartError::SpawnFailed);
+    CHECK(process.pty().isClosed());
+}
+
+// CreateProcessW takes the directory by path: a held directory renamed away, and another put at its name, is
+// refused rather than the other entered.
+TEST_CASE("ConPty.aHeldDirectoryReplacedAtItsNameStartsNothing", "[vtpty][conpty][held]")
+{
+    auto const fixture = HeldProbe {};
+    auto const exec = heldExec(fixture.probe, fixture.work);
+    std::filesystem::rename(fixture.work, fixture.directory.path() / "work.old");
+
+    SECTION("by a directory")
+    {
+        std::filesystem::create_directories(fixture.work);
+    }
+    SECTION("by a junction to another directory")
+    {
+        auto const elsewhere = fixture.directory.path() / "elsewhere";
+        std::filesystem::create_directories(elsewhere);
+        REQUIRE(vtpty::testing::createJunction(fixture.work, elsewhere).has_value());
+    }
+
+    CHECK(refusedStart(exec, vtpty::StartError::DirectoryMissing)
+          == std::format(R"(The directory "{}" is no longer the one that was opened.)",
+                         exec.directory->resolvedPath()));
+}
+
+// A held directory that is gone, or a handle that holds none, has no directory to start in.
+TEST_CASE("ConPty.aRemovedOrUnbackedHeldDirectoryStartsNothing", "[vtpty][conpty][held]")
+{
+    auto const fixture = HeldProbe {};
+    auto exec = heldExec(fixture.probe, fixture.work);
+
+    SECTION("removed")
+    {
+        std::filesystem::remove(fixture.work);
+        CHECK(refusedStart(exec, vtpty::StartError::DirectoryMissing)
+              == std::format(R"(The directory "{}" was removed.)", exec.directory->resolvedPath()));
+    }
+    SECTION("unbacked")
+    {
+        exec.directory = std::make_shared<vtpty::DirectoryHandle const>(
+            vtpty::DirectoryHandle::unbacked(core::pathToUtf8(fixture.work)));
+        CHECK(refusedStart(exec)
+              == std::format(R"(The directory "{}" cannot be entered by its handle here.)",
+                             core::pathToUtf8(fixture.work)));
+    }
+}
+
+// The arguments a program is started with: JSON with double quotes, free text with newlines, backslashes
+// and what cmd.exe would read as its own -- none of which is, for no cmd.exe runs.
+TEST_CASE("ConPty.aProgramsArgumentsReachItExactly", "[vtpty][conpty][held]")
+{
+    auto const fixture = HeldProbe {};
+    auto const arguments = std::vector<std::string> {
+        "--model",       "large",
+        "--identifier",  "0f8b6c1e-3a2d-4c5e-9f7a-1b2c3d4e5f60",
+        "--config",      R"json({"options":{"mode":"strict","allow":["run(git *)"]}})json",
+        "--note",        "line one\nline \"two\" with \\ and %PATH% & | ^ <>",
+        "größer – 日本",
+    };
+
+    auto const output = runProbe(heldExec(fixture.probe, fixture.work, arguments));
+    CHECK(printedArguments(output) == arguments);
+}
+
+// A command line longer than CreateProcessW takes is refused, never cut short to one that fits.
+TEST_CASE("ConPty.anOverlongCommandLineInAHeldDirectoryStartsNothing", "[vtpty][conpty][held]")
+{
+    auto const fixture = HeldProbe {};
+    auto const detail = refusedStart(heldExec(fixture.probe, fixture.work, { std::string(33'000, 'x') }));
+    CHECK(detail.contains("command line"));
+}
+
+// As childIsHandedTheEnvironmentBuiltForIt, for a child in a held directory.
+TEST_CASE("ConPty.aHeldDirectoryChildIsHandedTheEnvironmentBuiltForIt", "[vtpty][conpty][held]")
+{
+    auto const fixture = HeldProbe {};
+    auto const inherited = core::testing::ScopedEnv { "CONTOUR_PROBE_INHERITED", "kept" };
+    auto const dropped = core::testing::ScopedEnv { "CONTOUR_PROBE_DROPPED", "lost" };
+    auto exec = heldExec(fixture.probe, fixture.work);
+    exec.env.emplace("CONTOUR_PROBE_SET", "configured");
+    exec.removedEnvironment = { "contour_probe_dropped" };
+
+    auto const output = runProbe(exec);
+    CHECK(printedFields(output, "environment")
+          == std::vector<std::string> { "CONTOUR_PROBE_INHERITED=kept", "CONTOUR_PROBE_SET=configured" });
+}
+
+// A child in a held directory inherits nothing of the daemon's but its console: not even a handle the daemon
+// made inheritable for a child of its own, as StdioChild does its pipes. Its read end sees the pipe broken
+// once the one write end is closed here -- which it would not, were a copy of it held by the running child.
+TEST_CASE("ConPty.anInheritableHandleOfTheDaemonDoesNotReachAHeldDirectoryChild", "[vtpty][conpty][held]")
+{
+    auto const fixture = HeldProbe {};
+    auto inheritable = SECURITY_ATTRIBUTES { .nLength = sizeof(SECURITY_ATTRIBUTES),
+                                             .lpSecurityDescriptor = nullptr,
+                                             .bInheritHandle = TRUE };
+    auto readEnd = HANDLE {};
+    auto writeEnd = HANDLE {};
+    REQUIRE(CreatePipe(&readEnd, &writeEnd, &inheritable, 0));
+    auto const closeEnds = gsl::finally([&] {
+        if (writeEnd != nullptr)
+            CloseHandle(writeEnd);
+        CloseHandle(readEnd);
+    });
+
+    auto process = vtpty::testing::unplacedProcess(
+        heldExec(fixture.probe, fixture.work, { "--linger-on-close" }), pageSize(80, 24));
+    auto const started = process.start();
+    auto const endChild =
+        gsl::finally([&process] { process.terminate(vtpty::Process::TerminationHint::Normal); });
+    REQUIRE(started.has_value());
+    readProbeOutput(process); // the probe is up, and stays
+
+    CloseHandle(std::exchange(writeEnd, nullptr));
+    auto available = DWORD {};
+    auto const peeked = PeekNamedPipe(readEnd, nullptr, 0, nullptr, &available, nullptr);
+    auto const error = GetLastError();
+    CHECK(peeked == FALSE);
+    CHECK(error == ERROR_BROKEN_PIPE);
+    CHECK(process.alive());
+}
+
+namespace
+{
+
+/// How long isDead() waits for a process to end.
+constexpr auto DeathWait = std::chrono::seconds { 10 };
+
+/// How long a test waits for a pid file the probe writes.
+constexpr auto PidWait = std::chrono::seconds { 30 };
+
+/// @return Whether the process @p pid has ended, waiting at most @p timeout for it to. One that cannot be
+///         opened is gone.
+[[nodiscard]] bool isDead(DWORD pid, std::chrono::milliseconds timeout = DeathWait)
+{
+    auto* const process = OpenProcess(SYNCHRONIZE, FALSE, pid);
+    if (process == nullptr)
+        return true;
+    auto const waited = WaitForSingleObject(process, static_cast<DWORD>(timeout.count()));
+    CloseHandle(process);
+    return waited == WAIT_OBJECT_0;
+}
+
+/// @return Whether the process @p pid still runs.
+[[nodiscard]] bool isAlive(DWORD pid)
+{
+    return !isDead(pid, std::chrono::milliseconds { 0 });
+}
+
+/// Ends @p process, if it still runs, and waits for it to have ended.
+/// @param process Open for PROCESS_TERMINATE and SYNCHRONIZE.
+void endProcess(HANDLE process)
+{
+    TerminateProcess(process, 1);
+    WaitForSingleObject(process, static_cast<DWORD>(std::chrono::milliseconds { DeathWait }.count()));
+}
+
+/// A process tree in a held directory: process_runner_probe, copied into `bin`, started on a pseudoconsole in
+/// `work` held open; the files the leader and a grandchild write their pids to. Whatever it learned the pid
+/// of is opened at once, and ended on the way out through that handle, whatever the test did: never by its
+/// pid, which a process gone meanwhile may have handed on.
+struct HeldTree
+{
+    core::testing::ScopedTempDir directory { "contour-conpty-tree" };
+    std::filesystem::path work = directory.path() / "work";
+    std::filesystem::path probe =
+        programCopiedInto(std::filesystem::path { VTPTY_PROCESS_RUNNER_PROBE }, directory.path() / "bin");
+    std::filesystem::path leaderFile = directory.path() / "leader";
+    std::filesystem::path grandchildFile = directory.path() / "grandchild";
+    std::vector<vtpty::UniqueHandle> seen {}; ///< What awaitPid() learned of, open to be ended.
+
+    HeldTree() { std::filesystem::create_directories(work); }
+    HeldTree(HeldTree const&) = delete;
+    HeldTree(HeldTree&&) = delete;
+    HeldTree& operator=(HeldTree const&) = delete;
+    HeldTree& operator=(HeldTree&&) = delete;
+    ~HeldTree() { endAll(); }
+
+    /// Starts the probe with @p verbs.
+    /// @return The started process.
+    [[nodiscard]] std::unique_ptr<vtpty::Process> start(std::vector<std::string> verbs) const
+    {
+        auto process = std::make_unique<vtpty::Process>(heldExec(probe, work, std::move(verbs)),
+                                                        std::make_unique<ConPty>(pageSize(80, 24)),
+                                                        vtpty::SandboxEscape::Contained,
+                                                        std::make_shared<vtpty::NoPlacement>());
+        auto const started = process->start();
+        INFO("start failure: " << (started.has_value() ? std::string {} : started.error().detail));
+        REQUIRE(started.has_value());
+        return process;
+    }
+
+    /// Starts a leader that starts a grandchild detached from every console, and both sleep.
+    /// @return The started leader.
+    [[nodiscard]] std::unique_ptr<vtpty::Process> startDetachedTree() const
+    {
+        return start({ "spawn-detached",
+                       core::pathToUtf8(grandchildFile),
+                       "sleep",
+                       "600000",
+                       "--",
+                       "pid",
+                       core::pathToUtf8(leaderFile),
+                       "sleep",
+                       "600000" });
+    }
+
+    /// @return The pid the probe wrote to @p file, once it has; its process opened, to be ended on the way
+    /// out.
+    [[nodiscard]] DWORD awaitPid(std::filesystem::path const& file)
+    {
+        auto const read = [&file] {
+            auto pid = DWORD { 0 };
+            auto stream = std::ifstream { file };
+            stream >> pid;
+            return pid;
+        };
+        auto const deadline = std::chrono::steady_clock::now() + PidWait;
+        auto pid = read();
+        while (pid == 0 && std::chrono::steady_clock::now() < deadline)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds { 20 });
+            pid = read();
+        }
+        REQUIRE(pid != 0);
+        // Null for one that is gone already, with nothing left to end.
+        if (auto process = vtpty::UniqueHandle { OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid) };
+            process.valid())
+            seen.push_back(std::move(process));
+        return pid;
+    }
+
+    /// Ends every process whose pid it learned, and lets go of it.
+    void endAll()
+    {
+        for (auto const& process: std::exchange(seen, {}))
+            endProcess(process.get());
+    }
+
+  private:
+    /// Copies @p program into @p directory, which it creates.
+    /// @return The copy.
+    static std::filesystem::path programCopiedInto(std::filesystem::path const& program,
+                                                   std::filesystem::path const& directory)
+    {
+        std::filesystem::create_directories(directory);
+        auto copy = directory / program.filename();
+        std::filesystem::copy_file(program, copy);
+        return copy;
+    }
+};
+
+/// @return Whether @p handle is inherited by a child created to inherit handles.
+[[nodiscard]] bool isInheritable(HANDLE handle)
+{
+    auto flags = DWORD {};
+    REQUIRE(GetHandleInformation(handle, &flags) != FALSE);
+    return (flags & HANDLE_FLAG_INHERIT) != 0;
+}
+
+} // namespace
+
+// Windows has no hangup to send: ending a held-directory child ends its whole job, which holds what it
+// started -- even a grandchild detached from every console, which no console close reaches.
+TEST_CASE("ConPty.terminatingAHeldDirectoryChildEndsItsTree", "[vtpty][conpty][held]")
+{
+    auto tree = HeldTree {};
+    auto process = tree.startDetachedTree();
+    auto const cleanup = gsl::finally([&] {
+        process->terminate(vtpty::Process::TerminationHint::Normal);
+        tree.endAll();
+    });
+    auto const grandchild = tree.awaitPid(tree.grandchildFile);
+    auto const leader = tree.awaitPid(tree.leaderFile);
+
+    process->terminate(vtpty::Process::TerminationHint::Normal);
+    CHECK(isDead(leader));
+    CHECK(isDead(grandchild));
+}
+
+// A leader that exited leaves its tree all the same: what it started is still its job's to end.
+TEST_CASE("ConPty.terminatingAHeldDirectoryChildWhoseLeaderExitedEndsItsTree", "[vtpty][conpty][held]")
+{
+    auto tree = HeldTree {};
+    auto process = tree.start({ "spawn-detached",
+                                core::pathToUtf8(tree.grandchildFile),
+                                "sleep",
+                                "600000",
+                                "--",
+                                "pid",
+                                core::pathToUtf8(tree.leaderFile) });
+    auto const cleanup = gsl::finally([&] {
+        process->terminate(vtpty::Process::TerminationHint::Normal);
+        tree.endAll();
+    });
+    auto const grandchild = tree.awaitPid(tree.grandchildFile);
+    auto const leader = tree.awaitPid(tree.leaderFile);
+    REQUIRE(isDead(leader));
+    REQUIRE(isAlive(grandchild));
+
+    process->terminate(vtpty::Process::TerminationHint::Normal);
+    CHECK(isDead(grandchild));
+}
+
+// Closing a pane closes its console; the agent is given the console-close grace to handle that, and then what
+// it left behind ends with its job -- without the Process that is freed waiting for any of it.
+TEST_CASE("ConPty.closingTheConsoleOfAHeldDirectoryChildEndsADetachedGrandchild", "[vtpty][conpty][held]")
+{
+    auto tree = HeldTree {};
+    auto process = tree.startDetachedTree();
+    auto const cleanup = gsl::finally([&] {
+        if (process)
+            process->terminate(vtpty::Process::TerminationHint::Normal);
+        tree.endAll();
+    });
+    auto const grandchild = tree.awaitPid(tree.grandchildFile);
+    std::ignore = tree.awaitPid(tree.leaderFile);
+
+    process->close();
+    auto const freeing = std::chrono::steady_clock::now();
+    process.reset();
+    CHECK(std::chrono::steady_clock::now() - freeing < vtpty::ConsoleCloseGrace);
+    CHECK(isDead(grandchild, vtpty::ConsoleCloseGrace + std::chrono::seconds { 5 }));
+}
+
+// What ~Process leaves behind for a leader still running on its closed console: its job, closed once the
+// grace has passed. A leader that stays -- one that ignores the close, or here one whose console is still
+// open -- keeps its tree for the grace, and no longer.
+TEST_CASE("ConPty.aDeferredJobCloseGivesALeaderThatStaysTheGrace", "[vtpty][conpty][held]")
+{
+    auto tree = HeldTree {};
+    auto process = tree.startDetachedTree();
+    auto child = std::optional<vtpty::AdoptedChild> {};
+    auto const cleanup = gsl::finally([&] {
+        if (child)
+            vtpty::releaseUnadopted(*child);
+        tree.endAll();
+    });
+    auto const grandchild = tree.awaitPid(tree.grandchildFile);
+    auto const leader = tree.awaitPid(tree.leaderFile);
+    child = process->releaseChild();
+    REQUIRE(child.has_value());
+    REQUIRE_FALSE(child->job.isNone());
+
+    constexpr auto Grace = std::chrono::seconds { 5 };
+    auto const deferred = std::chrono::steady_clock::now();
+    vtpty::closeJobAfter(vtpty::UniqueHandle { std::exchange(child->job, {}).native() },
+                         vtpty::UniqueHandle { std::exchange(child->processHandle, {}).native() },
+                         Grace);
+
+    std::this_thread::sleep_until(deferred + std::chrono::seconds { 1 });
+    CHECK(isAlive(leader));
+    CHECK(isAlive(grandchild));
+    CHECK(isDead(grandchild, Grace + std::chrono::seconds { 5 }));
+    CHECK(isDead(leader));
+    CHECK(std::chrono::steady_clock::now() - deferred >= Grace - std::chrono::milliseconds { 50 });
+}
+
+// A leader that exits ends the wait at once: what it left behind ends with its job then, not at the grace.
+TEST_CASE("ConPty.aDeferredJobCloseEndsTheTreeOnceItsLeaderExits", "[vtpty][conpty][held]")
+{
+    auto tree = HeldTree {};
+    auto process = tree.start({ "spawn-detached",
+                                core::pathToUtf8(tree.grandchildFile),
+                                "sleep",
+                                "600000",
+                                "--",
+                                "pid",
+                                core::pathToUtf8(tree.leaderFile) });
+    auto child = std::optional<vtpty::AdoptedChild> {};
+    auto const cleanup = gsl::finally([&] {
+        if (child)
+            vtpty::releaseUnadopted(*child);
+        tree.endAll();
+    });
+    auto const grandchild = tree.awaitPid(tree.grandchildFile);
+    auto const leader = tree.awaitPid(tree.leaderFile);
+    REQUIRE(isDead(leader));
+    child = process->releaseChild();
+    REQUIRE(child.has_value());
+    REQUIRE_FALSE(child->job.isNone());
+    REQUIRE(isAlive(grandchild));
+
+    constexpr auto Grace = std::chrono::minutes { 10 };
+    vtpty::closeJobAfter(vtpty::UniqueHandle { std::exchange(child->job, {}).native() },
+                         vtpty::UniqueHandle { std::exchange(child->processHandle, {}).native() },
+                         Grace);
+    CHECK(isDead(grandchild));
+}
+
+// The daemon dying in any way closes every handle it held: the job's last among them, which ends the tree.
+TEST_CASE("ConPty.theLastHandleOfTheJobEndsTheTree", "[vtpty][conpty][held]")
+{
+    auto tree = HeldTree {};
+    auto process = tree.startDetachedTree();
+    auto child = std::optional<vtpty::AdoptedChild> {};
+    auto const cleanup = gsl::finally([&] {
+        if (child)
+            vtpty::releaseUnadopted(*child);
+        process->terminate(vtpty::Process::TerminationHint::Normal);
+        tree.endAll();
+    });
+    auto const grandchild = tree.awaitPid(tree.grandchildFile);
+    std::ignore = tree.awaitPid(tree.leaderFile);
+
+    child = process->releaseChild();
+    REQUIRE(child.has_value());
+    REQUIRE_FALSE(child->job.isNone());
+    CHECK_FALSE(isInheritable(child->job.native()));
+    CHECK(isAlive(grandchild));
+
+    CloseHandle(std::exchange(child->job, vtpty::CrossingHandle {}).native());
+    CHECK(isDead(grandchild));
+}
+
+// A child given up is no longer its Process's to end: terminate() leaves it, and its tree, running.
+TEST_CASE("ConPty.terminateAfterReleaseDoesNotEndTheChild", "[vtpty][conpty][held]")
+{
+    auto tree = HeldTree {};
+    auto process = tree.startDetachedTree();
+    auto child = std::optional<vtpty::AdoptedChild> {};
+    auto const cleanup = gsl::finally([&] {
+        if (child)
+            vtpty::releaseUnadopted(*child);
+        tree.endAll();
+    });
+    auto const grandchild = tree.awaitPid(tree.grandchildFile);
+    auto const leader = tree.awaitPid(tree.leaderFile);
+
+    child = process->releaseChild();
+    REQUIRE(child.has_value());
+    process->terminate(vtpty::Process::TerminationHint::Normal);
+    CHECK_FALSE(isDead(leader, std::chrono::seconds { 1 }));
+    CHECK(isAlive(grandchild));
+}
+
+// A user's shell runs in no job: a `code .` or `explorer .` it starts must outlive its tab.
+TEST_CASE("ConPty.aUsersShellRunsInNoJob", "[vtpty][conpty]")
+{
+    auto process =
+        vtpty::testing::unplacedProcess(execInfo(core::pathToUtf8(probeProgram())), pageSize(80, 24));
+    REQUIRE(process.start().has_value());
+    auto const endChild =
+        gsl::finally([&process] { process.terminate(vtpty::Process::TerminationHint::Normal); });
+
+    auto const child = process.handoverChild();
+    REQUIRE(child.has_value());
+    CHECK(child->job.isNone());
+    readProbeOutput(process);
+}
+
+// A live upgrade carries the job with the child: the old daemon's Process going does not end the tree, and
+// the adopter's terminate() does.
+TEST_CASE("ConPty.anAdoptedHeldDirectoryChildKeepsItsJob", "[vtpty][conpty][held][handover]")
+{
+    auto tree = HeldTree {};
+    auto process = tree.startDetachedTree();
+    auto child = std::optional<vtpty::AdoptedChild> {};
+    auto const cleanup = gsl::finally([&] {
+        if (child)
+            vtpty::releaseUnadopted(*child);
+        tree.endAll();
+    });
+    auto const grandchild = tree.awaitPid(tree.grandchildFile);
+    std::ignore = tree.awaitPid(tree.leaderFile);
+
+    child = process->releaseChild();
+    REQUIRE(child.has_value());
+    REQUIRE_FALSE(child->job.isNone());
+    process.reset(); // its console closes, as the old daemon's do
+    std::this_thread::sleep_for(std::chrono::seconds { 2 });
+    CHECK(isAlive(grandchild));
+
+    auto adopted = vtpty::Process::adopt(*std::exchange(child, std::nullopt),
+                                         std::make_unique<vtpty::MockPty>(pageSize(80, 24)));
+    REQUIRE(adopted.has_value());
+    (*adopted)->terminate(vtpty::Process::TerminationHint::Normal);
+    CHECK(isDead(grandchild));
 }
 
 // A single word that names no program has no command line to read: the spawn falls back to the login
@@ -1020,9 +1665,20 @@ TEST_CASE("ConPty.adoptedInASecondProcessResizesAndCloses", "[vtpty][conpty][han
     auto process =
         std::make_unique<vtpty::Process>(execInfo(core::pathToUtf8(handoverProbe()), { "program" }),
                                          std::make_unique<ConPty>(pageSize(80, 25)),
-                                         /*escapeSandbox=*/false,
+                                         vtpty::SandboxEscape::Contained,
                                          std::make_shared<vtpty::NoPlacement>());
     REQUIRE(process->start().has_value());
+    // The program, and the process adopting it, are ended on the way out, whatever the test did: a failed run
+    // would otherwise leave either running -- and the program would hold up ~Process, which waits for it.
+    auto const started = process->handoverChild();
+    REQUIRE(started.has_value());
+    auto const program = ownHandleTo(started->processHandle.native());
+    auto adopter = vtpty::UniqueHandle {};
+    auto const endProbes = gsl::finally([&] {
+        for (auto const* const probe: std::array<vtpty::UniqueHandle const*, 2> { &adopter, &program })
+            if (probe->valid())
+                TerminateProcess(probe->get(), 1);
+    });
     auto& pty = static_cast<ConPty&>(process->pty());
     REQUIRE(pty.consoleHost() == vtpty::ConsoleHost::Bundled);
     REQUIRE(awaitOutput(*process, "ready"));
@@ -1042,20 +1698,12 @@ TEST_CASE("ConPty.adoptedInASecondProcessResizesAndCloses", "[vtpty][conpty][han
     for (auto const handle: handles->handles())
         commandLine += std::format(L" {}", handle.value);
     commandLine += std::format(L" {} {} 80 25", child->pid, child->processHandle.value);
-    auto* const adopter = spawnInheriting(std::move(commandLine), inherited);
-    REQUIRE(adopter != nullptr);
+    adopter = vtpty::UniqueHandle { spawnInheriting(std::move(commandLine), inherited) };
+    REQUIRE(adopter.valid());
 
     // This process's own handles go, as the old daemon's go with it: the adopter's are the last.
     auto released = process->releaseChild();
     REQUIRE(released.has_value());
-    auto programProcess = HANDLE {};
-    DuplicateHandle(GetCurrentProcess(),
-                    released->processHandle.native(),
-                    GetCurrentProcess(),
-                    &programProcess,
-                    SYNCHRONIZE,
-                    FALSE,
-                    0);
     CloseHandle(released->processHandle.native());
     auto const ownHandles = pty.releaseHandover();
     REQUIRE(ownHandles.has_value());
@@ -1064,14 +1712,14 @@ TEST_CASE("ConPty.adoptedInASecondProcessResizesAndCloses", "[vtpty][conpty][han
         CloseHandle(handle.native());
     process.reset();
 
-    REQUIRE(WaitForSingleObject(adopter, 30'000) == WAIT_OBJECT_0);
+    // Well past the adopter's own wait for the program's output (vtpty::testing::DefaultReadTimeout), so that
+    // an adopter that gives up says why before the test does.
+    REQUIRE(WaitForSingleObject(adopter.get(), 90'000) == WAIT_OBJECT_0);
     auto exitCode = DWORD {};
-    GetExitCodeProcess(adopter, &exitCode);
-    CloseHandle(adopter);
+    GetExitCodeProcess(adopter.get(), &exitCode);
     // The probe says on stderr what failed; its exit code names the step.
     CHECK(exitCode == 0);
-    CHECK(WaitForSingleObject(programProcess, 10'000) == WAIT_OBJECT_0);
-    CloseHandle(programProcess);
+    CHECK(WaitForSingleObject(program.get(), 10'000) == WAIT_OBJECT_0);
 }
 
 // A live upgrade stops each session's pump, which may be writing to a program that reads nothing: once the

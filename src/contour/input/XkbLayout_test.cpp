@@ -37,7 +37,8 @@ TEST_CASE("the keymap answers the unshifted key, not the shifted one", "[input][
 {
     auto const rows =
         std::array { contour::input::FixedXkbKey { .keycode = 12, .group = 0, .keysym = 0x33 } };
-    auto const layout = contour::input::makeXkbKeyboardLayout(contour::input::makeFixedXkbKeymap(rows));
+    auto const layout =
+        contour::input::makeXkbKeyboardLayout({ .active = contour::input::makeFixedXkbKeymap(rows) });
 
     // Shift+3 reports the keysym XK_numbersign, and the keycode of the key it came from.
     CHECK(layout->unshiftedKeyOf({ .virtualKey = 0x23, .scanCode = 12 }) == U'3');
@@ -49,7 +50,7 @@ TEST_CASE("the keymap answers the unshifted key, not the shifted one", "[input][
 
 TEST_CASE("without a keymap the layout falls back to the keysym table", "[input][xkb]")
 {
-    auto const layout = contour::input::makeXkbKeyboardLayout(nullptr);
+    auto const layout = contour::input::makeXkbKeyboardLayout({});
 
     CHECK(layout->unshiftedKeyOf({ .virtualKey = 0x06C1 }) == U'а');
     CHECK(layout->unshiftedKeyOf({ .virtualKey = 0x0100'0446 }) == U'ц');
@@ -63,7 +64,8 @@ TEST_CASE("the event's group selects the keymap's layout", "[input][xkb]")
         contour::input::FixedXkbKey { .keycode = 12, .group = 0, .keysym = 0x33 },
         contour::input::FixedXkbKey { .keycode = 12, .group = 1, .keysym = 0x06C1 },
     };
-    auto const layout = contour::input::makeXkbKeyboardLayout(contour::input::makeFixedXkbKeymap(rows));
+    auto const layout =
+        contour::input::makeXkbKeyboardLayout({ .active = contour::input::makeFixedXkbKeymap(rows) });
 
     CHECK(layout->unshiftedKeyOf({ .virtualKey = 0x23, .scanCode = 12, .group = 0 }) == U'3');
     CHECK(layout->unshiftedKeyOf({ .virtualKey = 0x23, .scanCode = 12, .group = 1 }) == U'а');
@@ -85,7 +87,8 @@ TEST_CASE("the Xkb platform decodes the group from the event's native state", "[
         contour::input::FixedXkbKey { .keycode = 12, .group = 0, .keysym = 0x33 },
         contour::input::FixedXkbKey { .keycode = 12, .group = 1, .keysym = 0x06C1 },
     };
-    auto const layout = contour::input::makeXkbKeyboardLayout(contour::input::makeFixedXkbKeymap(rows));
+    auto const layout =
+        contour::input::makeXkbKeyboardLayout({ .active = contour::input::makeFixedXkbKeymap(rows) });
     auto const platform = contour::input::makeKeyboardPlatform(KeyboardPlatformKind::Xkb, {}, *layout);
 
     auto event = contour::input::NativeKeyEvent {
@@ -94,4 +97,59 @@ TEST_CASE("the Xkb platform decodes the group from the event's native state", "[
     CHECK(platform->normalize(event).identity.unshiftedKey == U'3');
     event.nativeModifiers = GroupOne;
     CHECK(platform->normalize(event).identity.unshiftedKey == U'а');
+}
+
+TEST_CASE("the US keymap names the base layout key of a keycode, whatever the active layout", "[input][xkb]")
+{
+    // Keycode 54 is the key labelled C on a US keyboard, and С (XK_Cyrillic_es) on a Ukrainian one.
+    auto const active = std::array {
+        contour::input::FixedXkbKey { .keycode = 54, .group = 0, .keysym = 0x63 },
+        contour::input::FixedXkbKey { .keycode = 54, .group = 1, .keysym = 0x06D3 },
+    };
+    auto const usBase =
+        std::array { contour::input::FixedXkbKey { .keycode = 54, .group = 0, .keysym = 0x63 } };
+    auto const layout =
+        contour::input::makeXkbKeyboardLayout({ .active = contour::input::makeFixedXkbKeymap(active),
+                                                .usBase = contour::input::makeFixedXkbKeymap(usBase) });
+
+    auto const cyrillicEs =
+        contour::input::NativeKeyCode { .virtualKey = 0x06D3, .scanCode = 54, .group = 1 };
+    CHECK(layout->unshiftedKeyOf(cyrillicEs) == U'\u0441');
+    CHECK(layout->baseLayoutKeyOf(cyrillicEs) == U'c');
+    CHECK(layout->baseLayoutKeyOf({ .virtualKey = 0x63, .scanCode = 54, .group = 0 }) == U'c');
+    // A keycode the US keymap does not know has no base layout key.
+    CHECK(layout->baseLayoutKeyOf({ .virtualKey = 0xFFBE, .scanCode = 67 }) == 0);
+}
+
+TEST_CASE("without a US keymap there is no base layout key", "[input][xkb]")
+{
+    auto const layout = contour::input::makeXkbKeyboardLayout({});
+    CHECK(layout->baseLayoutKeyOf({ .virtualKey = 0x06D3, .scanCode = 54 }) == 0);
+}
+
+TEST_CASE("without a live keymap, a shifted US keysym is unshifted through the US keymap", "[input][xkb]")
+{
+    using contour::input::ShiftLevel;
+    // The US keymap's number-row 3: '3' unshifted, '#' with Shift. No active keymap, as on Wayland.
+    auto const usBase = std::array {
+        contour::input::FixedXkbKey { .keycode = 12, .group = 0, .keysym = 0x33 },
+        contour::input::FixedXkbKey {
+            .keycode = 12, .group = 0, .keysym = 0x23, .level = ShiftLevel::Shifted },
+    };
+    auto const layout =
+        contour::input::makeXkbKeyboardLayout({ .usBase = contour::input::makeFixedXkbKeymap(usBase) });
+
+    // Shift+3 reports XK_numbersign: the key is the US '3', as its base layout key says.
+    CHECK(layout->unshiftedKeyOf({ .virtualKey = 0x23, .scanCode = 12, .shift = ShiftLevel::Shifted })
+          == U'3');
+    CHECK(layout->baseLayoutKeyOf({ .virtualKey = 0x23, .scanCode = 12, .shift = ShiftLevel::Shifted })
+          == U'3');
+    // The key pressed alone is its own keysym.
+    CHECK(layout->unshiftedKeyOf({ .virtualKey = 0x33, .scanCode = 12 }) == U'3');
+    // A German Shift+3 types '§', which the US keymap does not: the event's keysym stays the answer.
+    CHECK(layout->unshiftedKeyOf({ .virtualKey = 0xA7, .scanCode = 12, .shift = ShiftLevel::Shifted })
+          == U'§');
+    // A layout that types '#' on this key *without* Shift: '#' is already the unshifted key, and must not be
+    // read back to the US '3' -- Ctrl+# would otherwise lose its own key code.
+    CHECK(layout->unshiftedKeyOf({ .virtualKey = 0x23, .scanCode = 12 }) == U'#');
 }

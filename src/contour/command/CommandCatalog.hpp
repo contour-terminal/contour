@@ -20,16 +20,21 @@ namespace contour::command
 /// De-duplicated by command id, first source wins. That ordering is what lets a specific source
 /// override a generic one: a SwitchToTab bound in the config and the same tab's dynamically
 /// synthesized entry collapse onto a single row rather than showing the user the command twice.
+/// One exception, independent of the order: a command placed PalettePlacement::OnItsOwn -- a row its
+/// source named itself -- beats an UnderItsAction one of the same id, so a key binding of a daemon
+/// extension's action can never turn its named row back into a drill-in child.
 ///
 /// @param sources The sources to merge, in precedence order.
 /// @return Every distinct command, in no particular order (the palette sorts it).
 [[nodiscard]] std::vector<Command> collectCommands(std::span<CommandSource const* const> sources);
 
-/// One row of the palette's category column: which group a catalogue action is listed under.
+/// One row of the palette's category column: which group a catalogue action is listed under, and whether
+/// running it by mistake loses something.
 struct ActionCategory
 {
     std::string_view name {};                         ///< The action's catalogue name, e.g. "SplitVertical".
     CommandCategory category = CommandCategory::Pane; ///< The group it is listed under.
+    CommandImpact impact = CommandImpact::Safe;       ///< Destructive keeps it from being preselected.
 };
 
 /// The category column, one row per catalogue action, in catalogue order.
@@ -47,6 +52,11 @@ struct ActionCategory
 /// @param action The action to classify.
 /// @return Its category.
 [[nodiscard]] CommandCategory commandCategory(actions::Action const& action) noexcept;
+
+/// Whether a mistaken run of @p action loses something, from its ActionCategories row.
+/// @param action The action to classify.
+/// @return Its impact.
+[[nodiscard]] CommandImpact commandImpact(actions::Action const& action) noexcept;
 
 /// Every action that is runnable without an argument, straight from the action catalog.
 ///
@@ -207,6 +217,53 @@ class SwitchingGatedSource final: public CommandSource
   private:
     CommandSource const& _inner;
     DaemonRowsProvider const& _rows;
+};
+
+/// One palette row of a daemon extension: what invoking it sends, and what the palette shows.
+struct ExtensionRow
+{
+    std::string extension; ///< What the daemon's configuration calls the extension.
+    std::string id;        ///< The declared action's id; empty for the row that asks for a grant or restarts.
+    std::string title;     ///< What the palette shows.
+
+    bool operator==(ExtensionRow const&) const = default;
+};
+
+/// Where the daemon extensions' palette rows come from. An interface so ExtensionCommandSource is tested
+/// without a window or a daemon; the window implements it from its daemon's last ExtensionPresence. Never
+/// blocks: it answers from what the daemon last sent. Empty for a window whose daemon shows no rows -- one
+/// without the capability, or none behind it.
+class ExtensionRowsProvider
+{
+  public:
+    ExtensionRowsProvider() = default;
+    ExtensionRowsProvider(ExtensionRowsProvider const&) = delete;
+    ExtensionRowsProvider(ExtensionRowsProvider&&) = delete;
+    ExtensionRowsProvider& operator=(ExtensionRowsProvider const&) = delete;
+    ExtensionRowsProvider& operator=(ExtensionRowsProvider&&) = delete;
+    virtual ~ExtensionRowsProvider() = default;
+
+    /// @return Every daemon extension's palette rows, in the daemon's order.
+    [[nodiscard]] virtual std::vector<ExtensionRow> extensionRows() const = 0;
+};
+
+/// The description of a daemon extension's palette row, shown in the palette's footer: names the extension
+/// whose row it is, so a row whose title a built-in command shares can be told apart. `{}` is what the
+/// daemon's configuration calls the extension.
+inline constexpr auto ExtensionRowDescriptionFormat = std::string_view { "From the {} daemon extension." };
+
+/// One ExtensionAction command per daemon extension palette row, each a row of its own
+/// (PalettePlacement::OnItsOwn) under the title the extension gave it.
+class ExtensionCommandSource final: public CommandSource
+{
+  public:
+    /// @param rows Where the rows come from. Must outlive this source.
+    explicit ExtensionCommandSource(ExtensionRowsProvider const& rows) noexcept: _rows { rows } {}
+
+    [[nodiscard]] std::vector<Command> commands() const override;
+
+  private:
+    ExtensionRowsProvider const& _rows;
 };
 
 /// One LaunchLayout command per saved layout.

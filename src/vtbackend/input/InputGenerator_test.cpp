@@ -15,6 +15,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 
 using namespace std;
 using namespace vtbackend;
@@ -720,6 +721,77 @@ TEST_CASE("ExtendedKeyboardInputGenerator.CSIu.Shift+3.AlternateKeys", "[termina
     // With alternate keys: CSI 51:35;2u (key='3', shifted_key='#', Shift)
     input.generateChar('#', KeyIdentity { .unshiftedKey = U'3' }, Modifier::Shift, KeyboardEventType::Press);
     REQUIRE(escape(input.take()) == escape("\033[51:35;2u"sv));
+}
+
+namespace
+{
+/// The key labelled С (U+0441) on a Ukrainian layout, which sits where C does on a US one.
+constexpr auto CyrillicEsKey = KeyIdentity { .unshiftedKey = U'с', .baseLayoutKey = U'c' };
+
+/// @return What @p input sends for one press of @p ch on @p identity, with @p modifiers held.
+[[nodiscard]] std::string keyPress(ExtendedKeyboardInputGenerator& input,
+                                   char32_t ch,
+                                   KeyIdentity identity,
+                                   Modifiers modifiers)
+{
+    input.generateChar(ch, identity, modifiers, KeyboardEventType::Press);
+    return escape(input.take());
+}
+
+/// @return A generator with kitty flags 1 and 4 enabled: disambiguate, report alternate keys.
+[[nodiscard]] ExtendedKeyboardInputGenerator alternateKeysInput()
+{
+    auto input = ExtendedKeyboardInputGenerator {};
+    input.enter(KeyboardEventFlag::DisambiguateEscapeCodes);
+    input.flags().enable(KeyboardEventFlag::ReportAlternateKeys);
+    return input;
+}
+} // namespace
+
+TEST_CASE("ExtendedKeyboardInputGenerator.CSIu.BaseLayoutKey", "[terminal,input]")
+{
+    SECTION("Ctrl+С on a Ukrainian layout names its US key, with an empty shifted field")
+    {
+        auto input = alternateKeysInput();
+        CHECK(keyPress(input, U'с', CyrillicEsKey, Modifier::Control) == escape("\033[1089::99;5u"sv));
+    }
+
+    SECTION("Ctrl+Shift+С carries the shifted and the base layout key")
+    {
+        auto input = alternateKeysInput();
+        CHECK(keyPress(input, U'С', CyrillicEsKey, Modifiers { Modifier::Control, Modifier::Shift })
+              == escape("\033[1089:1057:99;6u"sv));
+    }
+
+    SECTION("a base layout key equal to the key code is omitted")
+    {
+        auto input = alternateKeysInput();
+        CHECK(keyPress(
+                  input, U'c', KeyIdentity { .unshiftedKey = U'c', .baseLayoutKey = U'c' }, Modifier::Control)
+              == escape("\033[99;5u"sv));
+    }
+
+    SECTION("a base layout key given as the key's uppercase label is read as its character")
+    {
+        auto input = alternateKeysInput();
+        CHECK(keyPress(
+                  input, U'c', KeyIdentity { .unshiftedKey = U'c', .baseLayoutKey = U'C' }, Modifier::Control)
+              == escape("\033[99;5u"sv));
+    }
+
+    SECTION("an unknown base layout key is omitted")
+    {
+        auto input = alternateKeysInput();
+        CHECK(keyPress(input, U'с', KeyIdentity { .unshiftedKey = U'с' }, Modifier::Control)
+              == escape("\033[1089;5u"sv));
+    }
+
+    SECTION("without report-alternate-keys the base layout key is not sent")
+    {
+        auto input = ExtendedKeyboardInputGenerator {};
+        input.enter(KeyboardEventFlag::DisambiguateEscapeCodes);
+        CHECK(keyPress(input, U'с', CyrillicEsKey, Modifier::Control) == escape("\033[1089;5u"sv));
+    }
 }
 
 TEST_CASE("ExtendedKeyboardInputGenerator.CSIu.Shift+semicolon", "[terminal,input]")
@@ -1986,6 +2058,74 @@ TEST_CASE("InputGenerator.Wheel.ScrollMultiplier.repeats_cursor_keys", "[termina
         input.setMouseWheelScrollMultiplier(0);
         CHECK(input.generateMousePress(Modifiers {}, MouseButton::WheelUp, WheelPos, NoPixel, false));
         CHECK(escape(input.peek()) == "\\e[A");
+    }
+}
+
+// }}}
+
+// {{{ mouse reports
+
+namespace
+{
+/// Presses and releases the left button at row 3, column 4 (1-based), and drags it one column to the
+/// right in between, all at pixel 35;45.
+/// @param transport How the reports are encoded.
+/// @param modifiers The modifiers held during all three events.
+/// @return the three reports, one after another.
+std::string pressDragRelease(MouseTransport transport, Modifiers modifiers = {})
+{
+    constexpr auto Pos = CellLocation { .line = LineOffset(2), .column = ColumnOffset(3) };
+    constexpr auto DragPos = CellLocation { .line = LineOffset(2), .column = ColumnOffset(4) };
+    constexpr auto Pixel = PixelCoordinate { .x = PixelCoordinate::X { 35 }, .y = PixelCoordinate::Y { 45 } };
+
+    auto input = InputGenerator {};
+    input.setMouseProtocol(MouseProtocol::ButtonTracking, true);
+    input.setMouseTransport(transport);
+
+    // A press is reported where the pointer last was, so put it there first.
+    input.generateMouseMove(modifiers, Pos, Pixel, false);
+    input.generateMousePress(modifiers, MouseButton::Left, Pos, Pixel, false);
+    input.generateMouseMove(modifiers, DragPos, Pixel, false);
+    input.generateMouseRelease(modifiers, MouseButton::Left, DragPos, Pixel, false);
+    return escape(input.peek());
+}
+} // namespace
+
+TEST_CASE("InputGenerator.Mouse.SGR.release_names_the_button", "[terminal][input][mouse]")
+{
+    CHECK(pressDragRelease(MouseTransport::SGR) == "\\e[<0;4;3M\\e[<32;5;3M\\e[<0;5;3m");
+}
+
+TEST_CASE("InputGenerator.Mouse.SGRPixels.release_names_the_button", "[terminal][input][mouse]")
+{
+    // SGR-Pixels (1016) differs from SGR (1006) in its coordinates only.
+    CHECK(pressDragRelease(MouseTransport::SGRPixels) == "\\e[<0;35;45M\\e[<32;35;45M\\e[<0;35;45m");
+}
+
+TEST_CASE("InputGenerator.Mouse.URXVT.reports_press_drag_and_release", "[terminal][input][mouse]")
+{
+    // The button value is the one of the default encoding, offset included, written as a decimal number:
+    // 32 + 0 for the press, 32 + 32 for the drag, and 32 + 3 for the release of whichever button.
+    CHECK(pressDragRelease(MouseTransport::URXVT) == "\\e[32;4;3M\\e[64;5;3M\\e[35;5;3M");
+}
+
+TEST_CASE("InputGenerator.Mouse.modifiers", "[terminal][input][mouse]")
+{
+    // 4 is Shift, 8 is Meta (the Alt key) and 16 is Control. There is no bit for Super.
+    auto const expectations = std::array {
+        std::pair { Modifiers { Modifier::None }, 0 },
+        std::pair { Modifiers { Modifier::Shift }, 4 },
+        std::pair { Modifiers { Modifier::Alt }, 8 },
+        std::pair { Modifiers { Modifier::Control }, 16 },
+        std::pair { Modifiers { Modifier::Super }, 0 },
+        std::pair { Modifiers { Modifier::Shift } | Modifier::Alt | Modifier::Control, 28 },
+    };
+
+    for (auto const& [modifiers, bits]: expectations)
+    {
+        CAPTURE(bits);
+        CHECK(pressDragRelease(MouseTransport::SGR, modifiers)
+              == std::format("\\e[<{};4;3M\\e[<{};5;3M\\e[<{};5;3m", bits, 32 + bits, bits));
     }
 }
 

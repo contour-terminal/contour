@@ -2,6 +2,7 @@
 //
 // The WAMR backend: the backend contract every runtime must meet, and what is WAMR's alone, the
 // process-wide runtime its backends share, driven through WAMR's C API directly.
+#include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
@@ -17,6 +18,7 @@
 
 #include <wasm_export.h>
 
+#include <vtextension/DaemonImports.hpp>
 #include <vtextension/ExtensionError.hpp>
 #include <vtextension/ExtensionLimits.hpp>
 #include <vtextension/testing/Harness.hpp>
@@ -43,6 +45,11 @@ struct WamrTraits
 {
     /// @return A WAMR backend.
     [[nodiscard]] static std::unique_ptr<IWasmBackend> make() { return makeWamrBackend(); }
+
+#ifdef _WIN32
+    /// What fd_read answers for an empty buffer (@see everyAllowedWasiFunctionWorks).
+    static constexpr auto EmptyReadErrno = vtextension::wasm::wasi::Errno::Inval;
+#endif
 };
 
 /// The interpreter stack of the raw instance here.
@@ -344,4 +351,17 @@ TEST_CASE("Wamr.measureRender", "[.measure]")
     // Reported, not asserted; vtextension_wasmtime_test's twin measures Wasmtime the same way.
     auto const backend = makeWamrBackend();
     vtextension::wasm::testing::measureBundledRender(*backend, "WAMR");
+}
+
+TEST_CASE("DaemonImports: the table stays within WAMR's caps", "[daemon][wit]")
+{
+    namespace contract = vtextension::wasm::testing::contract;
+    using vtextension::DaemonImportRows;
+    STATIC_CHECK(DaemonImportRows.size() <= vtextension::wasm::wamr::MaxHostFunctions);
+    for (auto const& row: DaemonImportRows)
+    {
+        CAPTURE(row.name);
+        CHECK(row.parameterCount <= vtextension::wasm::MaxHostParameters);
+    }
+    CHECK(makeWamrBackend()->createRuntime(contract::Limits, vtextension::daemonHostFunctions()).has_value());
 }

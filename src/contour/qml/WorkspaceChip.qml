@@ -116,8 +116,25 @@ Item {
         return root.bracketed ? Math.ceil(width / chromeStyle.cellWidth) * chromeStyle.cellWidth : width
     }
 
+    // The width a part of the row is laid out at: its left padding and its text's span, the measure the fit widths
+    // are made of, so the chip is never wider than it reserved. A Text's own width also counts the last glyph's
+    // overhang (a bold "s" or caret's ink past its advance), which no width summed from advances includes. The
+    // brackets keep their own widths: they are measured as one span, which their two glyphs never exceed.
+    function _partWidth(metrics, text, padding) {
+        metrics.font
+        return padding + root._span(metrics, text)
+    }
+
+    // Whether the caret is the row's chevron icon rather than its menu glyph, and the icon's edge: the strong
+    // font's line height, so it stands as tall as the name beside it.
+    readonly property bool _caretIcon: !chromeStyle.layout.drawsCells
+    readonly property real _caretSize: Math.round(strongMetrics.height)
+
     // The state glyph's width on the Terminal row: the widest of them, so it does not move with the connection.
+    // Reads the font for the same reason _partWidth does: a binding re-evaluates on a font change only through
+    // a property it read, and one that leaves chromeStyle.cellWidth alone changes nothing else it reads.
     function _dotSpan() {
+        fontMetrics.font
         return Math.max(...root.chip.stateGlyphs.map(glyph => root._span(fontMetrics, glyph)))
     }
 
@@ -131,7 +148,7 @@ Item {
         const workspace = step.workspace
         let width = root.bracketed ? root._span(fontMetrics, chromeStyle.chipOpenGlyph + chromeStyle.chipCloseGlyph)
                                    : 2 * chromeStyle.space.s5
-        width += caret.leftPadding + root._span(strongMetrics, chromeStyle.menuGlyph)
+        width += caret.leftPadding + (root._caretIcon ? root._caretSize : root._span(strongMetrics, chromeStyle.menuGlyph))
         width += root.gap + (root.bracketed ? chromeStyle.badgeHeight : chromeStyle.size.badge)
         let leading = false
         if (root.chip.daemonName !== "") {
@@ -249,6 +266,8 @@ Item {
             textFormat: Text.PlainText
             text: root.chip ? root.chip.stateGlyph : ""
             font: chromeStyle.type.footnote
+            // The widest state glyph's, as measured: the chip does not move with the connection.
+            width: root.chip && root.bracketed ? root._dotSpan() : 0
             color: root.dotInk
         }
 
@@ -262,6 +281,7 @@ Item {
             textFormat: Text.PlainText
             text: root.daemonText
             font: chromeStyle.type.footnote
+            width: root._partWidth(fontMetrics, text, leftPadding)
             color: chromeStyle.paletteRevision < 0 ? "transparent" : root.colors.chipText
         }
 
@@ -275,6 +295,7 @@ Item {
             textFormat: Text.PlainText
             text: root.statusText
             font: chromeStyle.type.footnote
+            width: root._partWidth(fontMetrics, text, leftPadding)
             color: root.dotInk
         }
 
@@ -287,6 +308,7 @@ Item {
             textFormat: Text.PlainText
             text: chromeStyle.breadcrumbGlyph
             font: chromeStyle.type.footnote
+            width: root._partWidth(fontMetrics, text, leftPadding)
             color: chromeStyle.paletteRevision < 0 ? "transparent" : root.colors.chipText
         }
 
@@ -300,11 +322,12 @@ Item {
             textFormat: Text.PlainText
             text: root.workspaceText
             font: chromeStyle.type.footnoteStrong
+            width: root._partWidth(strongMetrics, text, leftPadding)
             color: chromeStyle.paletteRevision < 0 ? "transparent" : root.colors.chipTextStrong
         }
 
-        // The pop-up button's caret, a step after the name, the same one that parts the chip's other segments (a
-        // cell on the Terminal row).
+        // The pop-up button's caret, a step after the name: the row's chevron icon where it draws its small
+        // buttons as icons (chromeStyle.layout.popUpCaretIcon), else its menu glyph (a cell on the Terminal row).
         Text {
             id: caret
             objectName: "workspaceChipCaret"
@@ -312,9 +335,19 @@ Item {
             leftPadding: root.gap
             Accessible.ignored: true
             textFormat: Text.PlainText
-            text: chromeStyle.menuGlyph
+            text: root._caretIcon ? "" : chromeStyle.menuGlyph
             font: chromeStyle.type.footnoteStrong
             color: chromeStyle.paletteRevision < 0 ? "transparent" : root.colors.chipTextStrong
+            width: root._caretIcon ? leftPadding + root._caretSize : root._partWidth(strongMetrics, text, leftPadding)
+
+            SymbolicIcon {
+                objectName: "workspaceChipCaretIcon"
+                visible: root._caretIcon
+                x: caret.leftPadding
+                anchors.verticalCenter: parent.verticalCenter
+                icon: ({ name: chromeStyle.layout.popUpCaretIcon.name, source: chromeStyle.layout.popUpCaretIcon.source,
+                         color: caret.color, width: root._caretSize, height: root._caretSize })
+            }
         }
 
         // The marker: another workspace's status glyph, after a gap.

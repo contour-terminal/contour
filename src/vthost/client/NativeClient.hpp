@@ -35,8 +35,10 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
+#include <variant>
 #include <vector>
 
+#include <vthost/DaemonConsentKey.hpp>
 #include <vthost/PduPump.hpp>
 #include <vthost/PermissionWire.hpp>
 #include <vthost/RestoredCounts.hpp>
@@ -354,6 +356,18 @@ class NativeClient final
     /// Told that a piece of a snapshot still being received arrived: the daemon is delivering, however long
     /// the whole takes. A frontend waiting for its first session counts that as headway, not as silence.
     using SnapshotProgressHandler = std::function<void()>;
+    /// What the daemon tells a window about a daemon-scoped extension's grant (Capability::
+    /// DaemonExtensionConsent): a question to show, or that one shown was answered elsewhere.
+    using DaemonConsentEvent =
+        std::variant<proto::ExtensionPermissionRequest, proto::ExtensionPermissionSettled>;
+    /// Handler invoked for each DaemonConsentEvent; answered with answerDaemonExtension().
+    using DaemonConsentHandler = std::function<void(DaemonConsentEvent const&)>;
+    /// What the daemon tells a window with a palette about the daemon-scoped extensions (Capability::
+    /// ExtensionPresence): their rows, the whole set each time, or a pane to raise and focus; or a link to
+    /// open (Capability::UrlOpen).
+    using ExtensionEvent = std::variant<proto::ExtensionPresence, proto::RevealPane, proto::OpenUrl>;
+    /// Handler invoked for each ExtensionEvent; a row is invoked with invokeExtensionAction().
+    using ExtensionEventHandler = std::function<void(ExtensionEvent const&)>;
     /// Handler invoked once, when the daemon accepted the handshake (connected() turned true).
     using HandshakeHandler = std::function<void()>;
 
@@ -399,6 +413,57 @@ class NativeClient final
         /// first, and is sent with the proof; a client with a token sends it at once, as a daemon that asks
         /// for no key sends no challenge to wait for.
         std::shared_ptr<IClientKeySource> keySource = {};
+        /// Proves the daemon's consent key for the run its hello names, as the hello arrives -- a daemon
+        /// replaced since the connect is proved with its own key -- and so has this client asked the daemon
+        /// extensions' questions. None for a client that is no window, or a daemon on another machine.
+        ConsentProver consentProver = {};
+    };
+
+    /// What the client tells its frontend, one handler per kind of news; an absent one is not told.
+    ///
+    /// Grouped rather than passed one constructor parameter each: they are named at the call site, and a
+    /// kind of news the protocol gains is one more member, not one more position every caller fills in.
+    struct Handlers
+    {
+        /// Invoked after every applied Delta with the updated screen.
+        UpdateHandler onUpdate = {};
+        /// Invoked when an image's pixels arrive (ImageData) or the image is dropped (ImageGone).
+        ImageHandler onImage = {};
+        /// Invoked when a transient session event (bell / desktop notification / OSC 52 clipboard write)
+        /// arrives.
+        SessionEventHandler onSessionEvent = {};
+        /// Invoked when the daemon's tab/pane layout arrives.
+        LayoutHandler onLayout = {};
+        /// Invoked when a daemon's extension asks this client's user; none for a client that shows no
+        /// prompt, whose questions wait for another.
+        PermissionHandler onPermissionRequest = {};
+        /// Told when the daemon refuses a mergeTabIntoSplit(), so the user can be.
+        TabMergeRefusedHandler onTabMergeRefused = {};
+        /// Told when the daemon refuses a moveNode(), so the user can be.
+        MoveNodeRefusedHandler onMoveNodeRefused = {};
+        /// Told when a daemon sharing Capability::LayoutBatch ends a layout push.
+        LayoutBatchEndHandler onLayoutBatchEnd = {};
+        /// Told when the daemon asks for this client's pane sizes again (only a daemon built while it asked
+        /// on every departure of another client does).
+        PanesReprojectedHandler onPanesReprojected = {};
+        /// Told when the daemon asks for a window switch; none for a client that switches nothing, which
+        /// answers every such request Failed itself.
+        SwitchRequestHandler onSwitchRequest = {};
+        /// Told what changed about a pane of a workspace this connection does not select
+        /// (Capability::DaemonFollow).
+        PaneSummaryHandler onPaneSummary = {};
+        /// Told the role this connection has for raising (Capability::DaemonFollow).
+        RaiseRoleHandler onRaiseRole = {};
+        /// Told what the daemon states of each workspace besides its layout (Capability::WorkspaceMeta).
+        WorkspaceMetaHandler onWorkspaceMeta = {};
+        /// Told of each piece of a snapshot that is not yet whole.
+        SnapshotProgressHandler onSnapshotProgress = {};
+        /// Told of the daemon-scoped extensions' questions; none for a client that asks no user in a window,
+        /// which must then not offer Capability::DaemonExtensionConsent either.
+        DaemonConsentHandler onDaemonConsent = {};
+        /// Told of the daemon-scoped extensions' palette rows and pane reveals; none for a client with no
+        /// palette, which must then not offer Capability::ExtensionPresence either.
+        ExtensionEventHandler onExtensionEvent = {};
     };
 
     /// @param loop The event loop everything runs on.
@@ -406,49 +471,16 @@ class NativeClient final
     /// @param handshake What to state in the ClientHello.
     /// @param commandBlockLimits How many command-block records each mirrored screen keeps: the cap of the
     ///        terminals the mirrors feed (RemoteScreen::commandBlockLimits).
-    /// @param onUpdate Invoked after every applied Delta with the updated screen.
-    /// @param onImage Invoked when an image's pixels arrive (ImageData) or the
-    ///        image is dropped (ImageGone).
-    /// @param onSessionEvent Invoked when a transient session event (bell /
-    ///        desktop notification / OSC 52 clipboard write) arrives.
-    /// @param onLayout Invoked when the daemon's tab/pane layout arrives.
-    /// @param onPermissionRequest Invoked when a daemon's extension asks this client's user; none for a
-    ///        client that shows no prompt, whose questions wait for another.
+    /// @param handlers What the client tells its frontend.
     /// @param liveness When a silent daemon is probed and given up on, timed by @p loop's clock; applied
     ///        only when both ends share Capability::Heartbeat, save for its handshake deadline, which
     ///        applies to every daemon.
-    /// @param onTabMergeRefused Told when the daemon refuses a mergeTabIntoSplit(), so the user can be.
-    /// @param onMoveNodeRefused Told when the daemon refuses a moveNode(), so the user can be.
-    /// @param onLayoutBatchEnd Told when a daemon sharing Capability::LayoutBatch ends a layout push.
-    /// @param onPanesReprojected Told when the daemon asks for this client's pane sizes again (only a daemon
-    ///        built while it asked on every departure of another client does).
-    /// @param onSwitchRequest Told when the daemon asks for a window switch; none for a client that switches
-    ///        nothing, which answers every such request Failed itself.
-    /// @param onPaneSummary Told what changed about a pane of a workspace this connection does not select
-    ///        (Capability::DaemonFollow).
-    /// @param onRaiseRole Told the role this connection has for raising (Capability::DaemonFollow).
-    /// @param onWorkspaceMeta Told what the daemon states of each workspace besides its layout
-    ///        (Capability::WorkspaceMeta).
-    /// @param onSnapshotProgress Told of each piece of a snapshot that is not yet whole.
     NativeClient(core::net::EventLoop& loop,
                  std::unique_ptr<core::net::ISocket> connection,
                  HandshakeOptions handshake,
                  vtbackend::CommandBlockStoreLimits commandBlockLimits,
-                 UpdateHandler onUpdate,
-                 ImageHandler onImage,
-                 SessionEventHandler onSessionEvent,
-                 LayoutHandler onLayout,
-                 PermissionHandler onPermissionRequest = {},
-                 LivenessPolicy liveness = {},
-                 TabMergeRefusedHandler onTabMergeRefused = {},
-                 MoveNodeRefusedHandler onMoveNodeRefused = {},
-                 LayoutBatchEndHandler onLayoutBatchEnd = {},
-                 PanesReprojectedHandler onPanesReprojected = {},
-                 SwitchRequestHandler onSwitchRequest = {},
-                 PaneSummaryHandler onPaneSummary = {},
-                 RaiseRoleHandler onRaiseRole = {},
-                 WorkspaceMetaHandler onWorkspaceMeta = {},
-                 SnapshotProgressHandler onSnapshotProgress = {});
+                 Handlers handlers,
+                 LivenessPolicy liveness = {});
 
     /// The connection flow: sends ClientHello, mirrors server pushes until the
     /// server disconnects or detach() is called.
@@ -639,6 +671,19 @@ class NativeClient final
     /// @param digest PermissionRequest::digest.
     /// @param answer The user's answer; Pending for a dismissed prompt, which records nothing.
     void answerPermission(std::string hostId, std::string digest, GrantState answer);
+
+    /// Answers a daemon-scoped extension's ExtensionPermissionRequest: sent only to a daemon sharing
+    /// Capability::DaemonExtensionConsent, which records it only if it asked this connection.
+    /// @param name ExtensionPermissionRequest::name.
+    /// @param grantDigest ExtensionPermissionRequest::grantDigest.
+    /// @param answer Granted or Denied.
+    void answerDaemonExtension(std::string name, std::string grantDigest, GrantState answer);
+
+    /// Invokes a daemon-scoped extension's palette row: sent only to a daemon sharing
+    /// Capability::ExtensionPresence, which applies what the extension's state says.
+    /// @param extension WireExtensionPresence::extension.
+    /// @param action WireActionRow::id; empty for the row that asks for a grant or restarts.
+    void invokeExtensionAction(std::string extension, std::string action);
 
     /// Answers a SwitchRequest the daemon asked: sent only to a daemon sharing Capability::WorkspaceSwitch,
     /// which is the only one that asks.
@@ -865,6 +910,8 @@ class NativeClient final
     RaiseRoleHandler _onRaiseRole;
     WorkspaceMetaHandler _onWorkspaceMeta;
     SnapshotProgressHandler _onSnapshotProgress;
+    DaemonConsentHandler _onDaemonConsent;
+    ExtensionEventHandler _onExtensionEvent;
     /// When run() began: what the elapsed times of the attach log count from.
     core::platform::SteadyTimePoint _attachStartedAt {};
     /// Whether the first whole snapshot has been logged, once per connection.

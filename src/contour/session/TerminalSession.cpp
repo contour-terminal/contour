@@ -446,6 +446,7 @@ TerminalSession::TerminalSession(TerminalSessionManager* manager,
                 vtbackend::randomSemanticBlockTokens(),
                 app.linkDetectionServices(),
                 terminalExtensionServices(),
+                nullptr, // A window's own session hosts no daemon-scoped extension.
                 app.gitHeadServices(),
                 mediaAccess == MediaAccess::LocalFiles ? std::optional { app.kittyMediumServices() }
                                                        : std::nullopt,
@@ -537,6 +538,14 @@ void TerminalSession::setHostConnection(vthost::client::ConnectionState state)
         emit reconnectingChanged();
     if (paneState() != lastPaneState)
         emit paneStateChanged();
+}
+
+void TerminalSession::setServedMark(std::optional<window::ServedMark> mark)
+{
+    if (_hosting != SessionHosting::Remote || _servedMark == mark)
+        return;
+    _servedMark = std::move(mark);
+    emit servedChanged();
 }
 
 TerminalSession::~TerminalSession()
@@ -3094,12 +3103,10 @@ QString TerminalSession::title() const
     // under _stateMutex). Read the locked copy via resolvedWindowTitle() rather than the lock-free
     // windowTitle() reference, which would tear (or use-after-free on a string reallocation) against that
     // writer. Native tabs/splits make these GUI-thread title reads far more frequent.
-    auto const windowTitle = resolvedWindowTitle();
-#ifndef NDEBUG
-    return QString::fromStdString(windowTitle + " - Contour (DEBUG)");
-#else
-    return QString::fromStdString(windowTitle + " - Contour");
-#endif
+    //
+    // The session's own title, as every label inside the window shows it (pane header, tab, sidebar): only
+    // the OS window title adds the application's name (WindowController::windowTitle, window::osWindowTitle).
+    return QString::fromStdString(resolvedWindowTitle());
 }
 
 template <typename Change>
@@ -3572,10 +3579,12 @@ void TerminalSession::searchBarOpened()
 
 void TerminalSession::searchBarClosed()
 {
-    // Only the bar's own visibility is dropped here -- NOT the pattern, which deliberately outlives
-    // it so F3 keeps stepping and the matches stay lit. What this ends is the tallying: nothing
-    // displays a count now, and walking the scrollback every 250 ms to compute one is the exact cost
-    // the flag exists to avoid. Told by the bar rather than inferred, because only the bar knows.
+    // Only the bar's own visibility is dropped here -- NOT the pattern: this is also how the bar is handed
+    // over to another session (SearchBar.qml's _syncOpenState), and the session left behind keeps its search
+    // for when the user returns. A dismissal ends the search as well, through endSearch(). What this ends is
+    // the tallying: nothing displays a count now, and walking the scrollback every 250 ms to compute one is
+    // the exact cost the flag exists to avoid. Told by the bar rather than inferred, because only the bar
+    // knows.
     _isSearchBarOpen.store(false, std::memory_order_relaxed);
     _searchTallyTimer.stop();
     // And the count being walked: a jump it was to make goes with it, or reopening the bar would move the
@@ -3587,6 +3596,13 @@ void TerminalSession::searchBarClosed()
     // stranded flag means screenUpdated() never posts again, so re-opening the bar would show a count
     // that no longer follows new output. Same hazard attachDisplay() heals for the cursor-moved flag.
     _searchTallyPostPending.clear(std::memory_order_release);
+}
+
+void TerminalSession::endSearch()
+{
+    // The empty pattern is the cleared search: Terminal::clearSearch() under the lock, then the summary, the
+    // focused rows and the toggles published as for any other pattern.
+    setSearchPattern(QString {});
 }
 
 void TerminalSession::searchCleared()
@@ -7711,6 +7727,12 @@ bool TerminalSession::operator()(actions::UpgradeDaemon)
     return true;
 }
 
+bool TerminalSession::operator()(actions::ExtensionAction const& event)
+{
+    _manager->invokeExtensionAction(*this, event.extension, event.id);
+    return true;
+}
+
 bool TerminalSession::operator()(actions::SaveLayout const& event)
 {
     // Naming no layout means "ask me for one": open the save-as prompt (the mirror of a colorless
@@ -7757,6 +7779,10 @@ bool TerminalSession::reloadConfig(config::Config newConfig, string const& profi
     // clang-format on
 
     _config = std::move(newConfig);
+    // Global rather than per-profile, so it rides on the reload, not on activateProfile(). The renderer was
+    // built with the previous style and keeps it until told.
+    if (_display != nullptr)
+        _display->setBoxDrawingStyle(config::boxDrawingStyleFor(_config));
     // Passive config-file reload: keep the user's live window size (default Preserve policy). Only an
     // explicit profile switch re-fits the window to the profile's terminal_size.
     activateProfile(profileName);

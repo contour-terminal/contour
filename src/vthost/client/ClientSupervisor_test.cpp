@@ -219,11 +219,7 @@ struct Supervised
                                                                    proto::Capability::LiveUpgrade }),
                         .attachIntent = intent },
                     vtbackend::CommandBlockStoreLimits {},
-                    NativeClient::UpdateHandler {},
-                    NativeClient::ImageHandler {},
-                    NativeClient::SessionEventHandler {},
-                    NativeClient::LayoutHandler {},
-                    NativeClient::PermissionHandler {},
+                    NativeClient::Handlers {},
                     liveness);
             },
             firstIntent,
@@ -669,10 +665,7 @@ struct UpgradeRun
                             { proto::Capability::AttachIntent, proto::Capability::LiveUpgrade }),
                         .attachIntent = intent },
                     vtbackend::CommandBlockStoreLimits {},
-                    NativeClient::UpdateHandler {},
-                    NativeClient::ImageHandler {},
-                    NativeClient::SessionEventHandler {},
-                    NativeClient::LayoutHandler {});
+                    NativeClient::Handlers {});
             },
             proto::AttachIntent { .kind = proto::AttachIntentKind::Default, .workspace = 0 },
             BackoffSchedule { .first = 1ms, .ceiling = 4ms },

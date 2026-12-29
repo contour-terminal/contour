@@ -348,7 +348,8 @@ namespace
     }
     constexpr auto members(Of<CallHost> auto& value) noexcept
     {
-        return fields(value.functionIndex, capped(value.arguments, MaxHostParameters));
+        return fields(
+            value.functionIndex, capped(value.arguments, MaxHostParameters), value.guestCpuNanoseconds);
     }
     constexpr auto members(Of<HostResult> auto& value) noexcept
     {
@@ -360,7 +361,8 @@ namespace
                       capped(value.argv, MaxCallValues),
                       capped(value.deferred, MaxDeferredHostCalls),
                       value.copied,
-                      value.bytes);
+                      value.bytes,
+                      value.guestCpuNanoseconds);
     }
     constexpr auto members(Of<MemoryRead> auto& value) noexcept
     {

@@ -2,6 +2,7 @@
 #pragma once
 
 #include <contour/config/OptionAsAlt.hpp>
+#include <contour/input/ShiftLevel.hpp>
 
 #include <vtbackend/input/InputGenerator.hpp>
 
@@ -153,6 +154,15 @@ inline constexpr auto NamedKeyRows = std::array {
 /// @param qtModifiers The event's Qt modifiers.
 /// @return The chord.
 [[nodiscard]] vtbackend::Modifiers chordOf(Qt::KeyboardModifiers qtModifiers) noexcept;
+
+/// The Shift level a key event was made under.
+/// @param qtModifiers Qt::KeyboardModifiers bits, as a NativeKeyEvent records them.
+/// @return Shifted while Shift is held, Unshifted otherwise.
+[[nodiscard]] constexpr ShiftLevel shiftLevelOf(uint32_t qtModifiers) noexcept
+{
+    return (qtModifiers & static_cast<uint32_t>(Qt::ShiftModifier)) != 0 ? ShiftLevel::Shifted
+                                                                         : ShiftLevel::Unshifted;
+}
 
 /// Qt modifier flags from the raw bits a NativeKeyEvent records.
 /// @param bits Qt::KeyboardModifiers bits.

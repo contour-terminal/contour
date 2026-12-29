@@ -20,12 +20,14 @@
 #include <functional>
 #include <future>
 #include <initializer_list>
+#include <iterator>
 #include <latch>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <print>
 #include <ranges>
+#include <semaphore>
 #include <span>
 #include <string>
 #include <string_view>
@@ -35,7 +37,13 @@
 #include <variant>
 #include <vector>
 
+#include <vtextension/DeadlineGuard.hpp>
+#include <vtextension/Engine.hpp>
 #include <vtextension/ExtensionError.hpp>
+#include <vtextension/ExtensionLimits.hpp>
+#include <vtextension/ThreadCpuClock.hpp>
+#include <vtextension/World.hpp>
+#include <vtextension/testing/FakeWasmBackend.hpp>
 #include <vtextension/testing/TestModules.hpp>
 #include <vtextension/wasm/BackendConfig.hpp>
 #include <vtextension/wasm/WasmRuntime.hpp>
@@ -46,8 +54,10 @@
 #include <vtextension/wasm/remote/HostConnector.hpp>
 #include <vtextension/wasm/remote/HostRefusals.hpp>
 #include <vtextension/wasm/remote/RemoteBackend.hpp>
+#include <vtextension/wasm/remote/RemoteKindState.hpp>
 #include <vtextension/wasm/remote/proto/Codec.hpp>
 #include <vtextension/wasm/remote/proto/Pdu.hpp>
+#include <vtextension/wasm/remote/testing/NullHostHandle.hpp>
 #include <vtextension/wasm/remote/testing/RecordingCompileCache.hpp>
 #include <vtextension/wasm/remote/transport/Channel.hpp>
 #include <vtextension/wasm/remote/transport/ControlPage.hpp>
@@ -90,6 +100,7 @@ using vtextension::wasm::remote::HelperIncarnation;
 using vtextension::wasm::remote::HelperPolicy;
 using vtextension::wasm::remote::HostAttachment;
 using vtextension::wasm::remote::HostConnection;
+using vtextension::wasm::remote::HostCpuReading;
 using vtextension::wasm::remote::HostRefusal;
 using vtextension::wasm::remote::HostRefusalLog;
 using vtextension::wasm::remote::HostStep;
@@ -448,16 +459,21 @@ struct HandleRecords
     std::function<void()> onNextDisarm;
 };
 
+/// What a scripted host's handle answers IHostHandle::readCpu() with, for any lane: as a host process's
+/// supervisor samples it. Empty: nothing, a host that is the test spending nothing it could tell.
+using HostCpu = std::function<std::optional<HostCpuReading>()>;
+
 /// A host handle that records what it is told.
-class CountingHandle final: public IHostHandle
+class CountingHandle final: public vtextension::wasm::remote::testing::NullHostHandle
 {
   public:
-    explicit CountingHandle(std::shared_ptr<HandleRecords> records) noexcept: _records { std::move(records) }
+    /// @param records Where it records what it is told.
+    /// @param cpu What it answers readCpu() with.
+    CountingHandle(std::shared_ptr<HandleRecords> records, HostCpu cpu) noexcept:
+        _records { std::move(records) }, _cpu { std::move(cpu) }
     {
     }
 
-    void interrupt(uint32_t /*interruptSlot*/) noexcept override {}
-    void clearInterrupt(uint32_t /*interruptSlot*/) noexcept override {}
     void terminate() noexcept override { _records->terminations.fetch_add(1); }
     void letGo() noexcept override { _records->lettings.fetch_add(1); }
 
@@ -483,11 +499,14 @@ class CountingHandle final: public IHostHandle
         _records->attachment = std::move(attachment);
     }
 
-    [[nodiscard]] transport::HandleTarget const& handleTarget() const noexcept override { return _target; }
+    [[nodiscard]] std::optional<HostCpuReading> readCpu(std::size_t /*lane*/) noexcept override
+    {
+        return _cpu ? _cpu() : std::nullopt;
+    }
 
   private:
-    transport::HandleTarget _target = transport::HandleTarget::currentProcess();
     std::shared_ptr<HandleRecords> _records;
+    HostCpu _cpu;
 };
 
 /// A connector whose host is the test: each connection runs the script on the helper's ends, on a thread of
@@ -499,9 +518,11 @@ class ScriptedConnector final: public IHostConnector
     using Script = std::function<void(HelperEnds&, std::size_t)>;
 
     /// @param objectBytesCap What each connection holds its instances' memory objects to.
+    /// @param cpu What each connection's handle reads of its host's CPU time.
     explicit ScriptedConnector(Script script,
-                               uint64_t objectBytesCap = vtextension::wasm::remote::DefaultObjectBytesCap):
-        _script { std::move(script) }, _objectBytesCap { objectBytesCap }
+                               uint64_t objectBytesCap = vtextension::wasm::remote::DefaultObjectBytesCap,
+                               HostCpu cpu = {}):
+        _script { std::move(script) }, _objectBytesCap { objectBytesCap }, _cpu { std::move(cpu) }
     {
     }
     ScriptedConnector(ScriptedConnector const&) = delete;
@@ -517,7 +538,7 @@ class ScriptedConnector final: public IHostConnector
             return std::unexpected(ExtensionError::HostUnavailable);
         auto connection = HostConnection { .control = std::move(control->parent),
                                            .lanes = {},
-                                           .handle = std::make_unique<CountingHandle>(_records),
+                                           .handle = std::make_unique<CountingHandle>(_records, _cpu),
                                            .objectBytesCap = _objectBytesCap };
         auto ends = HelperEnds { .control = std::move(control->helper), .lanes = {}, .received = {} };
         for ([[maybe_unused]] auto const index: std::views::iota(std::size_t { 0 }, MaxLaneChannels))
@@ -588,6 +609,7 @@ class ScriptedConnector final: public IHostConnector
   private:
     Script _script;
     uint64_t _objectBytesCap;
+    HostCpu _cpu;
     std::shared_ptr<HandleRecords> _records = std::make_shared<HandleRecords>();
     std::vector<std::jthread> _threads;
 };
@@ -1362,6 +1384,147 @@ TEST_CASE("RemoteBackend.deferredHostCallsRunOnceAnswered", "[vtextension][remot
     REQUIRE(scripted.context.calls().size() == 1);
     CHECK(scripted.context.calls().front().functionIndex == 0);
     CHECK(scripted.context.calls().front().arguments == std::vector<uint32_t> { 5 });
+}
+
+TEST_CASE("RemoteBackend.reportedCpuTimeIsChargedToTheCallingThread", "[vtextension][remote]")
+{
+    // What the host says the call spent, in a host call's report and in its result's, is charged to the
+    // thread that made it, as the backend's clock reads it: a deadline is CPU time, in process and out.
+    constexpr auto Half = std::chrono::minutes { 30 };
+    auto const reported = static_cast<uint64_t>(std::chrono::nanoseconds { Half }.count());
+    auto laneBytes =
+        frameOf(proto::CallHost { .functionIndex = 0, .arguments = { 5 }, .guestCpuNanoseconds = reported });
+    std::ranges::copy(frameOf(proto::CallResult {
+                          .failure = std::nullopt, .argv = { 9 }, .guestCpuNanoseconds = reported }),
+                      std::back_inserter(laneBytes));
+    auto scripted = ScriptedInstance { HelperScript { .laneBytes = std::move(laneBytes) } };
+    auto const& clock = scripted.rig.backend->threadCpuClock();
+    auto const thread = clock.currentThread();
+    REQUIRE(thread.has_value());
+    auto const before = clock.consumed(*thread);
+    REQUIRE(before.has_value());
+
+    CHECK(loadFailure(*scripted.instance) == std::nullopt);
+    CHECK(scripted.context.calls().size() == 1);
+
+    auto const after = clock.consumed(*thread);
+    REQUIRE(after.has_value());
+    auto const charged = *after - *before;
+    CHECK(charged >= 2 * Half);
+    CHECK(charged < 2 * Half + std::chrono::minutes { 1 });
+    // The thread's own clock knows nothing of it: only the backend's charges what ran in its host.
+    auto const own = vtextension::nativeThreadCpuClock().consumed(*thread);
+    REQUIRE(own.has_value());
+    CHECK(*own < *after);
+}
+
+namespace
+{
+
+/// A host whose CPU time the test samples, as a host process's supervisor does; nothing else of it is used.
+class SpendingHandle final: public vtextension::wasm::remote::testing::NullHostHandle
+{
+  public:
+    /// Publishes a sample of what the host spent, younger than every earlier one.
+    void publish(std::chrono::nanoseconds spent) noexcept
+    {
+        _latest = HostCpuReading { .spent = spent, .sample = (_latest ? _latest->sample : 0) + 1 };
+    }
+
+    /// Makes the host's time unreadable.
+    void hide() noexcept { _latest = std::nullopt; }
+
+    [[nodiscard]] std::optional<HostCpuReading> readCpu(std::size_t lane) noexcept override
+    {
+        ++reads;
+        readLane = lane;
+        return _latest;
+    }
+
+    std::size_t reads = 0;    ///< How often readCpu() was called.
+    std::size_t readLane = 0; ///< The lane the latest readCpu() was asked about.
+
+  private:
+    std::optional<HostCpuReading> _latest;
+};
+
+/// @return @p clock's reading of the calling thread less @p before.
+[[nodiscard]] std::chrono::nanoseconds chargedSince(vtextension::IThreadCpuClock const& clock,
+                                                    vtextension::ThreadCpuId thread,
+                                                    std::chrono::nanoseconds before)
+{
+    auto const now = clock.consumed(thread);
+    REQUIRE(now.has_value());
+    return *now - before;
+}
+
+} // namespace
+
+TEST_CASE("RemoteKindState.waitOnAHostIsChargedWhatTheHostSpends", "[vtextension][remote]")
+{
+    // While a call waits for its host, a reading of the thread's clock charges it what the host spent since
+    // the first sample younger than the first reading, never more than the real time between the two; the
+    // charge goes with the wait, which the host's report replaces. The wait itself reads nothing.
+    using namespace std::chrono_literals;
+    // Slack for what this thread itself spends meanwhile, its own clock being part of the reading.
+    constexpr auto Slack = std::chrono::nanoseconds { 50ms };
+    constexpr auto Lane = std::size_t { 2 };
+    auto clock = core::ManualClock {};
+    auto const kind = makeRemoteKindState(clock);
+    auto const& cpuClock = kind->cpuClock();
+    CHECK(cpuClock.readings() == vtextension::CpuReadings::Sampled);
+    auto const thread = cpuClock.currentThread();
+    REQUIRE(thread.has_value());
+    auto host = SpendingHandle {};
+    host.publish(1s); // older than the wait
+    auto const before = cpuClock.consumed(*thread);
+    REQUIRE(before.has_value());
+
+    {
+        auto const waiting = kind->awaitHost(Lane, host);
+        CHECK(host.reads == 0);
+        // The first look notes the sample it saw, which may be older than the wait: nothing is charged.
+        CHECK(chargedSince(cpuClock, *thread, *before) < Slack);
+        CHECK(host.reads == 1);
+        CHECK(host.readLane == Lane);
+        host.publish(1s + 200ms);
+        clock.advance(10ms);
+        // The first younger sample is the baseline: still nothing.
+        CHECK(chargedSince(cpuClock, *thread, *before) < Slack);
+        host.publish(1s + 500ms);
+        // Bounded by the real time since the baseline was read: 100 ms of it, though the host spent 300 ms.
+        clock.advance(100ms);
+        auto const bounded = chargedSince(cpuClock, *thread, *before);
+        CHECK(bounded >= 100ms);
+        CHECK(bounded < 100ms + Slack);
+        // Once as much real time passed, what the host spent.
+        clock.advance(500ms);
+        auto const spent = chargedSince(cpuClock, *thread, *before);
+        CHECK(spent >= 300ms);
+        CHECK(spent < 300ms + Slack);
+    }
+    // The wait over, its charge goes, and the host is not read any more.
+    auto const reads = host.reads;
+    CHECK(chargedSince(cpuClock, *thread, *before) < Slack);
+    CHECK(host.reads == reads);
+
+    SECTION("a host whose time cannot be read charges nothing")
+    {
+        host.hide();
+        auto const waiting = kind->awaitHost(Lane, host);
+        for ([[maybe_unused]] auto const look: std::views::iota(0, 3))
+        {
+            clock.advance(1s);
+            CHECK(chargedSince(cpuClock, *thread, *before) < Slack);
+        }
+    }
+
+    SECTION("a new wait measures from a sample of its own")
+    {
+        auto const waiting = kind->awaitHost(Lane, host);
+        clock.advance(1s);
+        CHECK(chargedSince(cpuClock, *thread, *before) < Slack);
+    }
 }
 
 namespace
@@ -2186,16 +2349,18 @@ void serveHonestly(HelperEnds& ends, HonestScript const& script, Transcript& tra
 }
 
 /// A connector whose every host plays @p script honestly, recording into @p transcript; its hosts hold their
-/// instances' memory objects to @p objectBytesCap.
+/// instances' memory objects to @p objectBytesCap, and their handles read their CPU time from @p cpu.
 [[nodiscard]] std::shared_ptr<ScriptedConnector> honestConnector(
     HonestScript script,
     std::shared_ptr<Transcript> transcript,
-    uint64_t objectBytesCap = vtextension::wasm::remote::DefaultObjectBytesCap)
+    uint64_t objectBytesCap = vtextension::wasm::remote::DefaultObjectBytesCap,
+    HostCpu cpu = {})
 {
     return std::make_shared<ScriptedConnector>(
         [script = std::move(script), transcript = std::move(transcript)](
             HelperEnds& ends, std::size_t /*connection*/) { serveHonestly(ends, script, *transcript); },
-        objectBytesCap);
+        objectBytesCap,
+        std::move(cpu));
 }
 
 /// @return The Instantiates among @p pdus.
@@ -2507,6 +2672,226 @@ TEST_CASE("RemoteBackend.growWhileInterruptedIsRefused", "[vtextension][remote][
     CHECK(instance->memory(static_cast<uint32_t>(proto::WasmPageBytes), 1)
           == std::unexpected(MemoryFailure::OutOfBounds));
     CHECK(connector->terminations() == 0);
+}
+
+namespace
+{
+
+/// What a host the test plays has spent of CPU time, as its supervisor samples it: each publication is a
+/// sample younger than every earlier one.
+class PublishedHostCpu
+{
+  public:
+    /// Publishes a sample of what the host spent.
+    void publish(std::chrono::nanoseconds spent)
+    {
+        auto const lock = std::scoped_lock { _mutex };
+        _latest = HostCpuReading { .spent = spent, .sample = (_latest ? _latest->sample : 0) + 1 };
+    }
+
+    /// @return The latest sample published; nothing before the first.
+    [[nodiscard]] std::optional<HostCpuReading> read() const
+    {
+        auto const lock = std::scoped_lock { _mutex };
+        return _latest;
+    }
+
+  private:
+    mutable std::mutex _mutex;
+    std::optional<HostCpuReading> _latest;
+};
+
+/// @return What @p clock charges @p thread beyond the CPU time the thread itself spent: its credit, and its
+///         wait on a host. A reading of the clock, so a look at the wait.
+[[nodiscard]] std::chrono::nanoseconds hostChargeOf(vtextension::IThreadCpuClock const& clock,
+                                                    vtextension::ThreadCpuId thread)
+{
+    auto const charged = clock.consumed(thread);
+    auto const own = vtextension::nativeThreadCpuClock().consumed(thread);
+    REQUIRE(charged.has_value());
+    REQUIRE(own.has_value());
+    return *charged - *own;
+}
+
+/// @return Whether @p charged is @p expected, give or take @p slack.
+[[nodiscard]] bool isAbout(std::chrono::nanoseconds charged,
+                           std::chrono::nanoseconds expected,
+                           std::chrono::nanoseconds slack)
+{
+    return charged + slack >= expected && charged < expected + slack;
+}
+
+} // namespace
+
+TEST_CASE("RemoteBackend.growDoesNotRestartTheWaitsCharge", "[vtextension][remote][threading]")
+{
+    // A Grow carries no report of what the call spent: the parent answers it within the one wait of the call
+    // on its host, whose charge goes on from the baseline it had, rather than starting over from two looks
+    // of a wait of its own -- which a guest growing its memory between every two looks would never reach.
+    using namespace std::chrono_literals;
+    constexpr auto Slack = std::chrono::nanoseconds { 50ms };
+    constexpr auto Grows = 3;
+    struct Steps
+    {
+        std::counting_semaphore<> toHost { 0 };   ///< Released by the test: the host's next step.
+        std::counting_semaphore<> fromHost { 0 }; ///< Released by the host: a Grow was answered.
+        std::atomic<int> granted = 0;             ///< How many Grows were granted.
+    };
+    auto const steps = std::make_shared<Steps>();
+    auto const hostCpu = std::make_shared<PublishedHostCpu>();
+    auto clock = core::ManualClock {};
+    auto const kind = makeRemoteKindState(clock);
+    auto const connector = honestConnector(
+        HonestScript {
+            .onLane =
+                [steps](PduStream& lane, proto::Instantiate const& instantiate) {
+                    if (!lane.receive()) // the Call
+                        return;
+                    for (auto const pages: std::views::iota(uint64_t { 2 }, uint64_t { 2 } + Grows))
+                    {
+                        if (!steps->toHost.try_acquire_for(5s)
+                            || !lane.send(proto::Grow { .instanceId = instantiate.instanceId,
+                                                        .bytes = pages * proto::WasmPageBytes }))
+                            return;
+                        auto const answer = lane.receive();
+                        auto const* const grown = answer ? std::get_if<proto::Grown>(&*answer) : nullptr;
+                        if (grown != nullptr && grown->status == proto::GrowStatus::Granted)
+                            steps->granted.fetch_add(1);
+                        steps->fromHost.release();
+                    }
+                    if (steps->toHost.try_acquire_for(5s))
+                        std::ignore = lane.send(proto::CallResult { .failure = std::nullopt, .argv = { 0 } });
+                } },
+        std::make_shared<Transcript>(),
+        vtextension::wasm::remote::DefaultObjectBytesCap,
+        [hostCpu] { return hostCpu->read(); });
+    auto const backend = makeRemoteBackend(kind,
+                                           BackendConfig { .timeouts = {},
+                                                           .connector = connector,
+                                                           .lockdown = LockdownRequirement::AcceptUnsandboxed,
+                                                           .compileCache = nullptr });
+    auto const runtime = contract::createRuntime(*backend);
+    auto const module = contract::load(*runtime, PeekModule);
+    auto context = contract::RecordingHostContext {};
+    auto const instance = contract::instantiate(*module, context);
+    auto const& cpuClock = kind->cpuClock();
+    // The host answers one more Grow, the test waiting until the parent answered it.
+    auto const grow = [&] {
+        steps->toHost.release();
+        REQUIRE(steps->fromHost.try_acquire_for(5s));
+    };
+
+    hostCpu->publish(1s); // older than the wait
+    auto threadOfCall = std::promise<std::optional<vtextension::ThreadCpuId>> {};
+    auto called = std::async(std::launch::async, [&] {
+        auto const guard = backend->enterThread();
+        threadOfCall.set_value(backend->threadCpuClock().currentThread());
+        auto argv = std::array<uint32_t, 1> { 0 };
+        return guard ? instance->call(contract::functionOf(*instance, "load"), argv)
+                     : std::expected<void, CallFailure> { std::unexpected(CallFailure::Trap) };
+    });
+    auto threadKnown = threadOfCall.get_future();
+    auto const thread = within(threadKnown, "the call never started");
+    REQUIRE(thread.has_value());
+
+    grow(); // the call waits on its host now, and has answered a Grow within that wait
+    // The first look notes the sample, the second the baseline: nothing yet.
+    CHECK(hostChargeOf(cpuClock, *thread) < Slack);
+    hostCpu->publish(1s + 100ms);
+    clock.advance(1s);
+    CHECK(hostChargeOf(cpuClock, *thread) < Slack);
+    hostCpu->publish(1s + 300ms);
+    clock.advance(1s);
+    CHECK(isAbout(hostChargeOf(cpuClock, *thread), 200ms, Slack));
+    // Growing between two looks keeps what was charged, and the baseline it was charged from.
+    grow();
+    hostCpu->publish(1s + 600ms);
+    clock.advance(1s);
+    CHECK(isAbout(hostChargeOf(cpuClock, *thread), 500ms, Slack));
+    grow();
+    hostCpu->publish(2s);
+    clock.advance(1s);
+    CHECK(isAbout(hostChargeOf(cpuClock, *thread), 900ms, Slack));
+
+    steps->toHost.release(); // the result
+    CHECK(within(called, "the call did not return").has_value());
+    CHECK(steps->granted.load() == Grows);
+    CHECK(connector->terminations() == 0);
+}
+
+TEST_CASE("RemoteBackend.guestThatOnlyGrowsSpendsItsDeadline", "[vtextension][remote][threading]")
+{
+    // A guest that spins in its host and grows its memory each time the watchdog looks never reports what it
+    // spent, as it calls no host function: the wait on its host still charges it, across the Grows, so its
+    // CPU budget runs out -- not merely the real-time bound, here far beyond the host's patience.
+    using namespace std::chrono_literals;
+    constexpr auto Budget = 40ms;
+    constexpr auto MostGrows =
+        48; ///< Six times the looks the budget takes: then the host gives up, returning.
+    auto const started = std::chrono::steady_clock::now();
+    auto const looks = std::make_shared<std::counting_semaphore<>>(0);
+    auto const samples = std::make_shared<std::atomic<uint64_t>>(0);
+    auto const connector = honestConnector(
+        HonestScript {
+            .onLane =
+                [looks](PduStream& lane, proto::Instantiate const& instantiate) {
+                    if (!lane.receive()) // the Call
+                        return;
+                    for (auto const pages: std::views::iota(uint64_t { 2 }, uint64_t { 2 } + MostGrows))
+                    {
+                        // The next look, or the guest's own pace once none comes.
+                        std::ignore = looks->try_acquire_for(20ms);
+                        if (!lane.send(proto::Grow { .instanceId = instantiate.instanceId,
+                                                     .bytes = pages * proto::WasmPageBytes }))
+                            return;
+                        auto const answer = lane.receive();
+                        auto const* const grown = answer ? std::get_if<proto::Grown>(&*answer) : nullptr;
+                        if (grown == nullptr)
+                            return;
+                        if (grown->status != proto::GrowStatus::Granted) // interrupted: the guest traps
+                        {
+                            std::ignore = lane.send(
+                                proto::CallResult { .failure = CallFailure::Interrupted, .argv = {} });
+                            return;
+                        }
+                    }
+                    std::ignore = lane.send(proto::CallResult { .failure = std::nullopt, .argv = { 0 } });
+                } },
+        std::make_shared<Transcript>(),
+        vtextension::wasm::remote::DefaultObjectBytesCap,
+        // The host spends all of the real time it serves the lane, sampled anew at each look.
+        [started, looks, samples]() -> std::optional<HostCpuReading> {
+            looks->release();
+            return HostCpuReading { .spent = std::chrono::steady_clock::now() - started,
+                                    .sample = samples->fetch_add(1) + 1 };
+        });
+    auto rig = ScriptedRig { .connector = connector };
+    auto watchdogBackend = vtextension::testing::FakeWasmBackend {};
+    auto limits = vtextension::ExtensionLimits {};
+    limits.deadlineRealTimeFactor = 1000;
+    auto created = vtextension::Engine::create(
+        watchdogBackend, vtextension::World::StatusLine, limits, rig.backend->threadCpuClock());
+    REQUIRE(created.has_value());
+    auto const engine = std::move(*created);
+    auto const module = contract::load(*rig.runtime, PeekModule);
+    auto context = contract::RecordingHostContext {};
+    auto const instance = contract::instantiate(*module, context);
+    auto state = std::atomic<vtextension::DeadlineState> { vtextension::DeadlineState::Running };
+    auto const token = vtextension::WatchToken { .instance = instance.get(), .state = &state };
+
+    auto called = std::async(std::launch::async, [&] {
+        auto const guard = rig.backend->enterThread();
+        if (!guard)
+            return std::expected<void, CallFailure> { std::unexpected(CallFailure::Trap) };
+        engine->armDeadline(token, Budget);
+        auto const disarm = vtextension::detail::DisarmOnExit { *engine, token };
+        auto argv = std::array<uint32_t, 1> { 0 };
+        return instance->call(contract::functionOf(*instance, "load"), argv);
+    });
+    CHECK(within(called, "the call did not return")
+          == std::expected<void, CallFailure> { std::unexpected(CallFailure::Interrupted) });
+    CHECK(state.load() == vtextension::DeadlineState::Expired);
+    CHECK(rig.connector->terminations() == 0);
 }
 
 TEST_CASE("RemoteBackend.initialSizeComesFromTheModule", "[vtextension][remote]")

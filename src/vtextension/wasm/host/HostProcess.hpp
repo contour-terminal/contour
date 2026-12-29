@@ -5,10 +5,13 @@
 /// The extension host process: the endpoints it inherited from Contour, the server it runs over them, and the
 /// way it ends, as one exit code per reason.
 
+#include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -109,6 +112,12 @@ class HostProcess
 
     /// Thread-safe, idempotent: ends run().
     void stop() noexcept;
+
+    /// @return What lane @p lane's thread has spent of CPU time (HostServer::laneCpuTime()).
+    [[nodiscard]] std::optional<std::chrono::nanoseconds> laneCpuTime(std::size_t lane) const noexcept
+    {
+        return _server.laneCpuTime(lane);
+    }
 
   private:
     remote::transport::ControlPage

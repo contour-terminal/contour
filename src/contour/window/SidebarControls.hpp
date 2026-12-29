@@ -30,10 +30,11 @@ enum class SidebarControl : uint8_t
     Toggle = 0,   ///< Hides and shows the sidebar.
     NewWorkspace, ///< Makes a workspace.
     Filter,       ///< Opens the filter field over the tree.
+    NewTab,       ///< Makes a tab in the current workspace.
 };
 
 /// Number of @c SidebarControl enumerators, derived from the last one.
-inline constexpr size_t SidebarControlCount = static_cast<size_t>(SidebarControl::Filter) + 1;
+inline constexpr size_t SidebarControlCount = static_cast<size_t>(SidebarControl::NewTab) + 1;
 
 /// What a control does with a pane or a tab dropped on it.
 enum class SidebarControlDrop : uint8_t
@@ -57,7 +58,7 @@ struct SidebarControlFace
 struct SidebarControlRow
 {
     config::SidebarLook look = config::SidebarLook::SourceList;   ///< The look the row describes.
-    std::array<SidebarControlFace, SidebarControlCount> faces {}; ///< Toggle, NewWorkspace, Filter.
+    std::array<SidebarControlFace, SidebarControlCount> faces {}; ///< Indexed by SidebarControl.
 };
 
 namespace detail
@@ -67,24 +68,26 @@ namespace detail
     inline constexpr auto NewWorkspaceIcon =
         std::string_view { "qrc:/contour/icons/folder-new-symbolic.svg" };
     inline constexpr auto FilterIcon = std::string_view { "qrc:/contour/icons/view-filter-symbolic.svg" };
+    inline constexpr auto NewTabIcon = std::string_view { "qrc:/contour/icons/tab-new-symbolic.svg" };
 } // namespace detail
 
 /// The controls of every look, in SidebarLook order.
 inline constexpr auto SidebarControlRows = std::array {
-    // macOS: SF-Symbol-shaped icons in the title row ("sidebar.left", a funnel); the source list's "+" in its
-    // footer is the platform's text button.
-    SidebarControlRow {
-        .look = config::SidebarLook::SourceList,
-        .faces = { SidebarControlFace { .bundledIcon = detail::ToggleIcon },
-                   SidebarControlFace { .glyph = "+", .drop = SidebarControlDrop::NewWorkspace },
-                   SidebarControlFace { .bundledIcon = detail::FilterIcon } } },
+    // macOS: symbolic icons, with a folder for a workspace and a tab for a new tab.
+    SidebarControlRow { .look = config::SidebarLook::SourceList,
+                        .faces = { SidebarControlFace { .bundledIcon = detail::ToggleIcon },
+                                   SidebarControlFace { .bundledIcon = detail::NewWorkspaceIcon,
+                                                        .drop = SidebarControlDrop::NewWorkspace },
+                                   SidebarControlFace { .bundledIcon = detail::FilterIcon },
+                                   SidebarControlFace { .bundledIcon = detail::NewTabIcon } } },
     // Fluent: the navigation pane's own toggle (GlobalNavigationButton, three lines) and a funnel; the row
-    // has no main menu for the lines to be mistaken for. The "+" heads the footer, as a pane footer item.
-    SidebarControlRow {
-        .look = config::SidebarLook::NavigationPane,
-        .faces = { SidebarControlFace { .bundledIcon = detail::PaneToggleIcon },
-                   SidebarControlFace { .glyph = "+", .drop = SidebarControlDrop::NewWorkspace },
-                   SidebarControlFace { .bundledIcon = detail::FilterIcon } } },
+    // has no main menu for the lines to be mistaken for. A folder distinguishes New Workspace.
+    SidebarControlRow { .look = config::SidebarLook::NavigationPane,
+                        .faces = { SidebarControlFace { .bundledIcon = detail::PaneToggleIcon },
+                                   SidebarControlFace { .bundledIcon = detail::NewWorkspaceIcon,
+                                                        .drop = SidebarControlDrop::NewWorkspace },
+                                   SidebarControlFace { .bundledIcon = detail::FilterIcon },
+                                   SidebarControlFace { .bundledIcon = detail::NewTabIcon } } },
     // ContourLinux: themed symbolic icons in the header bar, like its other items (HeaderBarItems).
     SidebarControlRow { .look = config::SidebarLook::HeaderPane,
                         .faces = { SidebarControlFace { .iconName = "sidebar-show-symbolic",
@@ -93,13 +96,16 @@ inline constexpr auto SidebarControlRows = std::array {
                                                         .bundledIcon = detail::NewWorkspaceIcon,
                                                         .drop = SidebarControlDrop::NewWorkspace },
                                    SidebarControlFace { .iconName = "view-filter-symbolic",
-                                                        .bundledIcon = detail::FilterIcon } } },
-    // Terminal: one cell each.
+                                                        .bundledIcon = detail::FilterIcon },
+                                   SidebarControlFace { .iconName = "tab-new-symbolic",
+                                                        .bundledIcon = detail::NewTabIcon } } },
+    // Terminal: cell glyphs; W+ distinguishes a workspace from a tab's +.
     SidebarControlRow {
         .look = config::SidebarLook::CellTree,
         .faces = { SidebarControlFace { .glyph = "☰" },
-                   SidebarControlFace { .glyph = "+", .drop = SidebarControlDrop::NewWorkspace },
-                   SidebarControlFace { .glyph = "/" } } },
+                   SidebarControlFace { .glyph = "W+", .drop = SidebarControlDrop::NewWorkspace },
+                   SidebarControlFace { .glyph = "/" },
+                   SidebarControlFace { .glyph = "+" } } },
 };
 
 static_assert(std::ranges::all_of(std::views::iota(size_t { 0 }, SidebarControlRows.size()),
@@ -128,8 +134,9 @@ static_assert(std::ranges::all_of(SidebarControlRows,
 
 /// The action each control runs, indexed by SidebarControl: the same on every look. Its tooltip names the
 /// chord that action is bound to at the time, and a key binding of it does what a click does.
-inline constexpr auto SidebarControlCommands =
-    std::array<std::string_view, SidebarControlCount> { "ToggleSidebar", "NewWorkspace", "FilterWorkspaces" };
+inline constexpr auto SidebarControlCommands = std::array<std::string_view, SidebarControlCount> {
+    "ToggleSidebar", "NewWorkspace", "FilterWorkspaces", "CreateNewTab"
+};
 
 /// @param control A control.
 /// @return The name of the action it runs (SidebarControlCommands).
@@ -139,7 +146,7 @@ inline constexpr auto SidebarControlCommands =
 }
 
 /// @param control A control.
-/// @return The name QML reads it by: "toggle", "newWorkspace" or "filter".
+/// @return The name QML reads the control by.
 [[nodiscard]] constexpr std::string_view sidebarControlName(SidebarControl control) noexcept
 {
     switch (control)
@@ -147,6 +154,7 @@ inline constexpr auto SidebarControlCommands =
         case SidebarControl::Toggle: return "toggle";
         case SidebarControl::NewWorkspace: return "newWorkspace";
         case SidebarControl::Filter: return "filter";
+        case SidebarControl::NewTab: return "newTab";
     }
     return "toggle";
 }

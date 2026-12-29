@@ -763,6 +763,109 @@ TEST_CASE("HostServer.callHostNests", "[vtextension][host]")
     CHECK(parent.receive(0) == proto::Pdu { proto::CallResult { .failure = std::nullopt, .argv = {} } });
 }
 
+namespace
+{
+/// A lane clock that moves a step each time the calling thread's time is read.
+class SteppingCpuClock final: public vtextension::IThreadCpuClock
+{
+  public:
+    explicit SteppingCpuClock(std::int64_t step) noexcept: _step { step } {}
+
+    [[nodiscard]] std::optional<vtextension::ThreadCpuId> currentThread() const noexcept override
+    {
+        return std::nullopt;
+    }
+
+    [[nodiscard]] std::optional<std::chrono::nanoseconds> consumed(
+        vtextension::ThreadCpuId /*thread*/) const noexcept override
+    {
+        return std::nullopt;
+    }
+
+    [[nodiscard]] std::optional<std::chrono::nanoseconds> consumedByCurrentThread() const noexcept override
+    {
+        return std::chrono::nanoseconds { _readings.fetch_add(_step) };
+    }
+
+    /// @return Where the clock stands: a step per reading.
+    [[nodiscard]] std::int64_t standing() const noexcept { return _readings.load(); }
+
+  private:
+    std::int64_t _step;
+    mutable std::atomic<std::int64_t> _readings { 0 };
+};
+
+/// A lane clock that cannot read the thread's time.
+class UnreadableCpuClock final: public vtextension::IThreadCpuClock
+{
+  public:
+    [[nodiscard]] std::optional<vtextension::ThreadCpuId> currentThread() const noexcept override
+    {
+        return std::nullopt;
+    }
+
+    [[nodiscard]] std::optional<std::chrono::nanoseconds> consumed(
+        vtextension::ThreadCpuId /*thread*/) const noexcept override
+    {
+        return std::nullopt;
+    }
+};
+} // namespace
+
+TEST_CASE("HostServer.reportsWhatEachCallSpent", "[vtextension][host]")
+{
+    // The lane's clock moves 1 µs each time it is read. Each CallHost and CallResult reports what was spent
+    // since the lane last reported, so a call made back in while a host call waits is counted once: by its
+    // own CallResult, and not again by the outer call's.
+    constexpr auto Step = std::int64_t { 1000 }; // nanoseconds
+    auto const clock = SteppingCpuClock { Step };
+    auto config = HostServerConfig {};
+    config.cpuClock = &clock;
+    auto parent = ScriptedParent { std::move(config) };
+    parent.skipHello();
+    parent.createRuntime(1);
+    auto const pairModule = parent.loadOk(1, 1, toModule(contract::PairModule));
+    auto const instanceModule = parent.loadOk(1, 2, toModule(contract::InstanceModule));
+    parent.instantiateOk(1, 1);
+    parent.instantiateOk(2, 2);
+    auto const reported = static_cast<uint64_t>(Step);
+
+    parent.send(
+        0, proto::Call { .instanceId = 1, .exportOrdinal = ordinalOf(pairModule, "pair"), .argv = { 7, 9 } });
+    CHECK(parent.receive(0)
+          == proto::Pdu { proto::CallHost {
+              .functionIndex = 1, .arguments = { 7, 9 }, .guestCpuNanoseconds = reported } });
+    parent.send(
+        0,
+        proto::Call { .instanceId = 2, .exportOrdinal = ordinalOf(instanceModule, "add"), .argv = { 2, 3 } });
+    CHECK(parent.receive(0)
+          == proto::Pdu { proto::CallResult {
+              .failure = std::nullopt, .argv = { 5 }, .guestCpuNanoseconds = reported } });
+    parent.send(0, proto::HostResult { .error = std::nullopt });
+    CHECK(parent.receive(0)
+          == proto::Pdu {
+              proto::CallResult { .failure = std::nullopt, .argv = {}, .guestCpuNanoseconds = reported } });
+    // The outermost call read the clock as it began, and once per report: four readings in all.
+    CHECK(clock.standing() == 4 * Step);
+}
+
+TEST_CASE("HostServer.reportsNothingWithoutAClock", "[vtextension][host]")
+{
+    // A host given no lane clock, or one that cannot read it, reports 0, and the parent's real-time bound
+    // alone holds the call.
+    auto const clock = UnreadableCpuClock {};
+    auto config = HostServerConfig {};
+    config.cpuClock = &clock;
+    auto parent = ScriptedParent { std::move(config) };
+    parent.skipHello();
+    parent.createRuntime(1);
+    auto const loaded = parent.loadOk(1, 1, toModule(contract::InstanceModule));
+    parent.instantiateOk(1, 1);
+    parent.send(0,
+                proto::Call { .instanceId = 1, .exportOrdinal = ordinalOf(loaded, "add"), .argv = { 2, 3 } });
+    CHECK(parent.receive(0) == proto::Pdu { proto::CallResult { .failure = std::nullopt, .argv = { 5 } } });
+}
+
 TEST_CASE("HostServer.hostFailureFailsTheCall", "[vtextension][host]")
 {
     auto parent = ScriptedParent {};

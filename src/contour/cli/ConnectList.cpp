@@ -175,10 +175,10 @@ std::optional<std::size_t> rowForQuickSelect(std::vector<ConnectRow> const& rows
     return static_cast<std::size_t>(found - rows.begin());
 }
 
-std::string renderTargetList(std::vector<ConnectRow> const& rows, ListFormat format)
+std::string renderTargetList(std::vector<ConnectRow> const& rows, ReportOutput format)
 {
     auto out = std::string {};
-    if (format == ListFormat::Text)
+    if (format == ReportOutput::Text)
     {
         for (auto const& row: rows)
             out += std::format("{}\t{}\n", row.text, row.detail);

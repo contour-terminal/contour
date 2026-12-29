@@ -27,10 +27,8 @@ import sys
 from pathlib import Path
 
 # Python puts this script's directory first on sys.path, so the shared helper imports as a sibling.
-from qml_lint import code_lines
+from qml_lint import REPO_ROOT, code_lines, iter_qml_files
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-SCAN_ROOTS = (Path("src/contour/qml"), Path("src/contour/styles"))
 ALLOWLIST = REPO_ROOT / "scripts" / "qml-color-allowlist.txt"
 
 HEX_LITERAL = re.compile(r"""["']#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6})["']""")
@@ -68,15 +66,12 @@ def is_allowed(relative: str, line: str, allowlist: list[tuple[str, str]]) -> bo
 def check_tree() -> int:
     allowlist = load_allowlist(ALLOWLIST)
     failures = 0
-    for root in SCAN_ROOTS:
-        for path in sorted((REPO_ROOT / root).rglob("*.qml")):
-            relative = path.relative_to(REPO_ROOT).as_posix()
-            text = path.read_text(encoding="utf-8")
-            for number, line in offences(text):
-                if is_allowed(relative, line, allowlist):
-                    continue
-                failures += 1
-                print(f"{relative}:{number}: colour literal: {line.strip()}")
+    for relative, path in iter_qml_files():
+        for number, line in offences(path.read_text(encoding="utf-8")):
+            if is_allowed(relative, line, allowlist):
+                continue
+            failures += 1
+            print(f"{relative}:{number}: colour literal: {line.strip()}")
     if failures:
         print(
             f"check-qml-colors: {failures} colour literal(s). Take the colour from the palette or from "

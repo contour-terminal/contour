@@ -24,11 +24,14 @@ set(crispy_SOURCES
     Animation.hpp
     ASCII.hpp
     Compose.hpp
+    EnumIndexed.hpp
     FileDescriptor.hpp
     InterpolatedString.cpp InterpolatedString.hpp
     LifetimeAnnotatedMutex.hpp
     Reference.hpp
     Ring.hpp
+    ThreadSanitizer.hpp
+    Utf8.hpp
 )
 
 add_library(crispy-core STATIC ${crispy_SOURCES})
@@ -133,6 +136,7 @@ if(CRISPY_TESTING)
     enable_testing()
     add_executable(crispy_test
         test_main.cpp
+        ASCII_test.cpp
         BufferObject_test.cpp
         LRUCache_test.cpp
         StrongLRUCache_test.cpp
@@ -141,11 +145,13 @@ if(CRISPY_TESTING)
         AlignedAllocator_test.cpp
         Animation_test.cpp
         Compose_test.cpp
+        EnumIndexed_test.cpp
         InterpolatedString_test.cpp
         LifetimeAnnotatedMutex_test.cpp
         Ring_test.cpp
         Sort_test.cpp
         TracyStub_test.cpp
+        Utf8_test.cpp
     )
     # read_selector is a POSIX select()/epoll() construct (uses fd_set, sys/select.h); its header is
     # only ever compiled through the UNIX-gated UnixPty. The test likewise only builds off Windows,

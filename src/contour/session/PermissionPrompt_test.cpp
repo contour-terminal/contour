@@ -234,7 +234,8 @@ TEST_CASE("PermissionPrompt: an extension's consent is remembered, and what can 
     CHECK(prompt.allowText == "Allow");
     CHECK(prompt.rememberText == ExtensionRememberText);
     CHECK(prompt.rememberScope == PermissionMemory::Persistent);
-    CHECK(prompt.initialMemory == PermissionMemory::Persistent);
+    // The box starts unticked: the grant is the user's own act, never a default.
+    CHECK(prompt.initialMemory == PermissionMemory::Once);
     CHECK(prompt.defaultDecision == PermissionDecision::Deny);
     CHECK(prompt.allowOnce == AllowOnce::Withheld);
     REQUIRE(prompt.lines.size() == 2);

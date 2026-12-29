@@ -68,7 +68,8 @@ struct PaletteParent
     std::string title {};                             ///< Its display title, e.g. "Change Profile".
     std::string description {};                       ///< The catalogue's description of the action.
     CommandCategory category = CommandCategory::Pane; ///< The group the row is listed under.
-    std::vector<std::size_t> children {}; ///< Indices into PaletteTree::commands, ordered by argument.
+    std::vector<std::size_t> children {};       ///< Indices into PaletteTree::commands, ordered by argument.
+    CommandImpact impact = CommandImpact::Safe; ///< The action's impact; its children share it.
 };
 
 /// Every command the palette offers, split into plain commands and drill-in parents.
@@ -87,8 +88,10 @@ struct PaletteTree
 
 /// Splits @p commands into plain commands and one parent per parameterised action.
 ///
-/// A command whose action `actions::isParameterized` becomes a child of its action's parent, even when
-/// it is the only one; every other command is plain. Parents come in catalogue order of their action.
+/// A command placed PalettePlacement::UnderItsAction whose action `actions::isParameterized` becomes a
+/// child of its action's parent, even when it is the only one, found by its argument; every other command
+/// -- including one placed PalettePlacement::OnItsOwn, whatever its action -- is plain, found by its
+/// title. Parents come in catalogue order of their action.
 /// @param commands Every command the sources offer (see collectCommands()).
 /// @return The tree.
 [[nodiscard]] PaletteTree buildPaletteTree(std::vector<Command> commands);
@@ -127,6 +130,21 @@ struct PaletteQuery
 /// @param query What to list.
 /// @return The rows, in display order.
 [[nodiscard]] std::vector<PaletteEntry> listPalette(PaletteTree const& tree, PaletteQuery const& query);
+
+/// The row the palette selects as a listing appears, so that Return alone never runs a destructive command
+/// the user did not ask for.
+///
+/// Browsing (no filter) it is the first row whose command, or drill-in action, is CommandImpact::Safe: a
+/// fresh install lists "Close Pane" first, and a recently closed tab heads the Recently used group, and
+/// neither may sit under the Return key. Filtered it is row 0, the best match: what was typed is the intent
+/// ("quit" then Return quits).
+/// @param tree   The tree @p rows were listed from.
+/// @param rows   The listing (listPalette()).
+/// @param filter What the user typed.
+/// @return The row to select, or none when there is no row, or every row is destructive and unfiltered.
+[[nodiscard]] std::optional<std::size_t> defaultPaletteRow(PaletteTree const& tree,
+                                                           std::span<PaletteEntry const> rows,
+                                                           std::string_view filter) noexcept;
 
 /// Between a footer's key hints: "↩ Run · ⎋ Close".
 inline constexpr auto HintSeparator = std::string_view { " · " };

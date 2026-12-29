@@ -34,3 +34,29 @@ TEST_CASE("GridMetrics.logicalPointsToPixels.isOneLogicalPointAtTheContentScale"
     STATIC_REQUIRE(vtrasterizer::logicalPointsToPixels(1.0, 72.0) == 1);
     STATIC_REQUIRE(vtrasterizer::logicalPointsToPixels(1.0, 0.0) == 1);
 }
+
+TEST_CASE("bottomStatusLineDrop.theRemainderGoesAboveTheStatusLine", "[vtrasterizer]")
+{
+    using vtrasterizer::bottomStatusLineDrop;
+    // A 20-pixel cell, a 6-pixel top margin, 10 rows (9 of the page and the status line): 206 pixels used. A
+    // surface of 220 leaves 14 over, which the status line drops by, its last row ending at the edge.
+    CHECK(bottomStatusLineDrop(220, 6, 20, 10) == 14);
+    CHECK(220 - (6 + (10 * 20) + bottomStatusLineDrop(220, 6, 20, 10)) == 0);
+    // An exact fit leaves nothing to drop.
+    CHECK(bottomStatusLineDrop(206, 6, 20, 10) == 0);
+    // At most a cell and a margin: the most a fitted page can leave over.
+    CHECK(bottomStatusLineDrop(232, 6, 20, 10) == 26);
+}
+
+TEST_CASE("bottomStatusLineDrop.aPageThatDoesNotFitItsSurfaceKeepsItsStatusLine", "[vtrasterizer]")
+{
+    using vtrasterizer::bottomStatusLineDrop;
+    // A page larger than the surface (a daemon-hosted grid) or far smaller (before a resize lands): the
+    // status line stays on the grid's row.
+    CHECK(bottomStatusLineDrop(150, 6, 20, 10) == 0);
+    CHECK(bottomStatusLineDrop(240, 6, 20, 10) == 0);
+    CHECK(bottomStatusLineDrop(400, 6, 20, 10) == 0);
+    // Degenerate metrics drop nothing.
+    CHECK(bottomStatusLineDrop(240, 6, 0, 10) == 0);
+    CHECK(bottomStatusLineDrop(240, 6, 20, 0) == 0);
+}

@@ -8,6 +8,7 @@
 #include <contour/window/FindBarPlacement.hpp>
 #include <contour/window/PaneState.hpp>
 #include <contour/window/ShellIntegrationOffer.hpp>
+#include <contour/window/StickyHeaderPlacement.hpp>
 
 #include <QtCore/QList>
 #include <QtCore/QObject>
@@ -86,6 +87,7 @@ class MockSession: public QObject
     Q_PROPERTY(int programStatus READ programStatus NOTIFY paneProgramStatusChanged)
     // Mirrors TerminalSession's lock: a window::SecureIndicator's value.
     Q_PROPERTY(int secureIndicator READ secureIndicator NOTIFY secureIndicatorChanged)
+    Q_PROPERTY(QString servedStrip READ servedStrip NOTIFY servedChanged)
     Q_PROPERTY(QString programStatusText READ programStatusText NOTIFY paneProgramStatusChanged)
     // }}}
     // {{{ The ended pane: what its footer reads, mirroring TerminalSession's properties and their signal.
@@ -244,8 +246,24 @@ class MockSession: public QObject
     /// Counts the clicks on the sticky header's jump link.
     Q_INVOKABLE void jumpToStickyHeader() { ++stickyJumps; }
 
-    /// Records where the card says the sticky header lives, as window::StickyHeaderHost values.
-    Q_INVOKABLE void setStickyHeaderHost(int host) { stickyHosts.push_back(host); }
+    /// Keeps a sticky header as TerminalSession does: stickyHeader() publishes it, its `host` key set, while
+    /// the card puts it in the chrome (a pane header or the title band), and withholds it while the grid
+    /// draws it -- decided again on every setStickyHeaderHost(), so a host the card announces only once the
+    /// panes are laid out still gets the header.
+    /// @param header The header's keys, without `host`.
+    void keepStickyHeader(QVariantMap header)
+    {
+        _keptStickyHeader = std::move(header);
+        publishKeptStickyHeader();
+    }
+
+    /// Records where the card says the sticky header lives, as window::StickyHeaderHost values, and
+    /// republishes a header keepStickyHeader() kept.
+    Q_INVOKABLE void setStickyHeaderHost(int host)
+    {
+        stickyHosts.push_back(host);
+        publishKeptStickyHeader();
+    }
 
     int blockActionOpens = 0;     ///< How often the ⋯ button asked for the block menu.
     int stickyJumps = 0;          ///< How often the jump link was clicked.
@@ -324,6 +342,17 @@ class MockSession: public QObject
     {
         _secureIndicator = indicator;
         emit secureIndicatorChanged();
+    }
+
+    /// @return Who draws the pane, as TerminalSession::servedStrip() says; empty for a program's pane.
+    [[nodiscard]] QString const& servedStrip() const noexcept { return _servedStrip; }
+
+    /// A daemon-scoped extension draws the pane, as TerminalSession::setServedMark() tells.
+    /// @param strip The strip window::servedChromeOf decided; empty for a program's pane.
+    void setServedStrip(QString strip)
+    {
+        _servedStrip = std::move(strip);
+        emit servedChanged();
     }
     [[nodiscard]] QString const& programStatusText() const noexcept { return _programStatusText; }
 
@@ -435,6 +464,13 @@ class MockSession: public QObject
     [[nodiscard]] QString const& shellIntegrationError() const noexcept { return _cardError; }
     [[nodiscard]] QString const& shellIntegrationNote() const noexcept { return _cardNote; }
     [[nodiscard]] QString fontFamily() const { return _fontFamily; }
+    /// Sets the family fontFamily() reports, as a font change on the real session does.
+    /// @param family The family; empty for a session that names none.
+    void setFontFamily(QString family)
+    {
+        _fontFamily = std::move(family);
+        emit shellIntegrationCardChanged();
+    }
 
     /// Shows the card on @p stage, as TerminalSession::showShellIntegrationCard does.
     /// @param stage The stage to show; Hidden hides it.
@@ -518,6 +554,12 @@ class MockSession: public QObject
 
     Q_INVOKABLE void searchBarOpened() { ++openNotifications; }
     Q_INVOKABLE void searchBarClosed() { ++closeNotifications; }
+    /// Ends the search as TerminalSession::endSearch() does: the pattern is cleared.
+    Q_INVOKABLE void endSearch()
+    {
+        ++endSearchCalls;
+        setSearchPattern({});
+    }
     Q_INVOKABLE void searchNext() { ++nextCalls; }
     Q_INVOKABLE void searchPrevious() { ++previousCalls; }
 
@@ -554,6 +596,7 @@ class MockSession: public QObject
     std::vector<int> toggledOptions;           ///< Every toggle pressed, in order.
     int openNotifications = 0;                 ///< How often the bar said it opened.
     int closeNotifications = 0;                ///< How often it said it closed.
+    int endSearchCalls = 0;                    ///< How often the bar ended the search (a dismissal).
     int setPatternCalls = 0;                   ///< Pushes from the field, to tell a re-seed from a keystroke.
     int nextCalls = 0;                         ///< searchNext() calls.
     int previousCalls = 0;                     ///< searchPrevious() calls.
@@ -610,6 +653,7 @@ class MockSession: public QObject
     void sizeIndicatorRequested();
     void linkTargetChanged();
     void secureIndicatorChanged();
+    void servedChanged();
     void overlayClearanceChanged();
     void blockActionsAnchorChanged();
     void focusedCommandBlockChanged();
@@ -656,6 +700,7 @@ class MockSession: public QObject
     qulonglong _hoveredCommandBlock = 0;
     qulonglong _focusedCommandBlock = 0;
     QVariantMap _stickyHeader;
+    QVariantMap _keptStickyHeader; ///< What keepStickyHeader() kept; empty for none.
     QVariantList _scrollbarMarks;
     QVariantList _scrollbarMarkColors;
     QColor _background;
@@ -668,6 +713,7 @@ class MockSession: public QObject
     QVariantMap _pendingPermission;
     int _programStatus = 0;   ///< window::TabBadgeKind::None.
     int _secureIndicator = 0; ///< window::SecureIndicator::None.
+    QString _servedStrip;     ///< Empty: a program's pane.
     QString _programStatusText;
     int _sessionEnd = 0; ///< session::EndReason::None.
     QString _endMessage;
@@ -681,6 +727,23 @@ class MockSession: public QObject
     QString _cardError;
     QString _cardNote;
     QString _fontFamily = QStringLiteral("Monospace"); ///< The card's line is set in it.
+
+    /// Publishes the kept sticky header for the last host the card announced, or none for the grid.
+    void publishKeptStickyHeader()
+    {
+        if (_keptStickyHeader.isEmpty())
+            return;
+        auto const host =
+            stickyHosts.empty() ? static_cast<int>(window::StickyHeaderHost::Grid) : stickyHosts.back();
+        if (host == static_cast<int>(window::StickyHeaderHost::Grid))
+        {
+            setStickyHeader({});
+            return;
+        }
+        auto header = _keptStickyHeader;
+        header.insert(QStringLiteral("host"), host);
+        setStickyHeader(std::move(header));
+    }
 
     /// One column of the current stage's CardStageRows row.
     [[nodiscard]] QString cardWords(std::string_view window::CardStageRow::* column) const
@@ -879,6 +942,22 @@ class StubContourTerminal: public QQuickItem
     }
     [[nodiscard]] double fontSize() const { return 12.0; }
 
+    /// The status line's band, as TerminalDisplay::statusLineBand answers: both 0 for none.
+    Q_INVOKABLE [[nodiscard]] QVariantMap statusLineBand() const
+    {
+        return { { QStringLiteral("top"), _statusLine.top },
+                 { QStringLiteral("bottom"), _statusLine.bottom } };
+    }
+
+    /// Shows a status line over @p band (an empty one hides it), and says so as TerminalDisplay does.
+    /// @param band Its rows' band.
+    void setStatusLine(window::RowBand band)
+    {
+        _statusLine = band;
+        ++_cellGeometryRevision;
+        emit cellGeometryChanged();
+    }
+
     /// The band rows @p first to @p last take, as TerminalDisplay::rowBand answers: no margin, rows of
     /// @ref setRowHeight's height (20 pixels until it is called).
     Q_INVOKABLE [[nodiscard]] QVariantMap rowBand(int first, int last) const
@@ -914,6 +993,7 @@ class StubContourTerminal: public QQuickItem
     QObject* _session = nullptr;
     double _rowHeight = 20.0;
     int _cellGeometryRevision = 0;
+    window::RowBand _statusLine {};
 };
 
 /// A stand-in for window::NewDefaultsNotice, the `newDefaults` context property Main.qml's banner reads.

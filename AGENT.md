@@ -153,8 +153,8 @@ order the caller must know, and a not-yet-configured state every method must tol
 **Configuration is not state.** This governs how an object is *set up*, not what it does
 afterwards. A setter that mutates the domain state the object exists to manage is fine:
 `CellProxy::setForegroundColor()` is the cell's data; `InputGenerator::setCursorKeysMode()` is VT
-state driven by DECCKM at runtime. `BoxDrawingRenderer::setBrailleStyle()` — a *static*
-rendering-policy knob written once from `Config.cpp` — is the thing to avoid. Ask: *would two
+state driven by DECCKM at runtime. A *static* rendering-policy knob written once from `Config.cpp`
+— as box drawing's styles once were — is the thing to avoid. Ask: *would two
 differently-configured instances be two different objects, or one object in two states?*
 Different objects → constructor.
 
@@ -253,11 +253,29 @@ First-party modules under `src/`, roughly bottom-up (later depends on earlier):
 - `src/vtworkspace` — Qt-free tab/split-pane tree model
 - `src/vtcontrol` — the control API vocabulary: UUIDs, object references, strict JSON, the method catalog.
   Depends on nothing but core-cpp and glaze
+- `src/vtextension` — the WebAssembly extension host, Qt-free so that the GUI and the daemon both link it:
+  manifests, grants and consent, declared commands and panes, the imports of the status-line and daemon
+  worlds. Depends on `vtbackend`, `vtcontrol`, `vtpty` and core-cpp; **includes nothing from `vthost` or
+  `contour`**, and reflects the control vocabulary through glaze in its `.cpp` files only, never a public
+  header. It links **no WebAssembly runtime**: `wasm/WasmRuntime.hpp` is the runtime-neutral interface, and
+  each engine is a target of its own beneath it (`wasm/wamr/`, `wasm/wasmtime/`). `wasm/remote/` is the
+  out-of-process backend (supervisor, wire format, transport) and `wasm/host/` the `contour-extension-host`
+  process it starts, sandboxed; that process links nothing of `vtextension` but the wire
+  (`vtextension_remote_wire`) and the thread-CPU clock. `contract/` holds the conformance corpora both the
+  host and an extension test against: a change of one is a deliberate change of the contract.
 - `src/vthost` — the Qt-free serving path: the daemon, session hosting, the native protocol and
   the tmux control-mode gateway
 - `src/contour` — the application: the headless CLI, and the Qt/QML GUI frontend
 - `src/testing` — test support every suite shares, linked into no shipped binary: the case trace that
   names each Catch2 case on stderr as it starts while `CONTOUR_TEST_TRACE` is set
+
+Beside `src/`, two trees are the guests' side of the same boundary. `extensions/` is the Cargo
+workspace of the guests, built to `wasm32-wasip1` where `CONTOUR_WASM_GUESTS` is on: `bundled/` ships with
+Contour, `testing/` holds the guests only tests load (the daemon probe among them), and `manifest/` is the
+crate that emits a module's manifest section. `wit/` holds the worlds' interface definitions
+(`statusline`, `daemon`, `control`), Contour's public interface to a guest: `src/vtextension` implements
+their host side, and no guest may rely on anything that is not in them. `wit/control/world.wit` is
+generated from the control catalog and never edited by hand.
 
 Respect these boundaries: lower layers must not depend on higher ones, and the GUI must not
 reach around `vtbackend`/`vtworkspace` into rendering internals.

@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <crispy/ASCII.hpp>
+#include <crispy/Utf8.hpp>
+
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -13,66 +17,12 @@
 namespace vtextension
 {
 
-/// The lowest code point of a sequence of @p length UTF-8 bytes; a shorter encoding is overlong.
-inline constexpr auto Utf8MinimumCodePoints = std::array<char32_t, 5> { 0, 0, 0x80, 0x800, 0x10000 };
-
-/// The largest Unicode code point, and the surrogate range, which no UTF-8 sequence encodes.
-inline constexpr char32_t MaxCodePoint = 0x10FFFF;
-inline constexpr char32_t FirstSurrogate = 0xD800;
-inline constexpr char32_t LastSurrogate = 0xDFFF;
-
-/// The length of the UTF-8 sequence @p lead starts; 0 if it cannot start one.
-[[nodiscard]] constexpr std::size_t utf8SequenceLength(uint8_t lead) noexcept
-{
-    if (lead < 0x80)
-        return 1;
-    if (lead < 0xC0)
-        return 0;
-    if (lead < 0xE0)
-        return 2;
-    if (lead < 0xF0)
-        return 3;
-    return lead < 0xF8 ? 4 : 0;
-}
-
-/// Decodes the UTF-8 sequence at the front of @p text, which must not be empty.
-/// @return The code point and the sequence's length; `std::nullopt` for an invalid sequence.
-[[nodiscard]] constexpr std::optional<std::pair<char32_t, std::size_t>> decodeUtf8(
-    std::string_view text) noexcept
-{
-    auto const lead = static_cast<uint8_t>(text.front());
-    auto const length = utf8SequenceLength(lead);
-    if (length == 0 || text.size() < length)
-        return std::nullopt;
-    auto codePoint = char32_t { length == 1 ? lead : lead & (0xFFU >> (length + 1)) };
-    for (auto const index: std::views::iota(std::size_t { 1 }, length))
-    {
-        auto const next = static_cast<uint8_t>(text[index]);
-        if ((next & 0xC0U) != 0x80U)
-            return std::nullopt;
-        codePoint = (codePoint << 6U) | (next & 0x3FU);
-    }
-    if (codePoint < Utf8MinimumCodePoints.at(length) || codePoint > MaxCodePoint
-        || (codePoint >= FirstSurrogate && codePoint <= LastSurrogate))
-        return std::nullopt;
-    return std::pair { codePoint, length };
-}
-
-/// Whether @p text is valid UTF-8: no truncated, overlong or surrogate sequence, nothing above
-/// U+10FFFF.
-/// @param text The bytes to check.
-/// @return Whether every sequence in @p text decodes.
-[[nodiscard]] constexpr bool isValidUtf8(std::string_view text) noexcept
-{
-    while (!text.empty())
-    {
-        auto const decoded = decodeUtf8(text);
-        if (!decoded)
-            return false;
-        text.remove_prefix(decoded->second);
-    }
-    return true;
-}
+// The decoder and the table of disguising code points are crispy's, shared with every other check of
+// untrusted text (vthost's url-open among them) so the checks cannot drift apart.
+using crispy::decodeUtf8;
+using crispy::disguisesText;
+using crispy::DisguisingCodePoints;
+using crispy::isValidUtf8;
 
 /// U+FFFD REPLACEMENT CHARACTER, UTF-8 encoded.
 inline constexpr std::string_view ReplacementCharacter = "\xEF\xBF\xBD";
@@ -102,6 +52,47 @@ inline constexpr std::string_view ReplacementCharacter = "\xEF\xBF\xBD";
         }
     }
     return result;
+}
+
+/// The one ASCII control character above the C0 range.
+inline constexpr char32_t DeleteCharacter = 0x7F;
+
+/// The lowest code point that is not a C0 control character.
+inline constexpr char32_t FirstNonC0 = 0x20;
+
+/// The last code point of the C1 control range, which follows DeleteCharacter.
+inline constexpr char32_t LastC1 = 0x9F;
+
+/// @param byte A byte of UTF-8 text, or of ASCII.
+/// @return Whether it is a C0 control character or DEL. @see crispy::ascii::isControl
+[[nodiscard]] constexpr bool isControlByte(char byte) noexcept
+{
+    return crispy::ascii::isControl(byte);
+}
+
+/// @param codePoint A code point.
+/// @return Whether it is a C0 or C1 control character or DEL.
+[[nodiscard]] constexpr bool isControlCodePoint(char32_t codePoint) noexcept
+{
+    return codePoint < FirstNonC0 || (codePoint >= DeleteCharacter && codePoint <= LastC1);
+}
+
+/// Whether @p text is shown as written: valid UTF-8 of at most @p maxCodePoints code points, none that
+/// disguises text (DisguisingCodePoints).
+/// @param text The text to check.
+/// @param maxCodePoints The most code points @p text may hold.
+/// @return Whether @p text is shown as written.
+[[nodiscard]] constexpr bool isShownAsWritten(std::string_view text, std::size_t maxCodePoints) noexcept
+{
+    auto count = std::size_t { 0 };
+    while (!text.empty())
+    {
+        auto const decoded = decodeUtf8(text);
+        if (!decoded || disguisesText(decoded->first) || ++count > maxCodePoints)
+            return false;
+        text.remove_prefix(decoded->second);
+    }
+    return true;
 }
 
 } // namespace vtextension

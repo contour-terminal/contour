@@ -13,6 +13,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <vector>
 
@@ -95,6 +96,10 @@ class InProcessHost final: public remote::IHostHandle
         return _target;
     }
 
+    /// @return What the thread serving lane @p lane has spent of CPU time, read now: the host serves in this
+    ///         process, where a lane's thread can be read on its own. Each reading is a sample of its own.
+    [[nodiscard]] std::optional<remote::HostCpuReading> readCpu(std::size_t lane) noexcept override;
+
     /// @return Whether its server still serves.
     [[nodiscard]] ServingState state() const noexcept;
 
@@ -119,6 +124,7 @@ class InProcessHost final: public remote::IHostHandle
     remote::transport::ControlPage _page; ///< The parent's mapping: raised and lowered here.
     remote::transport::WakeSender _wake;  ///< The parent's end.
     HostProcess _host;
+    std::atomic<uint64_t> _cpuReadings { 0 }; ///< How many times readCpu() read a lane: its sample numbers.
     std::jthread _thread;
 };
 

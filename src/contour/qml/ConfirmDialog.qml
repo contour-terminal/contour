@@ -86,7 +86,7 @@ Dialog {
                     implicitWidth: 84
                     implicitHeight: 30
                     // Reads paletteRevision so the binding re-evaluates on a light/dark flip (see UiStyleProvider).
-                    readonly property color danger: chromeStyle.paletteRevision < 0 ? "transparent" : chromeStyle.statusColor(chromeStyle.statusDanger)
+                    readonly property color danger: chromeStyle.paletteRevision < 0 ? "transparent" : chromeStyle.statusFill(chromeStyle.statusDanger)
                     color: parent.down ? Qt.darker(danger, 1.3)
                                        : (parent.hovered ? Qt.lighter(danger, 1.15) : danger)
                 }

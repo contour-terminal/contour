@@ -1,0 +1,7 @@
+# The variables a user's set may supply, one of each shape.
+name = sets
+version = 2
+env-set-var CLAUDE_CONFIG_DIR = path
+env-set-var ANTHROPIC_BASE_URL = secure-url
+env-set-var HTTPS_PROXY = proxy-url
+env-set-var NO_PROXY = host-list

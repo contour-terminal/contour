@@ -875,6 +875,10 @@ class Screen final: public SequenceHandler, public capabilities::StaticDatabase
     /// Asked before the standard sets, so a font loaded under `B` takes `ESC ( B` over.
     /// @return Whether the sequence designated a soft font.
     [[nodiscard]] bool tryDesignateSoftFont(Sequence const& seq);
+
+    /// @param mode A DEC private mode, as DECSET/DECRST name it.
+    /// @return Whether this terminal's SequenceAllowance lets the application set or reset @p mode.
+    [[nodiscard]] bool admitsDECMode(unsigned mode) const noexcept;
     void singleShiftSelect(CharsetTable table);
     void requestPixelSize(RequestPixelSize area);
     void requestCharacterSize(RequestPixelSize area);
@@ -2177,7 +2181,7 @@ class Screen final: public SequenceHandler, public capabilities::StaticDatabase
 #endif
 
     /// Not captured: a constant.
-    std::string_view _name;
+    std::string _name; ///< Owned, as the names of most pages are built at run time.
 
     /// Controls whether DECCARA/DECRARA operate on the full rectangle (true) or stream (false).
     bool _rectangularAttributeMode = true;

@@ -16,14 +16,17 @@
 /// that memory asks the parent first, with a Grow answered by exactly one Grown: on the lane whose call grows
 /// it, or on control while a start function runs. An engine that copies memory is granted nothing.
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <system_error>
 #include <vector>
 
+#include <vtextension/ThreadCpuClock.hpp>
 #include <vtextension/wasm/host/ExecutorThread.hpp>
 #include <vtextension/wasm/host/IHostedEngine.hpp>
 #include <vtextension/wasm/host/Sandbox.hpp>
@@ -82,6 +85,13 @@ struct HostServerConfig
     /// Told the kind of every PDU a lane receives, on the lane's thread, before it is served: what a test
     /// counts a call's round trips by. Null: nobody is told.
     std::function<void(remote::proto::PduKind kind)> onLaneReceived {};
+    /// Reads the calling lane thread's CPU time (IThreadCpuClock::consumedByCurrentThread()), which each
+    /// CallHost and CallResult reports what was spent of since the last report (guestCpuNanoseconds), so that
+    /// the parent charges a guest call's deadline with it: nativeThreadCpuClock() in a host that runs guests
+    /// for a parent. It also reads a lane thread from another thread (HostServer::laneCpuTime()). Must
+    /// outlive the server. Null, or a clock that cannot read: nothing is reported, and the parent's real-time
+    /// bound alone holds a guest that never calls its host.
+    IThreadCpuClock const* cpuClock = nullptr;
 };
 
 /// Why a host server stopped serving.
@@ -131,6 +141,18 @@ class HostServer
     /// instance holds is ignored.
     /// @param slot The slot, as Instantiate named it.
     void interruptSlot(uint32_t slot) noexcept;
+
+    /// Thread-safe: what lane @p lane's executor thread has spent of CPU time, by HostServerConfig::cpuClock,
+    /// as a host in its parent's process tells it (remote::IHostHandle::readCpu()). Racy by design: the
+    /// lane's thread may exit between this loading its name and the clock reading it, and the name may by
+    /// then be another thread's (a reused Linux thread id, a recycled Windows handle), so that the reading is
+    /// that thread's, or none. Only a host in the parent's process reads this, which only tests run, and a
+    /// wrong reading charges a waiting call no more than the real time between two looks
+    /// (remote::RemoteKindState::awaitHost()).
+    /// @param lane The lane's index.
+    /// @return The thread's CPU time; nothing without a clock, for a lane whose thread does not serve, or
+    ///         where the clock cannot read it.
+    [[nodiscard]] std::optional<std::chrono::nanoseconds> laneCpuTime(std::size_t lane) const noexcept;
 
   private:
     class Impl;

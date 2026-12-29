@@ -60,7 +60,8 @@ add_library(vtextension_remote_wire STATIC
     ${_transport_sources}
 )
 # The warning log (WarningLog.hpp), which a channel writes to as well as the parent's code.
-target_link_libraries(vtextension_remote_wire PUBLIC core::log)
+# The runtime vocabulary's IWasmBackend reads the per-thread CPU clock by default (threadCpuClock()).
+target_link_libraries(vtextension_remote_wire PUBLIC core::log vtextension_thread_cpu_clock)
 # The codec names the runtime vocabulary (WasmRuntime.hpp, ExtensionError.hpp), which is header-only and
 # std-only: the include path is all it takes.
 target_include_directories(vtextension_remote_wire PUBLIC
@@ -326,6 +327,8 @@ if(VTEXTENSION_TESTING AND TARGET vtextension_wasmtime_hosted_engine)
             process/testing/FakeProcessLauncher.hpp
         )
     endif()
+    # The daemon world's suites, its guests through the extension host.
+    vtextension_add_daemon_world_suites(vtextension_remote_test)
     add_test(NAME vtextension_remote_test COMMAND vtextension_remote_test)
     if(NOT WIN32)
         # Catch2's TEST_CASE expands __COUNTER__, which Clang flags as a C2y extension under -Werror.
@@ -419,6 +422,8 @@ if(VTEXTENSION_TESTING AND CONTOUR_WASM_RUNTIME STREQUAL "wasmtime" AND _process
         target_compile_definitions(vtextension_helper_test PRIVATE
             VTEXTENSION_LOADER_PROBE_PATH="$<TARGET_FILE:extension_host_loader_probe>")
     endif()
+    # The daemon world's suites, its guests through the extension host.
+    vtextension_add_daemon_world_suites(vtextension_helper_test)
     add_test(NAME vtextension_helper_test COMMAND vtextension_helper_test)
     if(NOT WIN32)
         # Catch2's TEST_CASE expands __COUNTER__, which Clang flags as a C2y extension under -Werror.
@@ -454,6 +459,7 @@ if(VTEXTENSION_TESTING AND TARGET vtextension_wamr_helper_engine AND _process_so
         glaze::glaze core::testing Catch2::Catch2 contour_test_trace)
     add_dependencies(vtextension_wamr_helper_test ${_wamr_helper} contour-extension-host-hostile)
     target_compile_definitions(vtextension_wamr_helper_test PRIVATE
+        VTEXTENSION_HELPER_ENGINE_WAMR=1
         VTEXTENSION_HELPER_PATH="$<TARGET_FILE:${_wamr_helper}>"
         VTEXTENSION_HOSTILE_HELPER_PATH="$<TARGET_FILE:contour-extension-host-hostile>")
     if(CONTOUR_WASM_GUESTS)
@@ -479,6 +485,8 @@ if(VTEXTENSION_TESTING AND TARGET vtextension_wamr_helper_engine AND _process_so
             VTEXTENSION_PROBE_PATH="$<TARGET_FILE:extension_host_probe>"
             VTEXTENSION_LOADER_PROBE_PATH="$<TARGET_FILE:extension_host_loader_probe>")
     endif()
+    # The daemon world's suites, its guests through the extension host.
+    vtextension_add_daemon_world_suites(vtextension_wamr_helper_test)
     add_test(NAME vtextension_wamr_helper_test COMMAND vtextension_wamr_helper_test)
     if(NOT WIN32)
         # Catch2's TEST_CASE expands __COUNTER__, which Clang flags as a C2y extension under -Werror.

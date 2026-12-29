@@ -21,7 +21,11 @@ enum class ControlErrorCode : uint8_t
     Unsupported,    ///< The method exists but this daemon or object cannot do it.
     Forbidden,      ///< The connection's grants do not cover the method.
     Failed,         ///< Anything else.
-    LimitReached,   ///< The connection holds as many subscriptions or waits as it may; end one first.
+    /// A limit is reached; the call may succeed later. The connection holds as many subscriptions or waits as
+    /// it may (end one first), or the windows were asked about a daemon extension too recently and have not
+    /// answered (ask again once the re-ask interval passed).
+    LimitReached,
+    NotPending, ///< The daemon extension waits for no answer: there is nothing to ask the windows.
 };
 
 template <>
@@ -36,6 +40,7 @@ struct EnumTable<ControlErrorCode>
         EnumName { ControlErrorCode::Forbidden, "forbidden" },
         EnumName { ControlErrorCode::Failed, "failed" },
         EnumName { ControlErrorCode::LimitReached, "limitReached" },
+        EnumName { ControlErrorCode::NotPending, "notPending" },
     };
 };
 

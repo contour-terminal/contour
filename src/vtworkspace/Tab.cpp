@@ -8,6 +8,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include <vtworkspace/TabName.hpp>
+
 namespace vtworkspace
 {
 
@@ -351,15 +353,12 @@ bool Tab::moveActivePane(FocusDirection direction, PaneId newSplitId)
 
 std::string Tab::title(SessionTitleResolver const& resolver) const
 {
-    if (!_name.empty())
-        return _name;
-    return programTitle(resolver);
+    auto const program = programTitle(resolver);
+    return std::string { tabNameOf({ .name = _name }, program) };
 }
 
 std::string Tab::programTitle(SessionTitleResolver const& resolver) const
 {
-    if (usesMultiplePanesLabel())
-        return std::string { MultiplePanesLabel };
     return resolver(_activeLeaf->session());
 }
 

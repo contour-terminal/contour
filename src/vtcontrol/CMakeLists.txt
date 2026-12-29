@@ -16,6 +16,7 @@ add_library(vtcontrol STATIC
     LegacySpelling.cpp
     LegacySpelling.hpp
     Json.hpp
+    JsonString.hpp
     ObjectRef.cpp
     ObjectRef.hpp
     Reflect.hpp

@@ -328,3 +328,20 @@ TEST_CASE("only the live Windows layout knows a key's AltGr level", "[input][pla
           == AltGrLevel::Empty);
 #endif
 }
+
+TEST_CASE("the base layout key is read from the scan code, not the VK code", "[input][platform][win32]")
+{
+    auto const layout = contour::input::makeWin32UsKeyboardLayout();
+
+    // The key a US keyboard calls C (scan code 0x2E), wherever the layout puts VK_C.
+    CHECK(layout->baseLayoutKeyOf({ .virtualKey = 0x43, .scanCode = 0x2E }) == U'c');
+    // AZERTY: the key at the US Q position types 'a' and reports VK_A, but its base layout key is 'q'.
+    CHECK(layout->baseLayoutKeyOf({ .virtualKey = 0x41, .scanCode = 0x10 }) == U'q');
+    CHECK(layout->baseLayoutKeyOf({ .scanCode = 0x02 }) == U'1');
+    CHECK(layout->baseLayoutKeyOf({ .scanCode = 0x28 }) == U'\'');
+    CHECK(layout->baseLayoutKeyOf({ .scanCode = 0x39 }) == U' ');
+    // Function keys carry no character, and an extended scan code (keypad Divide, 0xE0 0x35) is not the
+    // main block's '/' key.
+    CHECK(layout->baseLayoutKeyOf({ .scanCode = 0x3B }) == 0);
+    CHECK(layout->baseLayoutKeyOf({ .scanCode = 0x135 }) == 0);
+}

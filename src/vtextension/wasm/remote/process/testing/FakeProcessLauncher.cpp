@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <vtextension/wasm/remote/process/testing/FakeProcessLauncher.hpp>
 
+#include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -44,6 +45,8 @@ struct FakeProcessLauncher::State
     std::set<std::size_t> survivors;            ///< The processes kill() does not end.
     std::map<std::size_t, LaunchError>
         reapFailures; ///< What each process's tryReap() fails with, if it does.
+    /// The CPU time each process reports, if it reports one; no process does until setCpuTime().
+    std::map<std::size_t, std::chrono::nanoseconds> cpuTimes;
 };
 
 namespace
@@ -81,6 +84,13 @@ namespace
             if (auto const failure = _state->reapFailures.find(_index); failure != _state->reapFailures.end())
                 return std::unexpected(failure->second);
             return _state->launches[_index].exit;
+        }
+
+        [[nodiscard]] std::optional<std::chrono::nanoseconds> cpuTime() const noexcept override
+        {
+            auto const lock = std::scoped_lock { _state->mutex };
+            auto const spent = _state->cpuTimes.find(_index);
+            return spent == _state->cpuTimes.end() ? std::nullopt : std::optional { spent->second };
         }
 
         [[nodiscard]] Waitable waitable() const noexcept override { return Waitable {}; }
@@ -215,6 +225,12 @@ void FakeProcessLauncher::survivesKill(std::size_t index)
 {
     auto const lock = std::scoped_lock { _state->mutex };
     _state->survivors.insert(index);
+}
+
+void FakeProcessLauncher::setCpuTime(std::size_t index, std::chrono::nanoseconds spent)
+{
+    auto const lock = std::scoped_lock { _state->mutex };
+    _state->cpuTimes.insert_or_assign(index, spent);
 }
 
 void FakeProcessLauncher::failWatches(LaunchError error)

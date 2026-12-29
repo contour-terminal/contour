@@ -141,6 +141,13 @@ std::function<void()> InProcessHost::runReturned()
     return std::exchange(_onDeath, nullptr);
 }
 
+std::optional<remote::HostCpuReading> InProcessHost::readCpu(std::size_t lane) noexcept
+{
+    return _host.laneCpuTime(lane).transform([this](std::chrono::nanoseconds spent) {
+        return remote::HostCpuReading { .spent = spent, .sample = _cpuReadings.fetch_add(1) + 1 };
+    });
+}
+
 InProcessHost::ServingState InProcessHost::state() const noexcept
 {
     return _state.load();

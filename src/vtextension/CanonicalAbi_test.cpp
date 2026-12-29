@@ -13,6 +13,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <limits>
 #include <optional>
 #include <ranges>
@@ -282,6 +283,19 @@ TEST_CASE("CanonicalAbi.preparedStoreOfEmptyContentsAllocatesNothing", "[vtexten
     REQUIRE(prepared.has_value());
     CHECK(prepared->blocks.size() == 1);
     CHECK(prepared->addresses.empty());
+}
+
+TEST_CASE("CanonicalAbi.resultWithoutValue", "[vtextension]")
+{
+    // `result<_, E>`: a case 0 without a payload, so a discriminant and the error's one flat value.
+    using VoidResult = std::expected<void, abi::CommandError>;
+    STATIC_CHECK(abi::Codec<VoidResult>::FlatCount == 2);
+    auto const ok = VoidResult {};
+    auto const failed = VoidResult { std::unexpected(abi::CommandError::Denied) };
+    CHECK(flatRoundTrip(ok) == ok);
+    CHECK(flatRoundTrip(failed) == failed);
+    CHECK(roundTrip(ok) == ok);
+    CHECK(roundTrip(failed) == failed);
 }
 
 TEST_CASE("CanonicalAbi.flatEvent", "[vtextension]")

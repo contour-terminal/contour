@@ -5,10 +5,13 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cassert>
 #include <cerrno>
 #include <chrono>
 #include <climits>
+#include <condition_variable>
+#include <cstdint>
 #include <cstring>
 #include <deque>
 #include <expected>
@@ -37,6 +40,9 @@ namespace crispy
 
 /// Implements waiting for a set of file descriptors to become readable.
 ///
+/// One thread waits (waitOne()) at a time: a PTY's reader. Any thread may want, cancel or wake. cancelRead()
+/// relies on it -- one wakeup returns the one wait, where a second waiter could miss it and keep the cancel
+/// waiting for good -- and a debug build asserts it.
 class PosixReadSelector
 {
   public:
@@ -79,12 +85,22 @@ class PosixReadSelector
         return _fds.size();
     }
 
+    /// Stops waiting for @p fd, and returns only once no waitOne() still polls it: woken, a wait in progress
+    /// lets go of it, so that @p fd may be closed at once. Closing a descriptor that another thread polls is
+    /// unspecified, and on macOS the close() of a PTY's master can then wait for that poll() for good.
     void cancelRead(int fd) noexcept
     {
-        auto const _ = std::scoped_lock { _fdsMutex };
+        auto lock = std::unique_lock { _fdsMutex };
         assert(std::count(_fds.begin(), _fds.end(), fd) == 1);
         auto gc = std::ranges::remove(_fds, fd);
         _fds.erase(gc.begin(), gc.end());
+        if (std::ranges::find(_polled, fd) == _polled.end())
+            return;
+        // The wait polls it, or is about to: the break pipe returns its poll() either way.
+        wakeup();
+        // That poll, not the next one the woken wait starts, which no longer has @p fd.
+        auto const polling = _pollGeneration;
+        _pollEnded.wait(lock, [&] { return _pollGeneration != polling; });
     }
 
     void wakeup() noexcept
@@ -110,6 +126,17 @@ class PosixReadSelector
         return std::ranges::find(_fds, fd) != _fds.end();
     }
 
+    /// @return How many times waitOne() took a snapshot and ended its poll(), added up: odd while a wait
+    ///         polls its snapshot (or is about to), which is what cancelRead() waits out, even in between.
+    ///         For tests, to know a wait holds a descriptor, and that it let go.
+    [[nodiscard]] uint64_t pollGeneration() const noexcept
+    {
+        auto const _ = std::scoped_lock { _fdsMutex };
+        return _pollGeneration;
+    }
+
+    /// Waits until a registered descriptor is readable, or @p timeout passed, or wakeup() was called. One
+    /// thread at a time (see the class).
     std::optional<int> waitOne(std::optional<std::chrono::milliseconds> timeout = std::nullopt) noexcept
     {
         if (auto const fd = tryPopPending(); fd.has_value())
@@ -132,6 +159,10 @@ class PosixReadSelector
             polled.push_back(pollfd { .fd = _breakPipeReader.get(), .events = POLLIN, .revents = 0 });
             for (auto const fd: _fds)
                 polled.push_back(pollfd { .fd = fd, .events = POLLIN, .revents = 0 });
+            // Polled from here until the poll() returned: what a cancelRead() of one of them waits out.
+            assert(!isPolling() && "one thread waits on a PosixReadSelector at a time");
+            ++_pollGeneration;
+            _polled = _fds;
         }
 
         auto const timeoutMs =
@@ -140,6 +171,12 @@ class PosixReadSelector
                 : -1;
 
         auto const result = ::poll(polled.data(), static_cast<nfds_t>(polled.size()), timeoutMs);
+        {
+            auto const _ = std::scoped_lock { _fdsMutex };
+            ++_pollGeneration;
+            _polled.clear();
+        }
+        _pollEnded.notify_all();
 
         if (result <= 0)
             return std::nullopt;
@@ -167,6 +204,9 @@ class PosixReadSelector
     }
 
   private:
+    /// @return Whether a waitOne() holds a snapshot. Called with _fdsMutex held.
+    [[nodiscard]] bool isPolling() const noexcept { return _pollGeneration % 2 == 1; }
+
     std::optional<int> tryPopPending() noexcept
     {
         if (_pending.empty())
@@ -185,6 +225,9 @@ class PosixReadSelector
                                   //!< waitOne() snapshots it; the epoll backend delegates this to the
                                   //!< kernel, the posix backend must synchronize the vector itself.
     std::vector<int> _fds;
+    std::vector<int> _polled;           //!< The snapshot the one waitOne() in progress polls; empty between.
+    uint64_t _pollGeneration = 0;       //!< Odd while a waitOne() polls its snapshot, see pollGeneration().
+    std::condition_variable _pollEnded; //!< Told when a waitOne()'s poll() returned.
     std::deque<int> _pending;
     PosixReadSelector(FileDescriptor reader, FileDescriptor writer) noexcept:
         _breakPipeReader { std::move(reader) }, _breakPipeWriter { std::move(writer) }

@@ -3,6 +3,7 @@
 
 #include <core/Utf8Path.hpp>
 
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <optional>
@@ -12,6 +13,8 @@
 #include <utility>
 
 #ifndef _WIN32
+    #include <vtpty/UnixUtils.hpp>
+
     #include <paths.h>
     #include <unistd.h>
 #endif
@@ -24,17 +27,39 @@ namespace
     /// Finds the file a candidate path names to run, if any.
     using FileFinder = std::function<std::optional<std::filesystem::path>(std::filesystem::path const&)>;
 
-    /// @return The file @p find finds for @p named in the first entry of @p searchPath that has one; an
-    ///         empty entry, which POSIX reads as the current directory, deliberately skipped, because
-    ///         resolving a name against the cwd is the ambiguity a PATH walk exists to remove.
+    /// Which PATH entries a lookup searches.
+    enum class PathEntries : uint8_t
+    {
+        /// Every entry but an empty one, which POSIX reads as the current directory: skipped, because
+        /// resolving a name against the cwd is the ambiguity a PATH walk exists to remove.
+        NonEmpty,
+        /// The absolute entries only: an empty or relative one would name a file inside a held directory
+        /// (findProgramInHeldDirectory()).
+        AbsoluteOnly,
+    };
+
+    /// @return Whether @p directory is an entry @p searched searches.
+    [[nodiscard]] bool isSearched(PathEntries searched, std::filesystem::path const& directory)
+    {
+        switch (searched)
+        {
+            case PathEntries::NonEmpty: return !directory.empty();
+            case PathEntries::AbsoluteOnly: return directory.is_absolute();
+        }
+        return false;
+    }
+
+    /// @return The file @p find finds for @p named in the first entry of @p searchPath that has one, of the
+    ///         entries @p searched accepts.
     [[nodiscard]] std::optional<std::string> findOnPath(std::filesystem::path const& named,
                                                         std::string_view searchPath,
+                                                        PathEntries searched,
                                                         FileFinder const& find)
     {
         for (auto const entry: std::views::split(searchPath, PathListSeparator))
         {
             auto const directory = core::pathFromUtf8(std::string_view { entry });
-            if (!directory || directory->empty())
+            if (!directory || !isSearched(searched, *directory))
                 continue;
             if (auto const found = find(*directory / named))
                 return core::pathToUtf8(*found);
@@ -56,7 +81,8 @@ std::string resolveExecutablePath(std::string_view program,
     auto const executable = [&fileSystem](std::filesystem::path const& candidate) {
         return fileSystem.isExecutableFile(candidate) ? std::optional { candidate } : std::nullopt;
     };
-    return findOnPath(*named, searchPath, executable).value_or(std::string { program });
+    return findOnPath(*named, searchPath, PathEntries::NonEmpty, executable)
+        .value_or(std::string { program });
 }
 
 std::optional<std::string> findProgram(std::string_view program, ProgramSearch const& search)
@@ -80,8 +106,33 @@ std::optional<std::string> findProgram(std::string_view program, ProgramSearch c
     if (named->has_parent_path())
         return programFile(named->is_relative() ? search.workingDirectory / *named : *named)
             .transform([](std::filesystem::path const& found) { return core::pathToUtf8(found); });
-    return findOnPath(*named, search.path, programFile);
+    return findOnPath(*named, search.path, PathEntries::NonEmpty, programFile);
 }
+
+#ifndef _WIN32
+std::optional<std::string> findProgramInHeldDirectory(DirectoryHandle const& directory,
+                                                      std::optional<std::string_view> path,
+                                                      std::string_view program)
+{
+    auto const named = core::pathFromUtf8(program);
+    if (program.empty() || !named)
+        return std::nullopt;
+    auto const isExecutable = [descriptor = directory.descriptor()](std::filesystem::path const& candidate) {
+        return util::isExecutableIn(descriptor, core::pathToUtf8(candidate));
+    };
+    if (named->has_parent_path())
+        return isExecutable(*named) ? std::optional { std::string { program } } : std::nullopt;
+    return findOnPath(
+        *named,
+        execSearchPath(path.transform([](std::string_view value) { return std::string { value }; })),
+        PathEntries::AbsoluteOnly,
+        [&isExecutable](std::filesystem::path const& candidate) -> std::optional<std::filesystem::path> {
+            if (!isExecutable(candidate))
+                return std::nullopt;
+            return candidate;
+        });
+}
+#endif
 
 std::string execSearchPath(std::optional<std::string> environmentPath)
 {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <vtpty/OwnedFd.hpp>
 #include <vtpty/Process.hpp>
+#include <vtpty/PtyAdoption.hpp>
 #include <vtpty/UnixPty.hpp>
 #include <vtpty/UnixUtils.hpp>
 #include <vtpty/test/ProcessTesting.hpp>
@@ -9,6 +10,7 @@
 #include <crispy/BufferObject.hpp>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <sys/ioctl.h>
 #include <sys/resource.h>
@@ -19,6 +21,7 @@
 #include <chrono>
 #include <csignal>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <future>
 #include <optional>
@@ -186,6 +189,83 @@ TEST_CASE("UnixPty.isClosed.seesAConcurrentClose", "[vtpty][unixpty][threading]"
     closer.join();
 }
 
+TEST_CASE("UnixPty.close.waitsOutItsReadersPollWithoutDeadlock", "[vtpty][unixpty][threading]")
+{
+    // close() now waits until its reader's poll() let go of the master (PosixReadSelector::cancelRead()), and
+    // the reader comes back for the PTY's lock as soon as that poll() returns: the wait must end however the
+    // two interleave, with the reader in and out of its poll() as echoed input arrives. This does not
+    // reproduce the macOS close() that waited on that poll() for good -- 12000 such rounds under load never
+    // did, the kernel's side of it being a race no seam here reaches; the selector's test
+    // (PosixReadSelector.cancel_read_lets_no_wait_poll_the_descriptor_on) pins what prevents it.
+    constexpr auto Rounds = 300;
+    auto hung = 0;
+    for ([[maybe_unused]] auto const round: std::views::iota(0, Rounds))
+    {
+        auto pty = vtpty::UnixPty {
+            vtpty::PageSize { .lines = vtpty::LineCount(24), .columns = vtpty::ColumnCount(80) }, std::nullopt
+        };
+        REQUIRE(pty.start().has_value());
+        auto pool = crispy::BufferObjectPool<char> { 4096 };
+        auto const reading = std::async(std::launch::async, [&pty, &pool] {
+            while (!pty.isClosed())
+                std::ignore = pty.read(*pool.allocateBufferObject(), std::nullopt, 4096);
+        });
+        // What is typed is echoed back to the master: the reader goes in and out of its poll() all the while.
+        auto const typing = std::async(std::launch::async, [&pty] {
+            while (!pty.isClosed())
+                std::ignore = pty.write("typed\n");
+        });
+        std::this_thread::sleep_for(1ms);
+
+        auto closing = std::async(std::launch::async, [&pty] { pty.close(); });
+        if (closing.wait_for(5s) != std::future_status::ready)
+        {
+            ++hung;
+            pty.wakeupReader(); // so that the test ends, failed
+        }
+        closing.get();
+        REQUIRE(reading.wait_for(5s) == std::future_status::ready);
+        REQUIRE(typing.wait_for(5s) == std::future_status::ready);
+    }
+    CHECK(hung == 0);
+}
+
+TEST_CASE("UnixPty.waitForClosed.endsWithTheCloseOrTheHandover", "[vtpty][unixpty][threading]")
+{
+    // The wait watches the close signal, not the master: a close -- or a handover, which lets the master go
+    // -- ends it, and close() never closes a descriptor the wait polls.
+    enum class Ending : uint8_t
+    {
+        Close = 0,
+        Handover,
+    };
+    auto const ending = GENERATE(Ending::Close, Ending::Handover);
+    auto pty =
+        vtpty::UnixPty { vtpty::PageSize { .lines = vtpty::LineCount(24), .columns = vtpty::ColumnCount(80) },
+                         std::nullopt };
+    REQUIRE(pty.start().has_value());
+    auto const waiting = std::async(std::launch::async, [&pty] { pty.waitForClosed(); });
+    REQUIRE(waiting.wait_for(100ms) == std::future_status::timeout);
+
+    auto handedOver = std::optional<vtpty::InheritedPty> {};
+    switch (ending)
+    {
+        case Ending::Close: pty.close(); break;
+        case Ending::Handover: {
+            auto released = pty.releaseHandover();
+            REQUIRE(released.has_value());
+            handedOver = *std::move(released);
+            break;
+        }
+    }
+    auto const ended = waiting.wait_for(5s) == std::future_status::ready;
+    if (!ended)
+        pty.close(); // so that the test ends, failed (a close; a handover that does not end it hangs it)
+    CHECK(ended);
+    if (handedOver)
+        vtpty::closeInherited(*handedOver);
+}
+
 TEST_CASE("UnixPty.resizeScreen.racesAConcurrentClose", "[vtpty][unixpty][threading]")
 {
     // The session's parser thread closes the PTY the moment its shell exits, while the GUI thread may be
@@ -276,18 +356,19 @@ TEST_CASE("UnixPty.pageSize.seesAConcurrentResize", "[vtpty][unixpty][threading]
     // The daemon's loop thread resizes a PTY while its reader thread asks for its size. Read unlocked, the
     // size raced the locked write; under the clang-tsan tree that is reported on every run.
     constexpr auto Rounds = 2000;
-    auto const small = vtpty::PageSize { .lines = vtpty::LineCount(24), .columns = vtpty::ColumnCount(80) };
+    auto const smallSize =
+        vtpty::PageSize { .lines = vtpty::LineCount(24), .columns = vtpty::ColumnCount(80) };
     auto const large = vtpty::PageSize { .lines = vtpty::LineCount(50), .columns = vtpty::ColumnCount(132) };
-    auto pty = vtpty::UnixPty { small, std::nullopt };
+    auto pty = vtpty::UnixPty { smallSize, std::nullopt };
     REQUIRE(pty.start().has_value());
     auto resizer = std::thread { [&] {
         for (auto const round: std::views::iota(0, Rounds))
-            pty.resizeScreen(round % 2 == 0 ? large : small);
+            pty.resizeScreen(round % 2 == 0 ? large : smallSize);
     } };
     for ([[maybe_unused]] auto const round: std::views::iota(0, Rounds))
     {
         auto const size = pty.pageSize();
-        CHECK((size == small || size == large));
+        CHECK((size == smallSize || size == large));
     }
     resizer.join();
     pty.close();

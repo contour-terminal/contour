@@ -150,6 +150,7 @@ namespace
                                PreparedBlock { .alignment = 1, .bytes = raw({ 'a', 'b', 'c' }) } },
                    .addresses = { PreparedAddress { .block = 0, .offset = 0, .target = 1 } } } } },
         CallHost { .functionIndex = 4, .arguments = { 1, 2, 3 } },
+        CallHost { .functionIndex = 4, .arguments = { 1 }, .guestCpuNanoseconds = 1'234'567 },
         HostResult { .error = ExtensionError::PermissionDenied },
         CallResult { .failure = CallFailure::HostFailure, .argv = { 42 } },
         CallResult { .failure = CallFailure::HostCrashed, .argv = {} },
@@ -159,6 +160,7 @@ namespace
                      .copied = CopyStatus::Copied,
                      .bytes = raw({ '1', '2', ':', '0', '0' }) },
         CallResult { .failure = std::nullopt, .argv = { 16 }, .copied = CopyStatus::TooLarge },
+        CallResult { .failure = std::nullopt, .argv = { 1 }, .guestCpuNanoseconds = UINT64_MAX },
         HostResult { .error = ExtensionError::HostUnavailable },
         MemoryRead { .instanceId = 11, .address = 0x10000, .size = 256 },
         MemoryData { .status = MemoryStatus::Ok, .bytes = raw({ 1, 2, 3 }) },
@@ -328,20 +330,20 @@ TEST_CASE("PduCodec.overCapIsRejectedFromTheHeader", "[vtextension]")
     CHECK(errorOf(lengthOnly, PduTable.front()) == DecodeError::OverCap);
 
     // The stream's limits move the caps that follow them.
-    auto const small = PduLimits { .maxModuleBytes = 100, .maxMemoryBytes = 200, .maxArtifactBytes = 0 };
+    auto const narrow = PduLimits { .maxModuleBytes = 100, .maxMemoryBytes = 200, .maxArtifactBytes = 0 };
     auto const load = encoded(Load { .runtimeId = 1, .moduleId = 2, .bytes = std::vector<std::byte>(100) });
     auto const& loadRow = PduTable.at(std::to_underlying(PduKind::Load) - 1);
-    CHECK(decodeFrame(load, loadRow.direction, homeChannelOf(loadRow), small).has_value());
+    CHECK(decodeFrame(load, loadRow.direction, homeChannelOf(loadRow), narrow).has_value());
     auto const tooLarge =
         encoded(Load { .runtimeId = 1, .moduleId = 2, .bytes = std::vector<std::byte>(200) });
-    CHECK(decodeFrame(tooLarge, loadRow.direction, homeChannelOf(loadRow), small).error()
+    CHECK(decodeFrame(tooLarge, loadRow.direction, homeChannelOf(loadRow), narrow).error()
           == DecodeError::OverCap);
 
     // The PDUs carrying artifacts leave room for one, beside what they carried before.
     auto const capOf = [](PduKind kind, PduLimits const& limits) {
         return PduTable.at(std::to_underlying(kind) - 1).sizeCap(limits);
     };
-    for (auto const& limits: { small, PduLimits {} })
+    for (auto const& limits: { narrow, PduLimits {} })
     {
         INFO("artifacts of up to " << limits.maxArtifactBytes << " bytes");
         CHECK(capOf(PduKind::RuntimeCreated, limits) == 96);
@@ -718,9 +720,35 @@ TEST_CASE("PduCodec.directionAndChannelAreChecked", "[vtextension]")
     CHECK(PduTable.at(std::to_underlying(PduKind::Grown) - 1).direction == Direction::ToHelper);
 }
 
-TEST_CASE("PduCodec.protocolVersionIsSeven", "[vtextension]")
+TEST_CASE("PduCodec.protocolVersionIsEight", "[vtextension]")
 {
-    STATIC_CHECK(ProtocolVersion == 7);
+    // Version 8: CallHost and CallResult report the CPU time a guest call spent in the host.
+    STATIC_CHECK(ProtocolVersion == 8);
+}
+
+TEST_CASE("PduCodec.guestCpuTimeFitsEveryCap", "[vtextension]")
+{
+    // The CPU time at its widest, beside every other field at its largest, still fits each row's cap: a
+    // CallHost, and a CallResult whose deferred host calls each carry one too.
+    auto const limits = PduLimits { .maxModuleBytes = 100, .maxMemoryBytes = 200, .maxArtifactBytes = 1000 };
+    auto const widest = CallHost { .functionIndex = UINT32_MAX,
+                                   .arguments = std::vector<uint32_t>(MaxHostParameters, UINT32_MAX),
+                                   .guestCpuNanoseconds = UINT64_MAX };
+    auto const result = CallResult { .failure = std::nullopt,
+                                     .argv = std::vector<uint32_t>(MaxCallValues, UINT32_MAX),
+                                     .deferred = std::vector<CallHost>(MaxDeferredHostCalls, widest),
+                                     .copied = CopyStatus::Copied,
+                                     .bytes = std::vector<std::byte>(200),
+                                     .guestCpuNanoseconds = UINT64_MAX };
+    for (auto const& pdu: { Pdu { widest }, Pdu { result } })
+    {
+        auto const frame = encoded(pdu);
+        CHECK(withinLimits(pdu, bodyBytesOf(frame), limits));
+        CHECK(errorOf(frame, rowOf(pdu), limits) == std::nullopt);
+        auto const decoded = decodeFrame(frame, rowOf(pdu).direction, ChannelKind::Lane, limits);
+        REQUIRE(decoded.has_value());
+        CHECK(decoded->pdu == pdu);
+    }
 }
 
 TEST_CASE("PduCodec.callFieldsHoldToTheirOwnCaps", "[vtextension]")

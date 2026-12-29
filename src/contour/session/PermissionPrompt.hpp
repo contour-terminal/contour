@@ -241,9 +241,14 @@ inline constexpr auto RepresentedAllowHold = std::chrono::milliseconds { 500 };
 /// (RepresentedAllowHold).
 inline constexpr auto AllowHeldKey = std::string_view { "allowHeld" };
 
-/// @p prompt as QML reads it (TerminalSession::pendingPermission()): `id`, `title`, `lines` (`{text, weight,
-/// style}`), `denyText`, `allowText`, `rememberText`, `rememberScope`, `initialMemory`, `defaultDecision` and
-/// `allowOnce`, every enum as its underlying int.
+/// @p line as QML reads it, every enum as its underlying int: what each entry of a prompt's `lines` is.
+/// @param line One line of a prompt's detail.
+/// @return `{text, weight, style}`.
+[[nodiscard]] QVariantMap promptLineMap(PromptLine const& line);
+
+/// @p prompt as QML reads it (TerminalSession::pendingPermission()): `id`, `title`, `lines`
+/// (promptLineMap()), `denyText`, `allowText`, `rememberText`, `rememberScope`, `initialMemory`,
+/// `defaultDecision` and `allowOnce`, every enum as its underlying int.
 /// @param prompt The question.
 /// @param questionId The id an answer to it names.
 /// @return The map.

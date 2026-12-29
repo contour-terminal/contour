@@ -74,6 +74,12 @@ class FakeProcessLauncher final: public IProcessLauncher
     /// @param error What tryReap() fails with.
     void failReap(std::size_t index, LaunchError error);
 
+    /// Makes the @p index-th process report @p spent as its CPU time from now on; until then it reports none,
+    /// as a process the system does not tell about.
+    /// @param index The process, counted from 0 in launch order.
+    /// @param spent What cpuTime() answers.
+    void setCpuTime(std::size_t index, std::chrono::nanoseconds spent);
+
     /// Makes every watch() of every set fail with @p error from now on.
     void failWatches(LaunchError error);
 

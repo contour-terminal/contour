@@ -219,7 +219,9 @@ PermissionPrompt consentPrompt(std::string title, std::vector<PromptLine> lines)
                               .allowText = "Allow",
                               .rememberText = std::string { ExtensionRememberText },
                               .rememberScope = PermissionMemory::Persistent,
-                              .initialMemory = PermissionMemory::Persistent,
+                              // Unticked: a grant that may let an extension type commands is never one
+                              // the user walks into. Allow stays off until they tick it themselves.
+                              .initialMemory = PermissionMemory::Once,
                               .defaultDecision = PermissionDecision::Deny,
                               .allowOnce = AllowOnce::Withheld };
 }
@@ -240,16 +242,21 @@ std::expected<ConsentVerdict, ConsentAnswerError> consentVerdictFor(PermissionDe
     return std::unexpected { ConsentAnswerError::ScopeNotOffered };
 }
 
+QVariantMap promptLineMap(PromptLine const& line)
+{
+    return QVariantMap {
+        { QStringLiteral("text"), QString::fromStdString(line.text) },
+        { QStringLiteral("weight"), static_cast<int>(std::to_underlying(line.weight)) },
+        { QStringLiteral("style"), static_cast<int>(std::to_underlying(line.style)) },
+    };
+}
+
 QVariantMap permissionPromptMap(PermissionPrompt const& prompt, int questionId)
 {
     auto lines = QVariantList {};
     lines.reserve(static_cast<qsizetype>(prompt.lines.size()));
     for (auto const& line: prompt.lines)
-        lines.append(QVariantMap {
-            { QStringLiteral("text"), QString::fromStdString(line.text) },
-            { QStringLiteral("weight"), static_cast<int>(std::to_underlying(line.weight)) },
-            { QStringLiteral("style"), static_cast<int>(std::to_underlying(line.style)) },
-        });
+        lines.append(promptLineMap(line));
     return QVariantMap {
         { QStringLiteral("id"), questionId },
         { QStringLiteral("title"), QString::fromStdString(prompt.title) },

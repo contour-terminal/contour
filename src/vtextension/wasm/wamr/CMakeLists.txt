@@ -52,4 +52,12 @@ if(TARGET vtextension_test)
         WamrEngine_test.cpp
     )
     target_link_libraries(vtextension_test PRIVATE vtextension_wamr_engine contour::wamr)
+
+    # The configure-time probe (cmake/WasmFeatureProbe.cpp) built against the WAMR this build uses, so the path a
+    # system WAMR is judged by runs on every build: exit 0 means every required wasm feature ran.
+    add_executable(wasm_feature_probe ${PROJECT_SOURCE_DIR}/cmake/WasmFeatureProbe.cpp)
+    target_include_directories(wasm_feature_probe PRIVATE ${PROJECT_SOURCE_DIR}/src)
+    target_link_libraries(wasm_feature_probe PRIVATE contour::wamr)
+    add_test(NAME wasm_feature_probe COMMAND wasm_feature_probe)
+    set_tests_properties(wasm_feature_probe PROPERTIES LABELS "lint" TIMEOUT 60)
 endif()

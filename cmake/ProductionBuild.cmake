@@ -94,6 +94,16 @@ if("macos" IN_LIST _contour_keys)
     add_compile_options("$<$<COMPILE_LANGUAGE:OBJC,OBJCXX>:${CMAKE_CXX_COMPILE_OPTIONS_IPO}>")
 endif()
 
+# <platform key>|<target>: the test programs whose own sources stay out of the whole-program optimization.
+# Their sources outweigh the code they test, and the linker generates code for all of it in one process, two
+# links at a time: on the Windows runner it ran out of memory (C1002) linking contour_gui_test beside one of
+# the others. The libraries they link stay optimized, as in the programs that ship.
+set(_contour_targets_without_ipo
+    "msvc|contour_gui_test"
+    "msvc|contour_gui_test_heavy"
+    "msvc|contour_test"
+    "msvc|vthost_test")
+
 # --- the flag table ------------------------------------------------------------------------------
 
 # <platform key>|<where>|<flag>. where: compile (C/C++ compile lines), link (executable and
@@ -154,6 +164,15 @@ endforeach()
 # --- the manifest scripts/check-production-build.py reads ----------------------------------------
 
 list(APPEND _contour_compile_flags ${CMAKE_CXX_COMPILE_OPTIONS_IPO})
+set(_contour_plain_targets "")
+foreach(_row IN LISTS _contour_targets_without_ipo)
+    string(REPLACE "|" ";" _fields "${_row}")
+    list(GET _fields 0 _key)
+    list(GET _fields 1 _target)
+    if(_key IN_LIST _contour_keys)
+        list(APPEND _contour_plain_targets "${_target}")
+    endif()
+endforeach()
 set(_contour_tool "")
 if(NOT _contour_probe STREQUAL "-")
     get_filename_component(_contour_linker_dir "${CMAKE_LINKER}" DIRECTORY)
@@ -189,10 +208,32 @@ _contour_json_array(_contour_first_party_json ${_contour_first_party_dirs})
 string(JSON _contour_manifest SET "${_contour_manifest}" first_party_dirs "${_contour_first_party_json}")
 string(JSON _contour_manifest SET "${_contour_manifest}" third_party_dirs "[\"_deps\",\"vendor\"]")
 string(JSON _contour_manifest SET "${_contour_manifest}" compile_flags "${_contour_compile_json}")
+_contour_json_array(_contour_ipo_json ${CMAKE_CXX_COMPILE_OPTIONS_IPO})
+_contour_json_array(_contour_plain_targets_json ${_contour_plain_targets})
+string(JSON _contour_manifest SET "${_contour_manifest}" ipo_flags "${_contour_ipo_json}")
+string(JSON _contour_manifest SET "${_contour_manifest}" targets_without_ipo "${_contour_plain_targets_json}")
 if(_contour_tool)
     string(JSON _contour_manifest SET "${_contour_manifest}" tool "\"${_contour_tool}\"")
 endif()
 file(WRITE "${PROJECT_BINARY_DIR}/production-build.json" "${_contour_manifest}\n")
+
+# --- the test programs without whole-program optimization ----------------------------------------
+
+## Takes the targets of _contour_targets_without_ipo out of the whole-program optimization, once every target
+## exists. One this build does not have (its tests are off) is skipped.
+function(_contour_exempt_targets_from_ipo)
+    foreach(_target IN LISTS _contour_plain_targets)
+        if(NOT TARGET ${_target})
+            continue()
+        endif()
+        set_target_properties(${_target} PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF)
+        # The libraries it links are optimized still: without the option the linker finds that out halfway
+        # and starts over.
+        target_link_options(${_target} PRIVATE ${CMAKE_CXX_LINK_OPTIONS_IPO})
+    endforeach()
+endfunction()
+
+cmake_language(DEFER CALL _contour_exempt_targets_from_ipo)
 
 # --- no first-party shared or module library -----------------------------------------------------
 

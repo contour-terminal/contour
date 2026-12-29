@@ -30,8 +30,10 @@
 #include <utility>
 #include <vector>
 
+#include <libproc.h>
 #include <unistd.h>
 
+#include <mach/mach_time.h>
 #include <vtextension/wasm/remote/process/PosixLaunch.hpp>
 #include <vtextension/wasm/remote/process/ProcessLauncher.hpp>
 
@@ -47,6 +49,20 @@ namespace
 
     /// The EVFILT_USER event a wake triggers.
     constexpr auto WakeIdent = uintptr_t { 0 };
+
+    /// @return The CPU time of every thread of process @p pid so far; nothing where the system refuses.
+    [[nodiscard]] std::optional<std::chrono::nanoseconds> taskCpuTime(pid_t pid) noexcept
+    {
+        auto info = proc_taskinfo {};
+        if (::proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &info, sizeof(info)) != static_cast<int>(sizeof(info)))
+            return std::nullopt;
+        // The task's times are in Mach absolute time, which is nanoseconds only where the timebase is 1/1.
+        auto timebase = mach_timebase_info_data_t {};
+        if (::mach_timebase_info(&timebase) != KERN_SUCCESS || timebase.denom == 0)
+            return std::nullopt;
+        auto const ticks = info.pti_total_user + info.pti_total_system;
+        return std::chrono::nanoseconds { static_cast<int64_t>(ticks * timebase.numer / timebase.denom) };
+    }
 
     class MacProcessHandle final: public IProcessHandle
     {
@@ -69,6 +85,12 @@ namespace
             if (reaped && *reaped)
                 _status = *reaped;
             return reaped;
+        }
+
+        [[nodiscard]] std::optional<std::chrono::nanoseconds> cpuTime() const noexcept override
+        {
+            // Once reaped, the pid may name another process.
+            return _status ? std::nullopt : taskCpuTime(_pid);
         }
 
         [[nodiscard]] Waitable waitable() const noexcept override { return _pid; }

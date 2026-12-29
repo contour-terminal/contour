@@ -88,20 +88,19 @@ Rectangle {
                     }
                 }
 
-                Button {
+                // The kit's buttons, as the Settings window's own footer and banners: one family, one height.
+                KitButton {
                     objectName: "indicatorAddButton"
-                    text: qsTr("＋ Add")
-                    flat: true
+                    text: qsTr("Add…")
                     font: chromeStyle.type.footnote
                     enabled: root.editable
                     Accessible.name: qsTr("Add a placeholder to the %1 segment").arg(root.segmentLabel)
                     onClicked: addPopup.open()
                 }
 
-                Button {
+                KitButton {
                     objectName: "indicatorRawToggleButton"
                     text: root.rawVisible ? qsTr("Hide template") : qsTr("Edit as text")
-                    flat: true
                     font: chromeStyle.type.footnote
                     Accessible.name: qsTr("Edit the %1 segment as a raw template").arg(root.segmentLabel)
                     onClicked: root.rawVisible = !root.rawVisible
@@ -118,7 +117,7 @@ Rectangle {
             Layout.fillWidth: true
             Layout.bottomMargin: chromeStyle.space.s2
             enabled: root.editable
-            font: Qt.font({ family: "monospace", pixelSize: chromeStyle.type.body.pixelSize })
+            font: chromeStyle.type.monospace
             selectByMouse: true
             text: root.rawTemplate
             // Committed on commit rather than per keystroke, so a half-typed placeholder is not parsed and
@@ -171,7 +170,7 @@ Rectangle {
                         Label {
                             text: modelData.sample
                             color: chromeStyle.colors.settingsHelp
-                            font: Qt.font({ family: "monospace", pixelSize: chromeStyle.type.footnote.pixelSize })
+                            font: chromeStyle.type.monospaceFootnote
                             elide: Text.ElideRight
                             Layout.maximumWidth: chromeStyle.settings.sidebarWidth
                         }

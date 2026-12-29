@@ -8,6 +8,8 @@
 
 #include <contour/cli/AgentHookConfig.hpp>
 #include <contour/cli/AgentIntegrations.hpp>
+#include <contour/cli/AgentLogLayout.hpp>
+#include <contour/cli/ReportOutput.hpp>
 
 #include <core/Environment.hpp>
 #include <core/platform/FileSystem.hpp>
@@ -57,20 +59,23 @@ struct AgentTarget
     std::optional<AgentId> hookAgent; ///< The integration whose hooks it takes; none for no hooks.
     std::string_view hookFile;        ///< Its hook file beneath the configuration directory.
     RelocatedHookDirectory
-        relocatedHookDirectory; ///< What to do when the variable names a missing directory.
+        relocatedHookDirectory;         ///< What to do when the variable names a missing directory.
+    std::optional<AgentLogLayout> logs; ///< Where it keeps its session logs; none when none are read.
 };
 
 /// The agents `contour agent setup` knows.
 inline constexpr auto AgentTargets = std::array {
-    AgentTarget { .name = "claude-code",
-                  .label = "Claude Code",
-                  .configDirEnv = "CLAUDE_CONFIG_DIR",
-                  .defaultDir = ".claude",
-                  .detection = AgentDetection::WhenConfigFound,
-                  .skillPath = "skills/contour/SKILL.md",
-                  .hookAgent = AgentId::ClaudeCode,
-                  .hookFile = "settings.json",
-                  .relocatedHookDirectory = RelocatedHookDirectory::Create },
+    AgentTarget {
+        .name = "claude-code",
+        .label = "Claude Code",
+        .configDirEnv = "CLAUDE_CONFIG_DIR",
+        .defaultDir = ".claude",
+        .detection = AgentDetection::WhenConfigFound,
+        .skillPath = "skills/contour/SKILL.md",
+        .hookAgent = AgentId::ClaudeCode,
+        .hookFile = "settings.json",
+        .relocatedHookDirectory = RelocatedHookDirectory::Create,
+        .logs = AgentLogLayout { .projectsDirectory = "projects", .entryTypes = ClaudeCodeEntryTypes } },
     // Codex reads its skills from ~/.agents, the row below.
     AgentTarget { .name = "codex",
                   .label = "Codex",
@@ -80,7 +85,8 @@ inline constexpr auto AgentTargets = std::array {
                   .skillPath = {},
                   .hookAgent = AgentId::Codex,
                   .hookFile = "hooks.json",
-                  .relocatedHookDirectory = RelocatedHookDirectory::MustExist },
+                  .relocatedHookDirectory = RelocatedHookDirectory::MustExist,
+                  .logs = std::nullopt },
     AgentTarget { .name = "agents",
                   .label = "Codex, OpenCode and other agents reading ~/.agents",
                   .configDirEnv = {},
@@ -89,8 +95,27 @@ inline constexpr auto AgentTargets = std::array {
                   .skillPath = "skills/contour/SKILL.md",
                   .hookAgent = std::nullopt,
                   .hookFile = {},
-                  .relocatedHookDirectory = RelocatedHookDirectory::Create },
+                  .relocatedHookDirectory = RelocatedHookDirectory::Create,
+                  .logs = std::nullopt },
 };
+
+/// The variable that names the home directory agents look in, the one Node's `os.homedir()` (which Claude
+/// Code is written in) reads first: `%USERPROFILE%` on Windows, where `$HOME` (as Git Bash or MSYS2 set it)
+/// is not what the agent looks at, `$HOME` elsewhere.
+#ifdef _WIN32
+inline constexpr auto AgentHomeVariable = std::string_view { "USERPROFILE" };
+#else
+inline constexpr auto AgentHomeVariable = std::string_view { "HOME" };
+#endif
+
+/// @param env The environment to read the home directory from.
+/// @return The home directory agents keep their configuration in: `AgentHomeVariable`'s, else the other
+///         platform's variable; none when neither names a path. Setup, transcript and stats all use it.
+[[nodiscard]] std::optional<std::filesystem::path> agentHome(core::Environment const& env);
+
+/// @param agent An agent's name, as `--agent` gives it.
+/// @return Its row when its session logs are read, else null.
+[[nodiscard]] AgentTarget const* findLogTarget(std::string_view agent) noexcept;
 
 /// The line that marks a skill file as ours: a file without it was written by someone else.
 inline constexpr auto AgentSkillMarker =
@@ -173,24 +198,26 @@ enum class ForeignSkill : uint8_t
     Replace,  ///< Overwrite it.
 };
 
-/// How outcomes are printed.
-enum class OutcomeFormat : uint8_t
-{
-    Text = 0, ///< One line per agent.
-    Json,     ///< A JSON array.
-};
-
 /// @param commaList The value of `--agent`: agent names separated by commas.
 /// @return The names, without empty entries.
 [[nodiscard]] std::vector<std::string> parseAgentList(std::string_view commaList);
 
+/// Maps a binary to the installed one it is a staged copy of: nullopt for a binary that is no staged copy,
+/// or whose installation is unknown or gone (vthost::DaemonImageStore::installationOf()).
+using InstallationOf = std::function<std::optional<std::filesystem::path>(std::filesystem::path const&)>;
+
 /// @param env Where `$APPIMAGE` is read.
 /// @param runningBinary The path of the running `contour` binary, asked only when it is needed.
-/// @return The binary the hooks are to run: under an AppImage the AppImage file, since the binary inside it
-///         lives in a mount that vanishes on exit; else the running binary. Or why that is unknown.
+/// @param installationOf Maps a staged copy to its installation.
+/// @return The binary the hooks are to run: the binary launched -- under an AppImage the AppImage file,
+///         since the binary inside it lives in a mount that vanishes on exit; else the running binary --
+///         or, where that is a daemon's staged copy, the installation it was copied from, so that the
+///         hooks a staged daemon checks for are the ones a setup from the installation writes, and survive
+///         the upgrade that replaces the copy. Or why the running binary is unknown.
 [[nodiscard]] std::expected<std::filesystem::path, std::string> hookExecutable(
     core::Environment const& env,
-    std::function<std::expected<std::filesystem::path, std::string>()> const& runningBinary);
+    std::function<std::expected<std::filesystem::path, std::string>()> const& runningBinary,
+    InstallationOf const& installationOf);
 
 /// Writes the skill, and installs or removes the hooks, of each requested agent. Text files it replaces --
 /// a skill, an agent's settings -- are replaced durably, and through a symlink to them (a dotfiles
@@ -225,6 +252,6 @@ enum class OutcomeFormat : uint8_t
 [[nodiscard]] std::string formatSkillOutcomes(std::span<AgentOutcome const> outcomes,
                                               SetupMode mode,
                                               HookAction action,
-                                              OutcomeFormat format);
+                                              ReportOutput format);
 
 } // namespace contour::cli

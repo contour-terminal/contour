@@ -3,6 +3,7 @@ set(_header_files
     BackgroundRenderer.hpp
     BoxDrawingRenderer.hpp
     LegacyComputingGlyphs.hpp
+    BoxDrawingStyle.hpp
     SoftFontRenderer.hpp
     ChipRenderer.hpp
     CursorRenderer.hpp

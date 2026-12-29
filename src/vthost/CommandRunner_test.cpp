@@ -15,6 +15,12 @@
 #include <string_view>
 #include <vector>
 
+#ifndef _WIN32
+    #include <sys/types.h>
+#endif
+
+#include <vtpty/testing/ProcessDeath.hpp>
+
 #include <vthost/CommandRunner.hpp>
 
 #ifndef _WIN32
@@ -149,6 +155,54 @@ TEST_CASE("a command that closes its output and then hangs is killed at the dead
                                           std::chrono::milliseconds { 200 });
     REQUIRE_FALSE(result.has_value());
     CHECK(result.error() == std::errc::timed_out);
+}
+
+TEST_CASE("a command's standard error is dropped however much it writes", "[vthost][service][command]")
+{
+    auto const runner = vthost::makeNativeCommandRunner();
+    auto const result =
+        runner->run(std::vector<std::string> { "sh", "-c", "head -c 67108864 /dev/zero >&2; echo ok" });
+    REQUIRE(result.has_value());
+    CHECK(result->exitCode == 0);
+    CHECK(result->standardOutput == "ok\n");
+}
+
+TEST_CASE("a command that prints more than the output cap fails rather than being cut short",
+          "[vthost][service][command]")
+{
+    auto const runner = vthost::makeNativeCommandRunner();
+    auto const atCap = runner->run(std::vector<std::string> {
+        "sh", "-c", std::format("head -c {} /dev/zero", vthost::CommandOutputCap) });
+    REQUIRE(atCap.has_value());
+    CHECK(atCap->standardOutput.size() == vthost::CommandOutputCap);
+
+    auto const beyond = runner->run(std::vector<std::string> {
+        "sh", "-c", std::format("head -c {} /dev/zero", vthost::CommandOutputCap + 1) });
+    REQUIRE_FALSE(beyond.has_value());
+    CHECK(beyond.error() == std::errc::value_too_large);
+}
+
+TEST_CASE("a command that outlives its deadline is ended with everything it started",
+          "[vthost][service][command]")
+{
+    auto const directory = core::testing::ScopedTempDir { "contour-runner" };
+    auto const pidFile = directory.path() / "pid";
+    auto const runner = vthost::makeNativeCommandRunner();
+    auto const result = runner->runWithin(
+        std::vector<std::string> {
+            "sh", "-c", R"(sleep 1000 & echo $! > "$1"; wait)", "sh", pidFile.string() },
+        std::chrono::milliseconds { 200 });
+    REQUIRE_FALSE(result.has_value());
+    CHECK(result.error() == std::errc::timed_out);
+
+    auto text = std::string {};
+    std::getline(std::ifstream { pidFile }, text);
+    auto pid = pid_t {};
+    REQUIRE(std::from_chars(text.data(), text.data() + text.size(), pid).ec == std::errc {});
+    // The background sleep was in the command's group: it got the group's SIGTERM, and its SIGKILL once the
+    // leader had ended, before the run answered. The run answers once the pipes are closed, which a dying
+    // process does a moment before the system counts it as dead.
+    CHECK(vtpty::testing::isDead(pid));
 }
 
 TEST_CASE("the native runner refuses an empty command", "[vthost][service][command]")

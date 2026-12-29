@@ -334,6 +334,15 @@ struct RGBAColor
 
     constexpr auto operator<=>(RGBAColor const&) const noexcept = default;
 };
+
+/// What the eye sees where @p top is drawn at its alpha over @p ground (mixColor() by that alpha).
+/// @param top    A colour drawn at its alpha.
+/// @param ground The opaque colour under it.
+/// @return @p top laid over @p ground: @p ground at alpha 0, @p top's own colour at 255.
+[[nodiscard]] constexpr RGBColor colorOver(RGBAColor top, RGBColor ground) noexcept
+{
+    return mixColor(ground, top.rgb(), static_cast<float>(top.alpha()) / 255.0F);
+}
 // }}}
 
 // {{{ Color

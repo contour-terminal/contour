@@ -3,6 +3,7 @@
 // The WASI preview 1 shim, function by function, against a plain 64 KiB memory and a deterministic
 // environment; and the environment a process runs it with.
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <array>
@@ -220,10 +221,26 @@ TEST_CASE("Preview1Shim.clock_res_get")
     CHECK(fresh.isUntouched());
 }
 
-TEST_CASE("Preview1Shim.fd_write")
+namespace
 {
+/// One call that takes a vector of buffers: what it reports for the standard streams, and the stream it is
+/// asked about when a buffer reaches past the memory.
+struct VectoredIo
+{
+    std::string_view function; ///< The shim function.
+    uint32_t reported;         ///< What it stores for two buffers of 5 and 7 bytes on a standard stream.
+    uint32_t stream;           ///< A standard stream it accepts.
+};
+} // namespace
+
+TEST_CASE("Preview1Shim.vectored buffers")
+{
+    auto const io = GENERATE(VectoredIo { .function = "fd_write", .reported = 12, .stream = 1 },
+                             VectoredIo { .function = "fd_read", .reported = 0, .stream = 0 });
+    INFO(io.function);
     auto guest = Guest {};
-    // Two buffers, of 5 and 7 bytes; nothing reads what they hold.
+    // Two buffers, of 5 and 7 bytes; nothing reads what they hold, and every standard stream is at its end
+    // for a read, so no buffer is written.
     guest.store32(300, 400);
     guest.store32(304, 5);
     guest.store32(308, 500);
@@ -231,21 +248,28 @@ TEST_CASE("Preview1Shim.fd_write")
     for (auto const fd: StandardStreams)
     {
         INFO("fd " << fd);
-        CHECK(guest.errnoOf("fd_write", { fd, 300, 2, 320 }) == Errno::Success);
-        CHECK(guest.load(320, 4) == 12);
+        guest.store32(320, 99);
+        CHECK(guest.errnoOf(io.function, { fd, 300, 2, 320 }) == Errno::Success);
+        CHECK(guest.load(320, 4) == io.reported);
     }
-    CHECK(guest.errnoOf("fd_write", { 1, 300, 0, 324 }) == Errno::Success);
-    CHECK(guest.load(324, 4) == 0);
     CHECK(guest.isUntouched(400, 5));
     CHECK(guest.isUntouched(500, 7));
 
-    CHECK(guest.errnoOf("fd_write", { 3, 300, 2, 328 }) == Errno::Badf);
+    CHECK(guest.errnoOf(io.function, { 3, 300, 2, 328 }) == Errno::Badf);
     CHECK(guest.isUntouched(328, 4));
 
     // A buffer reaching past the end of the memory.
     guest.store32(304, MemoryBytes);
-    CHECK(guest.errnoOf("fd_write", { 1, 300, 2, 328 }) == Errno::Fault);
+    CHECK(guest.errnoOf(io.function, { io.stream, 300, 2, 328 }) == Errno::Fault);
     CHECK(guest.isUntouched(328, 4));
+}
+
+TEST_CASE("Preview1Shim.fd_write.noBuffers")
+{
+    auto guest = Guest {};
+    guest.store32(324, 99);
+    CHECK(guest.errnoOf("fd_write", { 1, 300, 0, 324 }) == Errno::Success);
+    CHECK(guest.load(324, 4) == 0);
 }
 
 TEST_CASE("Preview1Shim.fd_write.totalBeyondU32IsInval")

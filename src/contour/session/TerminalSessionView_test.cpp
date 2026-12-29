@@ -928,6 +928,29 @@ TEST_CASE("TerminalSession::attachDisplay publishes the scrollbar's travel it ac
     session->detachDisplay(surface);
 }
 
+TEST_CASE("TerminalSession: dismissing the find bar ends its search", "[contour][session][search][view]")
+{
+    // Escape or the bar's close button: the highlights and the status line's "Search:" echo go with the bar,
+    // both of which are drawn from the terminal's pattern. Closing alone -- the bar handed to another
+    // session -- keeps it.
+    TestApp testApp;
+    auto held = makeSessionWithSurface(testApp.app());
+    held->terminal().writeToScreen("needle in the haystack\r\n");
+
+    held->searchBarOpened();
+    held->setSearchPattern(QStringLiteral("needle"));
+    REQUIRE(held->searchHasMatches());
+    held->searchBarClosed();
+    CHECK(held->terminal().search().pattern == U"needle");
+
+    held->searchBarOpened();
+    held->endSearch();
+    held->searchBarClosed();
+    CHECK(held->terminal().search().pattern.empty());
+    CHECK(held->searchPattern().isEmpty());
+    CHECK(held->searchSummary().isEmpty());
+}
+
 TEST_CASE("TerminalSession: a find-bar search into the scrollback outlives the auto-scroll",
           "[contour][session][search][view]")
 {
@@ -1146,6 +1169,29 @@ TEST_CASE("TerminalSession: a config reload keeps success marks in sync with the
 
     CHECK(session->gutterChrome().barPoints == initialThickness);
     CHECK(session->terminal().settings().gutter.successRailMark == expectedMark);
+}
+
+TEST_CASE("TerminalSession: a config reload hands the display the reloaded box-drawing style",
+          "[contour][session][view]")
+{
+    // The style is fixed when the renderer is built, so a reload that changed it must say so, or the
+    // renderer goes on drawing the old one. Parsing no longer reaches into the renderer to do it.
+    TestApp testApp;
+    auto session = makeDisplaylessSession(testApp.app());
+    auto surface = contour::test::FakeDisplaySurface {};
+    surface.attachedSession = session.get();
+    session->attachDisplay(surface);
+
+    auto reloaded = testApp.app().config();
+    reloaded.boxArcStyle.value() = vtrasterizer::BoxDrawingStyle::ArcStyle::Elliptic;
+    reloaded.brailleStyle.value() = vtrasterizer::BoxDrawingStyle::BrailleStyle::Solid;
+    session->applyReloadedConfig(reloaded, reloaded.defaultProfileName.value());
+
+    REQUIRE(surface.boxDrawingStylesSet.size() == 1);
+    CHECK(surface.boxDrawingStylesSet.back() == contour::config::boxDrawingStyleFor(reloaded));
+    CHECK(surface.boxDrawingStylesSet.back().arcStyle == vtrasterizer::BoxDrawingStyle::ArcStyle::Elliptic);
+
+    session->detachDisplay(surface);
 }
 
 TEST_CASE("TerminalSession: a profile switch re-applies sticky_header to the terminal",

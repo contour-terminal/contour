@@ -28,7 +28,9 @@
 #include <contour/window/CloseDialogTable.hpp>
 #include <contour/window/ContextMenuModel.hpp>
 #include <contour/window/DaemonDriftModel.hpp>
+#include <contour/window/DaemonExtensionConsentModel.hpp>
 #include <contour/window/DropZonePolicy.hpp>
+#include <contour/window/ExtensionRowsOf.hpp>
 #include <contour/window/HeaderBarLayout.hpp>
 #include <contour/window/HostChipState.hpp>
 #include <contour/window/LocationChip.hpp>
@@ -49,6 +51,7 @@
 #include <contour/window/TabLabel.hpp>
 #include <contour/window/TitleBandLayout.hpp>
 #include <contour/window/TitleBandSurface.hpp>
+#include <contour/window/TitleText.hpp>
 #include <contour/window/ToastPlacement.hpp>
 #include <contour/window/WindowActivation.hpp>
 #include <contour/window/WindowController.hpp>
@@ -74,11 +77,13 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <iterator>
 #include <limits>
 #include <mutex>
 #include <ranges>
 #include <string_view>
 #include <tuple>
+#include <unordered_map>
 #include <utility>
 
 #include <vtworkspace/Pane.hpp>
@@ -106,6 +111,8 @@ class WindowController::SidebarHost final: public ISidebarHost
     {
         return _window._directorySource;
     }
+
+    [[nodiscard]] WorkspaceDirectory directory() const override { return _window.sidebarDirectory(); }
 
     [[nodiscard]] HostIdentity hostIdentity() const override
     {
@@ -234,6 +241,7 @@ WindowController::WindowController(session::TerminalSessionManager& manager,
     _layoutCommands { manager.app().config() },
     _hostCommands { manager.app().config() },
     _daemonCommands { *this },
+    _extensionCommands { *this },
     _boundCommands { manager.app().config().inputMappings.value() },
     _gatedBoundCommands { _boundCommands, *this },
     _gatedActionCommands { _actionCommands, *this },
@@ -244,6 +252,7 @@ WindowController::WindowController(session::TerminalSessionManager& manager,
                                                      &_layoutCommands,
                                                      &_hostCommands,
                                                      &_daemonCommands,
+                                                     &_extensionCommands,
                                                      &_gatedBoundCommands,
                                                      &_gatedActionCommands },
         command::shortcutStyleFor(manager.app().config().keyboardPlatformKind),
@@ -679,6 +688,11 @@ QObject* WindowController::daemonDrift() const
     return _manager.daemonDriftOf(_displayed);
 }
 
+QObject* WindowController::daemonExtensionConsent() const
+{
+    return _manager.daemonExtensionConsentOf(_displayed);
+}
+
 QString WindowController::shortcutText(QString const& commandName) const
 {
     auto const chords = command::chordIndex(_manager.app().config());
@@ -729,8 +743,8 @@ QString WindowController::applicationVersion() const
 
 QString WindowController::windowTitle(QString const& sessionTitle) const
 {
-    return QString::fromStdString(
-        remoteWindowTitle(_manager.chromeLabelOf(_displayed), sessionTitle.toStdString()));
+    return QString::fromStdString(osWindowTitle(
+        remoteWindowTitle(_manager.chromeLabelOf(_displayed), sessionTitle.toStdString()), ThisBuild));
 }
 
 void WindowController::openTitleBarContextMenu()
@@ -924,6 +938,14 @@ command::DaemonSwitching WindowController::switchingAvailability() const
                                                : command::DaemonSwitching::Unavailable;
 }
 
+std::vector<command::ExtensionRow> WindowController::extensionRows() const
+{
+    auto rows = std::vector<command::ExtensionRow> {};
+    for (auto const& extension: _manager.extensionPresenceOf(_displayed).extensions)
+        std::ranges::move(extensionRowsOf(extension), std::back_inserter(rows));
+    return rows;
+}
+
 command::DaemonRowsState WindowController::daemonRows() const
 {
     auto state = command::DaemonRowsState {};
@@ -1090,6 +1112,8 @@ QHash<int, QByteArray> WindowController::roleNames() const
         { static_cast<int>(Roles::BadgeProgressRole), "badgeProgress" },
         { static_cast<int>(Roles::SecureRole), "tabSecure" },
         { static_cast<int>(Roles::IconRole), "tabIcon" },
+        { static_cast<int>(Roles::ServedByRole), "servedBy" },
+        { static_cast<int>(Roles::ServedStripRole), "servedStrip" },
     };
 }
 
@@ -1142,6 +1166,10 @@ QVariant WindowController::data(QModelIndex const& index, int role) const
         case Roles::SecureRole: return tab != nullptr ? static_cast<int>(tabSecureIndicator(*tab)) : 0;
         case Roles::IconRole:
             return session != nullptr ? tabIconVariant(tabIconFor(*session)) : QVariantMap {};
+        case Roles::ServedByRole:
+            return servedByText(servedChromeOf(tab != nullptr ? tabServedMark(*tab) : std::nullopt));
+        case Roles::ServedStripRole:
+            return servedStripText(servedChromeOf(tab != nullptr ? tabServedMark(*tab) : std::nullopt));
         default: return {};
     }
 }
@@ -1193,6 +1221,33 @@ session::TerminalSession* WindowController::sessionForDirectoryTab(DirectoryTab 
         if (auto const held = heldPane(pane.key); held.tab != nullptr && held.tab->activePane() != nullptr)
             return _manager.sessionForId(held.tab->activePane()->session());
     return nullptr;
+}
+
+WorkspaceDirectory WindowController::sidebarDirectory() const
+{
+    auto directory = _directorySource != nullptr ? _directorySource->directory() : WorkspaceDirectory {};
+    auto const* const win = window();
+    if (win == nullptr)
+        return directory;
+    // One walk of the window's own tabs keys each strip label by the panes it holds, so a directory tab is
+    // named by a lookup of its panes rather than by a search of the window per pane.
+    auto stripTitles = std::unordered_map<uint64_t, std::string> {};
+    for (auto const row: std::views::iota(0, win->tabCount()))
+        if (auto const* const tab = win->tabAt(row); tab != nullptr)
+        {
+            auto const title = titleAtRow(row);
+            for (auto const session: tab->leafSessions())
+                stripTitles.emplace(_manager.paneKeyOf(session).value, title);
+        }
+    for (auto& workspace: directory.workspaces)
+        for (auto& tab: workspace.tabs)
+        {
+            auto const held = std::ranges::find_if(
+                tab.panes, [&](DirectoryPane const& pane) { return stripTitles.contains(pane.key.value); });
+            if (held != tab.panes.end())
+                tab.name = stripTitles.at(held->key.value);
+        }
+    return directory;
 }
 
 int WindowController::rowCount(QModelIndex const& parent) const
@@ -1270,6 +1325,21 @@ SecureIndicator WindowController::tabSecureIndicator(vtworkspace::Tab const& tab
     return strongest;
 }
 
+bool WindowController::isServedLeaf(vtworkspace::Pane const& leaf) const
+{
+    auto const* terminal = leaf.isLeaf() ? _manager.sessionForId(leaf.session()) : nullptr;
+    return terminal != nullptr && terminal->servedMark().has_value();
+}
+
+std::optional<ServedMark> WindowController::tabServedMark(vtworkspace::Tab const& tab) const
+{
+    for (auto const session: tab.leafSessions())
+        if (auto const* terminal = _manager.sessionForId(session);
+            terminal != nullptr && terminal->servedMark())
+            return terminal->servedMark();
+    return std::nullopt;
+}
+
 std::string const& WindowController::cachedProcessName(session::TerminalSession const& session) const
 {
     auto const [entry, inserted] = _processNames.try_emplace(session.modelSessionId().value);
@@ -1313,29 +1383,24 @@ QString WindowController::resolvedTabLabel(vtworkspace::Tab* tab,
     // title.
     auto const tabName = session != nullptr ? session->name().value_or(windowTitle) : windowTitle;
 
-    // Same precedence as vtworkspace::Tab::title(), templated rather than resolved (the strip expands
-    // {index}/{title} placeholders in the profile's tab label, so it needs the raw template). The "is this
-    // tab named after one of its panes?" decision is Tab's — read it, do not restate it, or the strip and the
-    // status line end up disagreeing about what a zoomed tab is called. A name is not a template: it shows as
-    // it is, as a workspace's does.
-    if (!tab->name().empty())
-        return QString::fromStdString(tab->name());
-    auto templ = std::string_view {};
-    if (tab->usesMultiplePanesLabel())
-        templ = vtworkspace::Tab::MultiplePanesLabel;
-    else if (session != nullptr)
-        templ = session->profile().tabLabel.value();
-    else
-        return QString::fromStdString(windowTitle);
-
-    auto expanded = expandTabLabel(
-        templ, TabLabelContext { .position = row + 1, .windowTitle = windowTitle, .tabName = tabName });
-    // A blank tab names nothing: a label that came out empty falls back to the process's name, else the
-    // shell's (a daemon-hosted pane's program never reaches this client; a saved host's name stands in for
-    // it). Asked only then, since the name costs a query of the process table.
-    if (expanded.empty() && session != nullptr)
-        expanded = blankTabName(*session);
-    return QString::fromStdString(expanded);
+    // What the tab is called is window::chromeTabTitle()'s to say -- the strip, the band's breadcrumb (which
+    // reads this role) and the sidebar's row (sidebarDirectory(), which asks this function) alike. A name
+    // is not a template: it shows as it is, as a workspace's does. A split tab is named after its focused
+    // pane, through the profile's template, as a single-pane tab is. The template is expanded only where no
+    // name wins, and the program asked only where the pane names nothing (a query of the process table; a
+    // daemon-hosted pane's program never reaches this client, and a saved host's name stands in for it).
+    auto const& name = tab->name();
+    auto pane = std::string {};
+    if (name.empty())
+        pane = session != nullptr
+                   ? expandTabLabel(session->profile().tabLabel.value(),
+                                    TabLabelContext {
+                                        .position = row + 1, .windowTitle = windowTitle, .tabName = tabName })
+                   : windowTitle;
+    auto const program =
+        name.empty() && pane.empty() && session != nullptr ? blankTabName(*session) : std::string {};
+    return QString::fromStdString(
+        std::string { chromeTabTitle({ .name = name, .pane = pane, .program = program }) });
 }
 
 // {{{ Tab-strip invokables — structural/session-lifetime ops delegate to the manager, tagged with
@@ -1583,11 +1648,7 @@ void WindowController::dropNodeInGap(int index, QString const& nodePayload)
 
 void WindowController::setTabSpans(QList<QRectF> const& tabs)
 {
-    // The call form: clang with libstdc++ 14 cannot pipe a view into ranges::to.
-    _tabSpans =
-        std::ranges::to<std::vector<TabSpan>>(tabs | std::views::transform([](QRectF const& tab) {
-                                                  return TabSpan { .left = tab.left(), .right = tab.right() };
-                                              }));
+    _tabSpans = tabSpansOf(tabs);
 }
 
 TabBarHitValue WindowController::tabBarHit(qreal x, QString const& nodePayload) const
@@ -2608,6 +2669,11 @@ bool WindowController::isMultimediaReady() const noexcept
 }
 // }}}
 
+display::TerminalDisplay* WindowController::activeDisplay() const noexcept
+{
+    return _activeDisplay.data();
+}
+
 void WindowController::focusDisplay(display::TerminalDisplay* display)
 {
     // No per-display state bridging: the window services (titleBarVisible & friends) are controller-owned
@@ -2877,17 +2943,10 @@ bool WindowController::dressesTitleBand() const noexcept
            || platform::hostsTitleBandMaterial(framePolicy().shadow);
 }
 
-QString WindowController::toastHost(QString const& band,
-                                    QString const& edge,
-                                    int bandHeight,
-                                    int toastHeight) const
+QString WindowController::toastHost() const
 {
     auto const* const session = activeSession();
     return QString::fromUtf8(placeToastNamed(
-        band.toStdString(),
-        edge.toStdString(),
-        bandHeight,
-        toastHeight,
         session != nullptr ? session->cursorLine() : 0,
         session != nullptr && session->paneFooter() != PaneFooterKind::None ? PaneFooter::Shown
                                                                             : PaneFooter::Hidden));
@@ -4524,7 +4583,9 @@ bool WindowController::applyContentDrivenResize(session::DisplaySurface& request
         *leaf,
         vtworkspace::LayoutSize { .width = leafContentLogical.width, .height = leafContentLogical.height },
         _manager.app().splitChrome(osWindow->devicePixelRatio()),
-        *layoutRoot);
+        *layoutRoot,
+        // A served pane shows its header alone too (window::resolvePaneHeader), and the window makes room.
+        isServedLeaf(*leaf) ? vtworkspace::LeafHeader::Always : vtworkspace::LeafHeader::InSplit);
 
     display::displayLog()("Content-driven window resize: leaf {}x{} -> content {}x{} + {} chrome.",
                           leafContentLogical.width,

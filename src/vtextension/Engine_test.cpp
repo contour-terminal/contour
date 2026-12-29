@@ -4,8 +4,11 @@
 // preparation are the backend's, tested with it (wasm/testing/BackendContract.hpp). The watchdog is
 // driven against a fake instance, which counts the interrupts it receives, and once end to end against
 // a spinning guest on the default backend.
+#include <core/Clock.hpp>
+
 #include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -14,15 +17,18 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 #include <vtextension/DeadlineGuard.hpp>
 #include <vtextension/Engine.hpp>
+#include <vtextension/ThreadCpuClock.hpp>
 #include <vtextension/testing/FakeWasmBackend.hpp>
 #include <vtextension/wasm/DefaultBackend.hpp>
 #include <vtextension/wasm/WasmRuntime.hpp>
@@ -32,6 +38,8 @@ using vtextension::DeadlineState;
 using vtextension::Engine;
 using vtextension::ExtensionError;
 using vtextension::ExtensionLimits;
+using vtextension::IThreadCpuClock;
+using vtextension::ThreadCpuId;
 using vtextension::WatchToken;
 using vtextension::testing::FakeWasmBackend;
 using vtextension::testing::FakeWasmInstance;
@@ -52,7 +60,53 @@ constexpr auto Eventually = std::chrono::seconds { 2 };
 [[nodiscard]] std::shared_ptr<Engine> createEngine(vtextension::wasm::IWasmBackend& backend,
                                                    ExtensionLimits limits = {})
 {
-    auto engine = Engine::create(backend, limits);
+    auto engine = Engine::create(backend, vtextension::World::StatusLine, limits);
+    REQUIRE(engine.has_value());
+    return std::move(*engine);
+}
+
+/// A thread CPU clock the test sets: every thread reads what the test stored, or none can be named.
+class FakeThreadCpuClock final: public IThreadCpuClock
+{
+  public:
+    [[nodiscard]] std::optional<ThreadCpuId> currentThread() const noexcept override
+    {
+        if (!isReadable)
+            return std::nullopt;
+        return ThreadCpuId { .value = 1 };
+    }
+
+    [[nodiscard]] std::optional<std::chrono::nanoseconds> consumed(
+        ThreadCpuId /*thread*/) const noexcept override
+    {
+        reads.fetch_add(1);
+        return cpu.load();
+    }
+
+    [[nodiscard]] vtextension::CpuReadings readings() const noexcept override { return readingsAre; }
+
+    std::atomic<std::chrono::nanoseconds> cpu { std::chrono::nanoseconds::zero() };
+    bool isReadable = true;
+    vtextension::CpuReadings readingsAre = vtextension::CpuReadings::Continuous; ///< What readings() says.
+    mutable std::atomic<std::size_t> reads { 0 }; ///< How often consumed() was called.
+};
+
+/// @return Limits whose deadlines may last @p factor times as long in real time.
+[[nodiscard]] ExtensionLimits realTimeFactorOf(std::uint32_t factor)
+{
+    auto limits = ExtensionLimits {};
+    limits.deadlineRealTimeFactor = factor;
+    return limits;
+}
+
+/// @return An engine on @p backend whose deadlines @p cpuClock measures, in the real time @p clock reads,
+///         which must be created.
+[[nodiscard]] std::shared_ptr<Engine> createEngine(vtextension::wasm::IWasmBackend& backend,
+                                                   ExtensionLimits limits,
+                                                   IThreadCpuClock const& cpuClock,
+                                                   core::IClock const& clock = core::defaultSteadyClock())
+{
+    auto engine = Engine::create(backend, vtextension::World::Daemon, limits, cpuClock, clock);
     REQUIRE(engine.has_value());
     return std::move(*engine);
 }
@@ -153,17 +207,26 @@ TEST_CASE("Engine.deadline")
 
 TEST_CASE("Engine.disarm")
 {
-    // A disarmed deadline never fires: the instance is not interrupted, the deadline not expired.
+    // A disarmed deadline never fires: the instance is not interrupted, the deadline not expired, though its
+    // time passed and the watchdog looked since -- it fired another deadline that came due later.
     auto backend = FakeWasmBackend {};
-    auto const engine = createEngine(backend);
+    auto clock = core::ManualClock {};
+    auto cpuClock = FakeThreadCpuClock {};
+    cpuClock.isReadable = false; // spent in real time: the manual clock's
+    auto const engine = createEngine(backend, realTimeFactorOf(100), cpuClock, clock);
     auto instance = FakeWasmInstance {};
     auto state = std::atomic<DeadlineState> { DeadlineState::Running };
     auto const token = WatchToken { .instance = &instance, .state = &state };
+    auto later = FakeWasmInstance {};
+    auto laterState = std::atomic<DeadlineState> { DeadlineState::Running };
 
     engine->armDeadline(token, std::chrono::milliseconds { 50 });
     engine->disarm(token);
-    std::this_thread::sleep_for(std::chrono::milliseconds { 200 });
+    engine->armDeadline(WatchToken { .instance = &later, .state = &laterState },
+                        std::chrono::milliseconds { 60 });
+    clock.advance(std::chrono::milliseconds { 60 });
 
+    REQUIRE(awaitInterrupt(later));
     CHECK(instance.interrupts.load() == 0);
     CHECK(state.load() == DeadlineState::Running);
 }
@@ -275,6 +338,264 @@ TEST_CASE("Engine.deadline.endToEnd")
         CHECK(again.has_value());
         CHECK(state == DeadlineState::Running);
     }
+}
+
+TEST_CASE("Engine.deadline.waitingForCpuIsNotCharged")
+{
+    // A thread that spent none of its CPU budget is not interrupted when the budget has passed in real
+    // time; it is once it spends the budget.
+    auto backend = FakeWasmBackend {};
+    auto clock = core::ManualClock {};
+    auto cpuClock = FakeThreadCpuClock {};
+    auto const engine = createEngine(backend, realTimeFactorOf(100), cpuClock, clock);
+    auto instance = FakeWasmInstance {};
+    auto state = std::atomic<DeadlineState> { DeadlineState::Running };
+    auto const token = WatchToken { .instance = &instance, .state = &state };
+    constexpr auto Budget = std::chrono::milliseconds { 20 };
+
+    engine->armDeadline(token, Budget);
+    clock.advance(5 * Budget);
+    // What the watchdog judges by: the whole budget left, however much real time passed.
+    CHECK(engine->unspent(token) == Budget);
+    CHECK(instance.interrupts.load() == 0);
+    CHECK(state.load() == DeadlineState::Running);
+
+    cpuClock.cpu = Budget;
+    // The time that spending takes: a watchdog that looked while nothing was spent yet looks again a budget
+    // later on this clock, which only the test moves -- without this step, a look that fell between the two
+    // lines above would wait forever.
+    clock.advance(Budget);
+    REQUIRE(awaitInterrupt(instance));
+    CHECK(instance.interrupts.load() == 1);
+    CHECK(state.load() == DeadlineState::Expired);
+}
+
+TEST_CASE("Engine.deadline.sampledClockIsLookedAtInShares")
+{
+    // A clock whose readings are sampled learns of time spent elsewhere only as it is read: the watchdog
+    // reads it every eighth of the budget, where a continuous clock is read once the budget could be spent.
+    auto const readings = GENERATE(vtextension::CpuReadings::Continuous, vtextension::CpuReadings::Sampled);
+    auto backend = FakeWasmBackend {};
+    auto clock = core::ManualClock {};
+    auto cpuClock = FakeThreadCpuClock {};
+    cpuClock.readingsAre = readings;
+    auto const engine = createEngine(backend, realTimeFactorOf(100), cpuClock, clock);
+    auto instance = FakeWasmInstance {};
+    auto state = std::atomic<DeadlineState> { DeadlineState::Running };
+    auto const token = WatchToken { .instance = &instance, .state = &state };
+    constexpr auto Budget = std::chrono::milliseconds { 80 };
+
+    engine->armDeadline(token, Budget);
+    auto const armed = cpuClock.reads.load();
+    clock.advance(Budget / 8);
+    auto const giveUp = std::chrono::steady_clock::now() + Eventually;
+    if (readings == vtextension::CpuReadings::Sampled)
+    {
+        while (cpuClock.reads.load() == armed && std::chrono::steady_clock::now() < giveUp)
+            std::this_thread::sleep_for(std::chrono::milliseconds { 1 });
+        CHECK(cpuClock.reads.load() > armed);
+    }
+    else
+    {
+        // Asleep towards the whole budget, which no eighth of it could spend.
+        std::this_thread::sleep_for(std::chrono::milliseconds { 20 });
+        CHECK(cpuClock.reads.load() == armed);
+    }
+    CHECK(instance.interrupts.load() == 0);
+    engine->disarm(token);
+}
+
+TEST_CASE("Engine.deadline.realTimeBound")
+{
+    // A thread that never gets a CPU is interrupted all the same, once its deadline times the real-time
+    // factor has passed, and not before.
+    auto backend = FakeWasmBackend {};
+    auto clock = core::ManualClock {};
+    auto cpuClock = FakeThreadCpuClock {};
+    constexpr auto Factor = 4U;
+    auto const engine = createEngine(backend, realTimeFactorOf(Factor), cpuClock, clock);
+    auto instance = FakeWasmInstance {};
+    auto state = std::atomic<DeadlineState> { DeadlineState::Running };
+    auto const token = WatchToken { .instance = &instance, .state = &state };
+    constexpr auto Budget = std::chrono::milliseconds { 20 };
+
+    engine->armDeadline(token, Budget);
+    clock.advance(Factor * Budget - std::chrono::milliseconds { 1 });
+    CHECK(engine->unspent(token) == std::chrono::milliseconds { 1 });
+    CHECK(instance.interrupts.load() == 0);
+
+    clock.advance(std::chrono::milliseconds { 1 });
+    REQUIRE(awaitInterrupt(instance));
+    CHECK(state.load() == DeadlineState::Expired);
+}
+
+TEST_CASE("Engine.deadline.unreadableClockIsRealTime")
+{
+    // Where the thread's clock cannot be read, the deadline is spent in real time, factor or not.
+    auto backend = FakeWasmBackend {};
+    auto clock = core::ManualClock {};
+    auto cpuClock = FakeThreadCpuClock {};
+    cpuClock.isReadable = false;
+    auto const engine = createEngine(backend, realTimeFactorOf(100), cpuClock, clock);
+    auto instance = FakeWasmInstance {};
+    auto state = std::atomic<DeadlineState> { DeadlineState::Running };
+    auto const token = WatchToken { .instance = &instance, .state = &state };
+    constexpr auto Budget = std::chrono::milliseconds { 20 };
+
+    engine->armDeadline(token, Budget);
+    clock.advance(Budget / 2);
+    CHECK(engine->unspent(token) == Budget / 2);
+    clock.advance(Budget / 2);
+    REQUIRE(awaitInterrupt(instance));
+    CHECK(state.load() == DeadlineState::Expired);
+}
+
+TEST_CASE("Engine.unspent")
+{
+    // What is left is the CPU budget less what the thread spent; nothing once disarmed.
+    auto backend = FakeWasmBackend {};
+    auto clock = core::ManualClock {};
+    auto cpuClock = FakeThreadCpuClock {};
+    auto const engine = createEngine(backend, realTimeFactorOf(100), cpuClock, clock);
+    auto instance = FakeWasmInstance {};
+    auto state = std::atomic<DeadlineState> { DeadlineState::Running };
+    auto const token = WatchToken { .instance = &instance, .state = &state };
+
+    CHECK(engine->unspent(token) == std::chrono::nanoseconds::zero());
+    engine->armDeadline(token, std::chrono::milliseconds { 100 });
+    cpuClock.cpu = std::chrono::milliseconds { 30 };
+    CHECK(engine->unspent(token) == std::chrono::milliseconds { 70 });
+    engine->disarm(token);
+    CHECK(engine->unspent(token) == std::chrono::nanoseconds::zero());
+}
+
+TEST_CASE("Engine.deadline.pauseKeepsTheRealTimeBound")
+{
+    // A deadline paused and resumed keeps what was left of its real-time bound. Re-armed from the CPU time
+    // left alone, a call that waited (for a CPU, for a host that reports late) got that time's real-time
+    // bound anew at every pause, and could so run unbounded in real time.
+    auto backend = FakeWasmBackend {};
+    auto clock = core::ManualClock {};
+    auto const cpuClock = FakeThreadCpuClock {};
+    constexpr auto Factor = 4U;
+    auto const engine = createEngine(backend, realTimeFactorOf(Factor), cpuClock, clock);
+    auto instance = FakeWasmInstance {};
+    auto state = std::atomic<DeadlineState> { DeadlineState::Running };
+    auto const token = WatchToken { .instance = &instance, .state = &state };
+    constexpr auto Budget = std::chrono::milliseconds { 100 };
+
+    CHECK(engine->left(token) == vtextension::DeadlineLeft {});
+    engine->armDeadline(token, Budget);
+    clock.advance(Budget + std::chrono::milliseconds { 50 }); // waiting, not spending
+    auto const left = engine->left(token);
+    CHECK(left.cpu == Budget);
+    CHECK(left.realTime == Factor * Budget - (Budget + std::chrono::milliseconds { 50 }));
+    engine->disarm(token);
+
+    clock.advance(std::chrono::milliseconds { 20 }); // the pause: host work, not the guest's
+    engine->resumeDeadline(token, left);
+    auto const resumed = engine->left(token);
+    CHECK(resumed.cpu == Budget);
+    // Not the 400 ms the CPU time left would give: what was left of the bound.
+    CHECK(resumed.realTime == left.realTime);
+    engine->disarm(token);
+    CHECK(state.load() == DeadlineState::Running);
+}
+
+namespace
+{
+
+/// The deadline a spinning guest is called under (stopSpinningGuest()).
+constexpr auto SpinBudget = std::chrono::milliseconds { 50 };
+
+/// Which clock an engine's deadlines are spent in.
+enum class DeadlineClock : uint8_t
+{
+    Native,  ///< The calling thread's own (nativeThreadCpuClock()).
+    Backend, ///< The backend's (IWasmBackend::threadCpuClock()).
+};
+
+/// Calls a guest spinning in an endless loop, never calling its host, on the default backend under a 50 ms
+/// deadline spent in @p clock, its real-time bound @p factor times that, and checks that the deadline
+/// stopped it.
+/// @return How long the call ran, in real time.
+[[nodiscard]] std::chrono::steady_clock::duration stopSpinningGuest(DeadlineClock clock, unsigned factor)
+{
+    auto const backend = vtextension::wasm::makeDefaultBackend(vtextension::wasm::BackendConfig {});
+    auto const& cpuClock =
+        clock == DeadlineClock::Backend ? backend->threadCpuClock() : vtextension::nativeThreadCpuClock();
+    auto const engine = createEngine(*backend, realTimeFactorOf(factor), cpuClock);
+    // The call below comes from this thread: prepared once the engine's runtime is up.
+    auto const threadGuard = backend->enterThread();
+    REQUIRE(threadGuard.has_value());
+    auto module = engine->runtime().load(vtextension::wasm::ModuleIdentity {}, hostOnlyModule());
+    REQUIRE(module.has_value());
+    auto host = NoHost {};
+    auto const instance = (*module)->instantiate(host);
+    REQUIRE(instance.has_value());
+    auto const function = (*instance)->function("spin");
+    REQUIRE(function.has_value());
+
+    auto state = std::atomic<DeadlineState> { DeadlineState::Running };
+    auto const token = WatchToken { .instance = instance->get(), .state = &state };
+    auto const start = std::chrono::steady_clock::now();
+    engine->armDeadline(token, SpinBudget);
+    auto const called = (*instance)->call(*function, {});
+    engine->disarm(token);
+    auto const elapsed = std::chrono::steady_clock::now() - start;
+
+    INFO("spin stopped after " << toMilliseconds(elapsed) << " ms (budget " << SpinBudget.count() << " ms)");
+    REQUIRE_FALSE(called.has_value());
+    CHECK(called.error() == vtextension::wasm::CallFailure::Interrupted);
+    CHECK(state.load() == DeadlineState::Expired);
+    return elapsed;
+}
+
+} // namespace
+
+TEST_CASE("Engine.deadline.spinningGuestSpendsItsBudget")
+{
+    // On the backend's own clock, a guest spinning in an endless loop, never calling its host, is stopped
+    // once it spent its CPU budget, in process and through an extension host alike: there, what the host
+    // spends while the calling thread waits for it is charged to that thread as the watchdog looks, a share
+    // of the budget at a time. The real-time bound, twenty times the budget, is not what stops it.
+    constexpr auto Factor = 20U;
+    auto const elapsed = stopSpinningGuest(DeadlineClock::Backend, Factor);
+    // Half the real-time bound: a loaded runner may keep the guest off a CPU for a while, but not for
+    // ten times its budget.
+    CHECK(elapsed < Factor * SpinBudget / 2);
+}
+
+TEST_CASE("Engine.deadline.endToEndInCpuTime")
+{
+    // On the native thread clock, a guest spinning in an endless loop spends its budget and is stopped, real
+    // time ten times as long as its budget notwithstanding. Through an extension host the calling thread's
+    // own clock sees it wait rather than spend: the real-time bound stops the guest there, which is why an
+    // engine on a remote backend measures with the backend's clock
+    // (Engine.deadline.spinningGuestSpendsItsBudget).
+    std::ignore = stopSpinningGuest(DeadlineClock::Native, 10U);
+}
+
+TEST_CASE("Engine.nativeThreadCpuClock")
+{
+    // The calling thread's clock can be named and read, and it advances while the thread computes.
+    auto const& clock = vtextension::nativeThreadCpuClock();
+    auto const thread = clock.currentThread();
+    REQUIRE(thread.has_value());
+    auto const before = clock.consumed(*thread);
+    REQUIRE(before.has_value());
+    auto const until = std::chrono::steady_clock::now() + std::chrono::milliseconds { 50 };
+    auto spins = std::uint64_t { 0 };
+    while (std::chrono::steady_clock::now() < until)
+        ++spins;
+    auto const after = clock.consumed(*thread);
+    REQUIRE(after.has_value());
+    CHECK(spins > 0);
+    CHECK(*after > *before);
+    // The calling thread reads its own time without being named.
+    auto const own = clock.consumedByCurrentThread();
+    REQUIRE(own.has_value());
+    CHECK(*own >= *after);
 }
 
 TEST_CASE("Engine.errorText")

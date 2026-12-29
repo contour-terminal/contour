@@ -3,6 +3,7 @@
 
 #include <core/platform/Clock.hpp>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <compare>
@@ -12,6 +13,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
@@ -34,6 +36,26 @@ struct Uuid
 /// @param text Hex digits in either case, with the four dashes.
 /// @return The identifier, or nothing when `text` is not one.
 [[nodiscard]] std::optional<Uuid> parseUuid(std::string_view text);
+
+/// The length of a UUID's canonical text, and where its four dashes stand.
+inline constexpr std::size_t CanonicalUuidLength = 36;
+inline constexpr auto CanonicalUuidDashes = std::array<std::size_t, 4> { 8, 13, 18, 23 };
+
+/// Whether @p text is a UUID in its canonical spelling, as toString() writes it: lower-case hex digits in
+/// the 8-4-4-4-12 grouping. Unlike parseUuid(), upper case is refused: the text must read back as itself.
+/// @param text The text to judge.
+/// @return Whether @p text is a canonical UUID.
+[[nodiscard]] constexpr bool isCanonicalUuid(std::string_view text) noexcept
+{
+    if (text.size() != CanonicalUuidLength)
+        return false;
+    return std::ranges::all_of(std::views::iota(std::size_t { 0 }, text.size()), [text](std::size_t index) {
+        auto const ch = text[index];
+        return std::ranges::contains(CanonicalUuidDashes, index)
+                   ? ch == '-'
+                   : ('0' <= ch && ch <= '9') || ('a' <= ch && ch <= 'f');
+    });
+}
 
 /// Lays out a UUIDv7 (RFC 9562 section 5.7).
 /// @param now The Unix time in milliseconds, which fills the first 48 bits.

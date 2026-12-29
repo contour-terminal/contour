@@ -270,7 +270,7 @@ constexpr StringLiteral TabLabelConfig {
     "{comment}   {{WindowTitle}}  the active pane's window title\n"
     "{comment}   {{TabPosition}}  the tab's 1-based position\n"
     "{comment} Renaming a tab overrides this default with its name, which is literal text.\n"
-    "{comment} Split tabs show \"Multiple panes\" instead.\n"
+    "{comment} A split tab shows this for its focused pane.\n"
 };
 
 constexpr StringLiteral TabColorConfig {
@@ -1691,6 +1691,7 @@ constexpr StringLiteral InputMappingsConfig {
     "{comment} - ShowSwitcher      Opens the daemon and workspace switcher.\n"
     "{comment} - SwitchToDaemon    Shows a daemon in this window. Parameter: name or host.\n"
     "{comment} - SwitchToWorkspace Shows a workspace of this daemon here. Parameter: index (1-based).\n"
+    "{comment} - ExtensionAction   Invokes a daemon extension's action. Parameters: extension, id.\n"
     "{comment} - ToggleSidebar     Shows or hides the workspace sidebar.\n"
     "{comment} - FocusSidebar      Moves keyboard focus into the workspace sidebar.\n"
     "{comment} - FilterWorkspaces  Opens the workspace sidebar's filter.\n"
@@ -1882,6 +1883,16 @@ constexpr StringLiteral DaemonConfig {
     "        startup_timeout: {}\n"
     "        {comment} How many seconds a daemon that is stopping has to end, or is killed.\n"
     "        stop_timeout: {}\n"
+    "\n"
+    "    {comment} Extensions the daemon runs with no window attached, by name. path names the module (none\n"
+    "    {comment} names the bundled extension of that name); autostart: true starts it with the daemon,\n"
+    "    {comment} otherwise it starts when asked for; programs maps a program the extension runs to the\n"
+    "    {comment} executable to run for it, rather than the one the daemon's PATH finds; env_sets names\n"
+    "    {comment} sets of variables (EXAMPLE_HOME, ...) its workers run with; config holds the\n"
+    "    {comment} extension's own settings. Read when the daemon starts: a change takes effect at its next "
+    "start.\n"
+    "    {comment} See the extensions page of the documentation for the keys.\n"
+    "{}"
     "\n"
 };
 
@@ -2960,8 +2971,8 @@ constexpr StringLiteral TabLabelWeb {
     "\n"
     "Literal text outside placeholders is kept verbatim, and an unknown placeholder is echoed verbatim (you "
     "see exactly the `{{Name}}` you typed). Renaming a tab overrides this default for that tab with its "
-    "name, which is literal text: placeholders in a name are not expanded. A tab holding a split is shown "
-    "as `Multiple panes`.\n"
+    "name, which is literal text: placeholders in a name are not expanded. A tab holding a split shows the "
+    "label of its focused pane.\n"
     "\n"
     "``` yaml\n"
     "profiles:\n"
