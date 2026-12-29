@@ -182,52 +182,6 @@ TEST_CASE("foregroundActivityIn.a_shell_without_a_child_is_idle_however_deep", "
     CHECK(foregroundActivityIn(processes, 7).state == ForegroundState::Unknown);
 }
 
-TEST_CASE("foregroundActivityIn.a_graphical_program_leaves_the_shell_idle", "[vtpty][foreground]")
-{
-    using vtpty::ConsoleUse;
-    using vtpty::foregroundActivityIn;
-    using vtpty::ForegroundState;
-
-    // `notepad` typed at a prompt: it stays the shell's child, but the prompt is back at once.
-    auto processes = std::vector<ProcessEntry> {
-        { .pid = 100, .parentPid = 1, .creationTime = 10, .name = "cmd.exe" },
-        { .pid = 200,
-          .parentPid = 100,
-          .creationTime = 20,
-          .name = "notepad.exe",
-          .console = ConsoleUse::Graphical },
-    };
-    CHECK(foregroundActivityIn(processes, 100).state == ForegroundState::Idle);
-
-    // An older console program is still in front, whatever was opened after it.
-    processes.push_back({ .pid = 300, .parentPid = 100, .creationTime = 15, .name = "ping.exe" });
-    CHECK(foregroundActivityIn(processes, 100).program == "ping.exe");
-}
-
-TEST_CASE("consoleUseOf.reads_the_subsystem", "[vtpty][foreground]")
-{
-    using vtpty::ConsoleUse;
-    using vtpty::consoleUseOf;
-
-    auto const imageOf = [](char subsystem) {
-        constexpr auto SignatureAt = std::size_t { 0x80 };
-        auto image = std::string(512, '\0');
-        image.replace(0, 2, "MZ");
-        image[0x3C] = static_cast<char>(SignatureAt);
-        image.replace(SignatureAt, 2, "PE");
-        image[SignatureAt + 4 + 20 + 68] = subsystem;
-        return image;
-    };
-    CHECK(consoleUseOf(imageOf('\2')) == ConsoleUse::Graphical);
-    CHECK(consoleUseOf(imageOf('\3')) == ConsoleUse::Attached);
-
-    // Cut short, or no image at all.
-    CHECK(consoleUseOf(std::string_view { imageOf('\2') }.substr(0, 0x90)) == ConsoleUse::Attached);
-    CHECK(consoleUseOf("MZ") == ConsoleUse::Attached);
-    CHECK(consoleUseOf("#!/bin/sh") == ConsoleUse::Attached);
-    CHECK(consoleUseOf("") == ConsoleUse::Attached);
-}
-
 TEST_CASE("ProgramName.isSameProgram", "[vtpty][foreground]")
 {
     using vtpty::isSameProgram;

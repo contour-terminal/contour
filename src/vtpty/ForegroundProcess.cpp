@@ -5,7 +5,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <ranges>
@@ -42,41 +41,7 @@ namespace
         return std::ranges::any_of(Relays,
                                    [name](std::string_view relay) { return isSameProgram(name, relay); });
     }
-
-    /// @return The number whose bytes, the least significant first, @p image has at @p offset; nullopt past
-    ///         its end.
-    [[nodiscard]] std::optional<std::size_t> littleEndianAt(std::string_view image,
-                                                            std::size_t offset,
-                                                            std::size_t width) noexcept
-    {
-        if (offset > image.size() || image.size() - offset < width)
-            return std::nullopt;
-        auto value = std::size_t { 0 };
-        for (auto const byte: image.substr(offset, width) | std::views::reverse)
-            value = (value << 8U) | static_cast<uint8_t>(byte);
-        return value;
-    }
 } // namespace
-
-ConsoleUse consoleUseOf(std::string_view image) noexcept
-{
-    // The DOS header says where the PE signature is; the COFF file header follows it, then the optional
-    // header, whose subsystem is at the same place in a 32-bit image and a 64-bit one.
-    constexpr auto SignatureOffsetAt = std::size_t { 0x3C };
-    constexpr auto Signature = std::string_view { "PE\0\0", 4 };
-    constexpr auto FileHeaderSize = std::size_t { 20 };
-    constexpr auto SubsystemAt = std::size_t { 68 };
-    constexpr auto WindowsGraphical = std::size_t { 2 };
-
-    if (!image.starts_with("MZ"))
-        return ConsoleUse::Attached;
-    auto const signatureAt = littleEndianAt(image, SignatureOffsetAt, 4);
-    if (!signatureAt || *signatureAt > image.size() || !image.substr(*signatureAt).starts_with(Signature))
-        return ConsoleUse::Attached;
-    auto const subsystem =
-        littleEndianAt(image, *signatureAt + Signature.size() + FileHeaderSize + SubsystemAt, 2);
-    return subsystem == WindowsGraphical ? ConsoleUse::Graphical : ConsoleUse::Attached;
-}
 
 ForegroundActivity foregroundActivityOf(ForegroundLeader leader,
                                         std::optional<std::string> name,
@@ -112,7 +77,7 @@ std::optional<std::string> foregroundProcessOf(std::span<ProcessEntry const> pro
             break;
         auto const isChild = [current](ProcessEntry const& entry) {
             return entry.parentPid == current->pid && entry.pid != current->pid && entry.creationTime != 0
-                   && entry.creationTime > current->creationTime && entry.console == ConsoleUse::Attached;
+                   && entry.creationTime > current->creationTime;
         };
         auto children = processes | std::views::filter(isChild);
         auto const newest = std::ranges::max_element(children, {}, &ProcessEntry::creationTime);

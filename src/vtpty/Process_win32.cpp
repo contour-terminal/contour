@@ -201,27 +201,6 @@ namespace
         return descendants;
     }
 
-    /// @return Whether a console waits for the running process @p pid, by the image it runs; Attached when
-    ///         that cannot be read, as a store app's cannot.
-    [[nodiscard]] ConsoleUse consoleUseOfProcess(DWORD pid)
-    {
-        // The headers of an image are in its first page.
-        constexpr auto HeaderBytes = std::size_t { 4096 };
-        auto const process = UniqueHandle { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) };
-        if (!process.valid())
-            return ConsoleUse::Attached;
-        auto path = std::array<wchar_t, 1024> {};
-        auto length = static_cast<DWORD>(path.size());
-        if (QueryFullProcessImageNameW(process.get(), 0, path.data(), &length) == FALSE)
-            return ConsoleUse::Attached;
-        auto in = std::ifstream { std::filesystem::path { std::wstring_view { path.data(), length } },
-                                  std::ios::binary };
-        auto header = std::string(HeaderBytes, '\0');
-        in.read(header.data(), static_cast<std::streamsize>(header.size()));
-        header.resize(static_cast<std::size_t>(in.gcount()));
-        return consoleUseOf(header);
-    }
-
     /// @return What @p result says, in words: a Win32 error's own message for one that wraps a Win32 error
     ///         (HRESULT_FROM_WIN32), the system's message for the HRESULT otherwise.
     [[nodiscard]] std::string hresultMessage(HRESULT result)
@@ -921,11 +900,7 @@ ForegroundActivity Process::foregroundActivity() const
     auto const pid = _d->processInfo.dwProcessId;
     if (_d->processInfo.hProcess == nullptr || pid == 0)
         return {};
-    auto processes = descendantsOf(pid);
-    for (auto& process: processes)
-        if (process.pid != pid)
-            process.console = consoleUseOfProcess(process.pid);
-    return foregroundActivityIn(processes, static_cast<uint32_t>(pid));
+    return foregroundActivityIn(descendantsOf(pid), static_cast<uint32_t>(pid));
 }
 
 } // namespace vtpty

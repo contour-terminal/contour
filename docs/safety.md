@@ -21,7 +21,7 @@ tab's close button or a middle click on it, menus, the window's close button, an
   the shell runs, a shell inside the shell too (on Windows, that one is idle), and so does a program a pane was
   started with, and, with [shell integration](vt-extensions/osc-133-shell-integration.md), a function or a builtin.
   A shell started to carry out a command (`bash -c 'make; ./deploy'`) counts as idle.
-- On Windows, a graphical program started from the shell is not asked about.
+- On Windows, a graphical program started from the shell is asked about too, until it ends.
 - A window whose shells a [daemon](persistent-sessions.md) or tmux keeps running closes without a question: nothing
   ends. Closing one of their tabs or panes does end it, and asks. What a daemon tells can be half a second old.
 - Where Contour cannot tell (an older daemon, tmux, `flatpak-spawn`, `wsl`, a profile with `ssh:`) and there is no

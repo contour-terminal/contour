@@ -53,19 +53,6 @@ enum class ForegroundLeader : uint8_t
                                                       std::optional<std::string> name,
                                                       std::string_view loginShell);
 
-/// Whether a program is attached to the console it is started from, as its image declares it.
-enum class ConsoleUse : uint8_t
-{
-    Attached = 0, ///< A console program, or one whose image cannot be read: a shell waits for it.
-    Graphical,    ///< A graphical program: the prompt of the shell that started it is back at once.
-};
-
-/// Reads a Windows program's subsystem from its image (PE).
-/// @param image The start of the image file: its headers, or as much of them as could be read.
-/// @return Graphical for a program of the Windows GUI subsystem; Attached for any other, and for bytes that
-///         are no image.
-[[nodiscard]] ConsoleUse consoleUseOf(std::string_view image) noexcept;
-
 /// One process of a process-table snapshot, as far as picking the foreground one cares.
 struct ProcessEntry
 {
@@ -73,8 +60,6 @@ struct ProcessEntry
     uint32_t parentPid = 0;    ///< The id its parent had when it was created; that id may since be reused.
     uint64_t creationTime = 0; ///< When it was created, in any monotonic unit; 0 when it could not be told.
     std::string name;          ///< Its image name (`pwsh.exe`), UTF-8.
-    /// Whether a shell waits for it; Attached unless who took the snapshot looked.
-    ConsoleUse console = ConsoleUse::Attached;
 };
 
 /// Picks the process in front of a console whose first process is @p rootPid: the job leader, as a POSIX
@@ -87,7 +72,7 @@ struct ProcessEntry
 ///
 /// A process whose recorded parent id is the current one's but which was not created after it is no child:
 /// the parent id was reused after its real parent ended. One whose creation time could not be told is not
-/// followed either, nor is a graphical program (ConsoleUse::Graphical), which no shell's prompt waits for.
+/// followed either.
 /// @param processes The snapshot, in any order.
 /// @param rootPid The console's first process: the shell the terminal started.
 /// @return The foreground process's name; nullopt when @p rootPid is not in @p processes (it has ended).
