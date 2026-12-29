@@ -34,7 +34,8 @@
 // - [ ] [count] K
 // - [ ] [count] w
 // - [ ] [count] b
-// - [ ] [count] e
+// - [x] [count] e, W, E, B
+// - [x] [count] {, }
 // - [ ] 0
 // - [ ] ^
 // - [ ] $
@@ -437,6 +438,73 @@ TEST_CASE("vi.motion: t{char}", "[vi]")
 
     mock.sendCharSequence("t "); // jump to the char before first space character, which is `e`.
     REQUIRE(mock.terminal.normalModeCursorPosition() == 0_lineOffset + 13_columnOffset);
+}
+
+TEST_CASE("vi.motions: counted word motions", "[vi]")
+{
+    // Only e uses the configured delimiters. The capital motions take "two.three" as one WORD.
+    auto const run = [](std::string_view keys) {
+        auto mock = setupMockTerminal("one  two.three four five");
+        mock.terminal.setWordDelimiters(" .");
+        mock.sendCharSequence(keys);
+        return mock.terminal.normalModeCursorPosition();
+    };
+    CHECK(run("3e") == 0_lineOffset + 13_columnOffset);
+    CHECK(run("3W") == 0_lineOffset + 20_columnOffset);
+    CHECK(run("3E") == 0_lineOffset + 18_columnOffset);
+    CHECK(run("$3B") == 0_lineOffset + 5_columnOffset);
+    CHECK(run("3e") == run("eee"));
+    CHECK(run("3W") == run("WWW"));
+    CHECK(run("3E") == run("EEE"));
+    CHECK(run("$3B") == run("$BBB"));
+}
+
+TEST_CASE("vi.motions: counted words keep wide glyphs whole at the margin", "[vi]")
+{
+    auto mock = setupMockTerminal(
+        "ab 界字 x漢\r\nnext", vtbackend::PageSize { vtbackend::LineCount(2), vtbackend::ColumnCount(11) });
+    mock.sendCharSequence("2E");
+    CHECK(mock.terminal.normalModeCursorPosition() == 0_lineOffset + 5_columnOffset);
+    mock.sendCharSequence("9E");
+    CHECK(mock.terminal.normalModeCursorPosition() == 0_lineOffset + 9_columnOffset);
+    mock.sendCharSequence("2B");
+    CHECK(mock.terminal.normalModeCursorPosition() == 0_lineOffset + 3_columnOffset);
+    mock.sendCharSequence("02W");
+    CHECK(mock.terminal.normalModeCursorPosition() == 0_lineOffset + 8_columnOffset);
+}
+
+TEST_CASE("vi.motions: counted paragraphs skip consecutive blank lines", "[vi]")
+{
+    auto mock = setupMockTerminal("one\r\ntwo\r\n\r\n\r\nthree\r\n\r\nfour\r\nfive",
+                                  vtbackend::PageSize { vtbackend::LineCount(5), vtbackend::ColumnCount(20) },
+                                  vtbackend::LineCount(5));
+    REQUIRE(mock.terminal.primaryScreen().historyLineCount() == vtbackend::LineCount(3));
+
+    // The blank rows are -1, 0 and 2. A counted motion adds only its final target to the jump list.
+    mock.sendCharSequence("Ggg2}");
+    CHECK(mock.terminal.normalModeCursorPosition() == 2_lineOffset + 0_columnOffset);
+    mock.sendCharSequence("''");
+    CHECK(mock.terminal.normalModeCursorPosition() == 4_lineOffset + 0_columnOffset);
+    mock.sendCharSequence("2{");
+    CHECK(mock.terminal.normalModeCursorPosition() == 0_lineOffset + 0_columnOffset);
+
+    mock.sendCharSequence("gg}}");
+    CHECK(mock.terminal.normalModeCursorPosition() == 2_lineOffset + 0_columnOffset);
+    mock.sendCharSequence("G{{");
+    CHECK(mock.terminal.normalModeCursorPosition() == 0_lineOffset + 0_columnOffset);
+    mock.sendCharSequence("9{");
+    CHECK(mock.terminal.normalModeCursorPosition() == -3_lineOffset + 0_columnOffset);
+    mock.sendCharSequence("9}");
+    CHECK(mock.terminal.normalModeCursorPosition() == 4_lineOffset + 0_columnOffset);
+}
+
+TEST_CASE("vi.motions: counted word ends apply to selections and operators", "[vi]")
+{
+    auto mock = setupMockTerminal("one two three four");
+    mock.sendCharSequence("y3e");
+    CHECK(mock.clipboardData == "one two three");
+    mock.sendCharSequence("v3E");
+    CHECK(mock.terminal.extractSelectionText() == "one two three");
 }
 
 TEST_CASE("vi.motion: b", "[vi]")

@@ -1014,20 +1014,22 @@ CellLocation ViCommands::translateToCellLocationAndRecord(ViMotion motion, unsig
                          cursorPosition.line, *_terminal->pageSize().lines / 2, VerticalDirection::Up),
                      .column = cursorPosition.column };
         case ViMotion::ParagraphBackward: // {
+        case ViMotion::ParagraphForward:  // }
         {
-            auto const pageTop = -viewedPage().historyLineCount().as<LineOffset>();
-            auto prev = CellLocation { .line = cursorPosition.line, .column = ColumnOffset(0) };
-            if (prev.line.value > 0)
-                prev.line = stepVisible(prev.line, VerticalDirection::Up);
-            auto current = prev;
-            while (current.line > pageTop
-                   && (!viewedPage().isLineEmpty(current.line) || viewedPage().isLineEmpty(prev.line)))
+            auto const direction =
+                motion == ViMotion::ParagraphBackward ? VerticalDirection::Up : VerticalDirection::Down;
+            auto line = cursorPosition.line;
+            auto wasEmpty = viewedPage().isLineEmpty(line);
+            // Count the first blank row after text in either direction. Consecutive blank rows form
+            // one separator, and a collapsed block contributes only its visible row.
+            while (count > 0 && tryStepVisible(line, direction))
             {
-                prev.line = current.line;
-                if (!tryStepVisible(current.line, VerticalDirection::Up))
-                    break; // the walk ran out of VISIBLE grid
+                auto const empty = viewedPage().isLineEmpty(line);
+                if (empty && !wasEmpty)
+                    --count;
+                wasEmpty = empty;
             }
-            return addJumpHistory(snapToCell(current));
+            return addJumpHistory({ .line = line, .column = ColumnOffset(0) });
         }
         case ViMotion::GlobalCurlyOpenUp: // [[
             return addJumpHistory(globalCharUp(cursorPosition, '{', count));
@@ -1075,22 +1077,6 @@ CellLocation ViCommands::translateToCellLocationAndRecord(ViMotion motion, unsig
             }
             return addJumpHistory(result);
         }
-        case ViMotion::ParagraphForward: // }
-        {
-            auto const pageBottom = _terminal->pageSize().lines.as<LineOffset>() - 1;
-            auto prev = CellLocation { .line = cursorPosition.line, .column = ColumnOffset(0) };
-            if (prev.line < pageBottom)
-                prev.line = stepVisible(prev.line, VerticalDirection::Down);
-            auto current = prev;
-            while (current.line < pageBottom
-                   && (!viewedPage().isLineEmpty(current.line) || viewedPage().isLineEmpty(prev.line)))
-            {
-                prev.line = current.line;
-                if (!tryStepVisible(current.line, VerticalDirection::Down))
-                    break; // the walk ran out of VISIBLE grid
-            }
-            return addJumpHistory(snapToCell(current));
-        }
         case ViMotion::ParenthesisMatching: // % TODO
             return findMatchingPairFrom(cursorPosition);
         case ViMotion::SearchResultBackward: // N TODO
@@ -1128,61 +1114,43 @@ CellLocation ViCommands::translateToCellLocationAndRecord(ViMotion motion, unsig
 
             return current;
         }
-        case ViMotion::WordEndForward: // e
-        {
-            auto current = cursorPosition;
-            for (unsigned i = 0; i < count; ++i)
-                current = findEndOfWordAt(cursorPosition, JumpOver::Yes);
-            return current;
-        }
-        case ViMotion::BigWordForward: // W
-        {
-            auto const rightMargin = _terminal->pageSize().columns.as<ColumnOffset>();
-            auto prev = cursorPosition;
-            if (prev.column + 1 < rightMargin)
-                prev.column++;
-            auto current = prev;
-            while (current.column + 1 < rightMargin
-                   && (viewedPage().isCellEmpty(current) || !viewedPage().isCellEmpty(prev)))
-            {
-                prev = current;
-                current.column++;
-            }
-
-            return current;
-        }
+        case ViMotion::WordEndForward:    // e
+        case ViMotion::BigWordForward:    // W
         case ViMotion::BigWordEndForward: // E
+        case ViMotion::BigWordBackward:   // B
         {
-            auto const rightMargin = _terminal->pageSize().columns.as<ColumnOffset>();
-            auto prev = cursorPosition;
-            if (prev.column + 1 < rightMargin)
-                prev.column++;
-            auto current = prev;
-            while (current.column + 1 < rightMargin
-                   && (!viewedPage().isCellEmpty(current) || viewedPage().isCellEmpty(prev)))
-            {
-                prev.column = current.column;
-                current.column++;
-            }
-            return prev;
-        }
-        case ViMotion::BigWordBackward: // B
-        {
-            auto prev = cursorPosition;
-            if (prev.column.value > 0)
-                prev.column--;
-            auto current = prev;
+            auto const backward = motion == ViMotion::BigWordBackward;
+            auto const toStart = backward || motion == ViMotion::BigWordForward;
+            auto const step = ColumnOffset(backward ? -1 : 1);
+            auto const columns = _terminal->pageSize().columns.as<ColumnOffset>();
+            auto const inRow = [columns](CellLocation pos) {
+                return pos.column >= ColumnOffset(0) && pos.column < columns;
+            };
+            auto const isDelimiter = [this, motion](CellLocation pos) {
+                return motion == ViMotion::WordEndForward ? _terminal->wordDelimited(pos)
+                                                          : _terminal->wordDelimited(pos, U" ");
+            };
 
-            while (current.column.value > 0
-                   && (!viewedPage().isCellEmpty(current) || viewedPage().isCellEmpty(prev)))
+            // Count word boundaries strictly beyond the cursor on this row. A wide glyph contributes
+            // only its first cell as a destination, and its end lies after the full glyph.
+            auto current = cursorPosition;
+            auto result = current;
+            while (count > 0 && inRow(current + step))
             {
-                prev.column = current.column;
-                current.column--;
+                current += step;
+                if (viewedPage().continuesAWideGlyphAt(current))
+                    continue;
+                result = current;
+                if (isDelimiter(current))
+                    continue;
+
+                auto const adjacent =
+                    toStart ? current - ColumnOffset(1)
+                            : current + ColumnOffset::cast_from(viewedPage().cellWidthAt(current));
+                if (!inRow(adjacent) || isDelimiter(adjacent))
+                    --count;
             }
-            if (current.column.value == 0)
-                return current;
-            else
-                return prev;
+            return result;
         }
         case ViMotion::WordForward: // w
         {
