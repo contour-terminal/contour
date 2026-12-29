@@ -2885,15 +2885,10 @@ void ContourGuiApp::runWithoutWindow(actions::Action const& action, QScreen* anc
     }
     if (std::holds_alternative<actions::Quit>(action))
     {
-        auto const quit = [this] {
-            // The prompts that are open end with the app: ssh's helpers are told, and the attach is given up.
-            _askpassRouter->shutdown();
-            // As TerminalSession's Quit does: unwind the event loop rather than exit().
-            _exitEventLoop(EXIT_SUCCESS);
-        };
-        // A quick terminal may still run a program, though no ordinary window is left to ask in.
-        if (_sessionManager.askBeforeQuitting(quit) == window::CloseConfirmation::None)
-            quit();
+        // The prompts that are open end with the app: ssh's helpers are told, and the attach is given up.
+        _askpassRouter->shutdown();
+        // As TerminalSession's Quit does: unwind the event loop rather than exit().
+        _exitEventLoop(EXIT_SUCCESS);
         return;
     }
     if (std::holds_alternative<actions::NewTerminal>(action))
@@ -3980,13 +3975,6 @@ void ContourGuiApp::startQuickTerminal()
     connect(&_sessionManager, &session::TerminalSessionManager::windowRemoved, this, [this] {
         platform::postToObject(this, [this] { quitIfNothingKeepsAppAlive(); });
     });
-    connect(&_sessionManager, &session::TerminalSessionManager::panelNeeded, this, [this] {
-        // Posted: the question may be put while the quick terminal goes off the screen.
-        platform::postToObject(this, [this] {
-            if (_quickTerminal)
-                _quickTerminal->reveal();
-        });
-    });
 }
 
 void ContourGuiApp::quitIfNothingKeepsAppAlive()
@@ -3999,9 +3987,7 @@ void ContourGuiApp::quitIfNothingKeepsAppAlive()
                                      : window::WindowVisibility::Hidden;
     auto const facts =
         window::windowFactsOf(QGuiApplication::topLevelWindows(), _quickTerminal->window(), panelVisibility);
-    // Told not to quit while a program runs in the quick terminal: hiding it, or its losing the focus, does
-    // not ask once more.
-    if (!window::anyWindowKeepsAppAlive(facts) && !_sessionManager.holdsQuitQuestion())
+    if (!window::anyWindowKeepsAppAlive(facts))
         QCoreApplication::quit();
 }
 

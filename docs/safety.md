@@ -13,9 +13,9 @@ edition, which every configuration written before 0.9.0 is, keeps asking when Co
 | `never`   | Never ask. |
 
 With `running`, every way of closing asks the same single question, which names what still runs: shortcuts, a
-tab's close button or a middle click on it, menus, the window's close button, and Quit. When only the
-[quick terminal](quick-terminal.md) is left, it comes onto the screen to ask whether to quit. Closing through
-`contour` on the command line or the [control API](control-api.md) does not ask.
+tab's close button or a middle click on it, menus, the window's close button, and Quit. Closing through
+`contour` on the command line or the [control API](control-api.md) does not ask, and neither does quitting with
+only the [quick terminal](quick-terminal.md) left.
 
 - A shell waiting at its prompt is idle; its background jobs (`make &`) are not asked about. Anything in front of
   the shell runs, a shell inside the shell too (on Windows, that one is idle), and so does a program a pane was

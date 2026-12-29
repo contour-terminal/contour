@@ -2319,11 +2319,6 @@ bool WindowController::askBeforeClosingWindow()
            == CloseConfirmation::Ask;
 }
 
-bool WindowController::isAskingToQuit() const noexcept
-{
-    return _closeQuestion && _closeQuestion->kind == CloseKind::Application;
-}
-
 void WindowController::withdrawQuestionOfGonePane()
 {
     if (!_closeQuestion || !_closeQuestion->session)

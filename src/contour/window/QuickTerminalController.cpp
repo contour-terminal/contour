@@ -69,23 +69,6 @@ void QuickTerminalController::press(std::string activationToken)
     dispatch(QuickTerminalEvent::Hotkey);
 }
 
-void QuickTerminalController::reveal()
-{
-    _activationToken.clear();
-    switch (_state)
-    {
-        case QuickTerminalState::Absent:
-        case QuickTerminalState::Showing: break;
-        case QuickTerminalState::Hidden:
-        case QuickTerminalState::Hiding: dispatch(QuickTerminalEvent::Hotkey); break;
-        case QuickTerminalState::Shown:
-            // Focused, the hotkey would hide it.
-            if (focus() == QuickTerminalFocus::Unfocused)
-                dispatch(QuickTerminalEvent::Hotkey);
-            break;
-    }
-}
-
 void QuickTerminalController::applyHotkey()
 {
     if (_config.hotkey && _config.hotkey == _registered)

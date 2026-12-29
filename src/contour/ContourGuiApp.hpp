@@ -438,8 +438,7 @@ class ContourGuiApp:
     void reportQuickTerminalHotkeyError(platform::HotkeyError error);
 
     /// Quits when no window keeps the app running: the quick terminal keeps it only while it is on screen
-    /// (ruling D1), so hiding it after the last ordinary window closed ends the process -- once the user
-    /// agrees when a program still runs in it (`confirm_close`).
+    /// (ruling D1), so hiding it after the last ordinary window closed ends the process.
     void quitIfNothingKeepsAppAlive();
     /// How long after the system announced its logout or shutdown the windows close without a question.
     static constexpr auto SystemQuitConsentTime = std::chrono::minutes { 1 };

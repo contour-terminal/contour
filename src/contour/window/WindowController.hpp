@@ -800,8 +800,6 @@ class WindowController:
     /// running program. What a daemon hosts lives on and is not asked about.
     /// @return Whether the question is up, so that the window must stay (a QML-facing carve-out).
     Q_INVOKABLE [[nodiscard]] bool askBeforeClosingWindow();
-    /// @return Whether the question askBeforeClosing() put last is whether to quit, and was not answered yes.
-    [[nodiscard]] bool isAskingToQuit() const noexcept;
     /// Withdraws the open question when the pane it is about is gone, its session having ended by itself.
     void withdrawQuestionOfGonePane();
     /// @param tabs Tabs of this window's directory.

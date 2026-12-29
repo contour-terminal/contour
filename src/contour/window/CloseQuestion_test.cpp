@@ -5,7 +5,7 @@
 
 #include <contour/config/Actions.hpp>
 #include <contour/config/Config.hpp>
-#include <contour/config/ConfirmClose.hpp>
+#include <contour/config/Confirm.hpp>
 #include <contour/platform/QuitOrigin.hpp>
 #include <contour/session/TerminalSession.hpp>
 #include <contour/session/TerminalSessionManager.hpp>
@@ -16,6 +16,8 @@
 
 #include <vtpty/MockPty.hpp>
 
+#include <QtCore/QCoreApplication>
+#include <QtCore/QEvent>
 #include <QtCore/QVariant>
 
 #include <catch2/catch_test_macros.hpp>
@@ -24,7 +26,6 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -278,66 +279,22 @@ TEST_CASE("CloseQuestion.quitting asks once, and quits when told to", "[windowco
     CHECK(quits == 1);
 }
 
-TEST_CASE("CloseQuestion.with only the quick terminal left, it asks whether to quit",
+TEST_CASE("CloseQuestion.a quit of the application asks, one of the system never",
           "[windowcontroller][close]")
 {
-    using contour::platform::QuitOrigin;
-    using contour::platform::QuitVerdict;
-    auto owned = std::make_unique<contour::test::MockPtySessionFactory>();
-    auto* const factory = owned.get();
-    auto app = contour::test::TestApp { std::move(owned) };
-    app.app().config().confirmClose = ConfirmClose::Running;
-    auto& manager = app.manager();
-    manager.stageWindowRole(contour::window::WindowRole::QuickTerminal);
-    auto const quick = contour::test::ScopedController { manager };
-    std::ignore = contour::test::createSessionTabs(manager, *quick, 1);
-    REQUIRE(factory->createdPtys.size() == 1);
-    REQUIRE(manager.applicationController() == nullptr);
+    auto const f = CloseFixture {};
+    auto& app = f.app->app();
+    f.run(0, "vim");
+    // What the Dock and the tray send.
+    auto quit = QEvent { QEvent::Quit };
+    CHECK(app.eventFilter(QCoreApplication::instance(), &quit));
+    CHECK_FALSE(quit.isAccepted());
+    CHECK(f.asked->count() == 1);
 
-    auto asked = QSignalSpy { &*quick, &WindowController::closeQuestionRequested };
-    auto needed = QSignalSpy { &manager, &contour::session::TerminalSessionManager::panelNeeded };
-    auto const quitFromMenu = [&app] {
-        app.app().runMenuBarAction(contour::actions::Action { contour::actions::Quit {} },
-                                   contour::command::ActionScope::Application);
-    };
-
-    SECTION("an idle shell is no reason to ask")
-    {
-        factory->createdPtys[0]->setForegroundProcessName("zsh");
-        CHECK(app.app().decideQuit(QuitOrigin::User) == QuitVerdict::Proceed);
-        quitFromMenu();
-        CHECK(asked.isEmpty());
-        CHECK(app.exitCodes() == std::vector<int> { 0 });
-    }
-
-    SECTION("a program is, and the quick terminal is shown to ask")
-    {
-        factory->createdPtys[0]->setForegroundProcessName("vim");
-        CHECK_FALSE(manager.holdsQuitQuestion());
-        CHECK(app.app().decideQuit(QuitOrigin::User) == QuitVerdict::Hold);
-        CHECK(asked.count() == 1);
-        CHECK(needed.count() == 1);
-        // Nobody answered yes: going off the screen does not ask again, unless nothing runs any more.
-        CHECK(manager.holdsQuitQuestion());
-        factory->createdPtys[0]->setForegroundProcessName("zsh");
-        CHECK_FALSE(manager.holdsQuitQuestion());
-
-        factory->createdPtys[0]->setForegroundProcessName("vim");
-        quitFromMenu();
-        CHECK(asked.count() == 2);
-        CHECK(app.exitCodes().empty());
-        quick->confirmRequestedClose();
-        CHECK(app.exitCodes() == std::vector<int> { 0 });
-    }
-
-    SECTION("the system is never kept waiting")
-    {
-        factory->createdPtys[0]->setForegroundProcessName("vim");
-        CHECK(app.app().decideQuit(QuitOrigin::System) == QuitVerdict::Proceed);
-        CHECK(asked.isEmpty());
-        // The windows close next, and none asks.
-        CHECK_FALSE(quick->askBeforeClosingWindow());
-    }
+    CHECK(app.decideQuit(contour::platform::QuitOrigin::System) == CloseConfirmation::None);
+    CHECK(f.asked->count() == 1);
+    // The windows close next, and none asks.
+    CHECK_FALSE(f.controller().askBeforeClosingWindow());
 }
 
 TEST_CASE("CloseQuestion.what a daemon hosts lives on: closing its window and quitting ask nothing",

@@ -2143,24 +2143,6 @@ std::vector<TerminalSession*> TerminalSessionManager::endingWithThisProcess() co
         std::views::filter(std::views::values(_sessionsById), &TerminalSession::endsWithThisProcess));
 }
 
-window::WindowController* TerminalSessionManager::quitAskingController() const noexcept
-{
-    if (auto* const controller = applicationController(); controller != nullptr)
-        return controller;
-    // Only panels are left, and there is one kind: the quick terminal.
-    return _controllersByWindow.empty() ? nullptr : _controllersByWindow.begin()->second;
-}
-
-bool TerminalSessionManager::holdsQuitQuestion() const
-{
-    auto const* const controller = quitAskingController();
-    if (controller == nullptr || !controller->isAskingToQuit())
-        return false;
-    auto const panes = programsOf(endingWithThisProcess());
-    return window::closeConfirmationFor(_app.config().confirmClose.value(), window::CloseDoor::Direct, panes)
-           == window::CloseConfirmation::Ask;
-}
-
 window::CloseConfirmation TerminalSessionManager::askBeforeQuitting(std::function<void()> quit)
 {
     if (_quitConsent == QuitConsent::Given)
@@ -2168,20 +2150,17 @@ window::CloseConfirmation TerminalSessionManager::askBeforeQuitting(std::functio
     // What a daemon or a tmux server hosts lives on; every pane this process runs ends, the quick terminal's
     // too.
     auto const ending = endingWithThisProcess();
-    auto* const controller = quitAskingController();
+    auto* const controller = applicationController();
     if (ending.empty() || controller == nullptr)
         return window::CloseConfirmation::None;
     auto tabs = std::set<uint64_t> {};
     for (auto const* const session: ending)
         if (auto const* const tab = tabHostingSession(session))
             tabs.insert(tab->id().value);
-    auto const asked = controller->askBeforeClosing({ .kind = window::CloseKind::Application,
-                                                      .subject = { .tabs = tabs.size() },
-                                                      .panes = programsOf(ending),
-                                                      .close = std::move(quit) });
-    if (asked == window::CloseConfirmation::Ask && !isNormalWindow(controller->displayedWorkspace()))
-        emit panelNeeded();
-    return asked;
+    return controller->askBeforeClosing({ .kind = window::CloseKind::Application,
+                                          .subject = { .tabs = tabs.size() },
+                                          .panes = programsOf(ending),
+                                          .close = std::move(quit) });
 }
 
 void TerminalSessionManager::requestCloseTab(TerminalSession* acting)

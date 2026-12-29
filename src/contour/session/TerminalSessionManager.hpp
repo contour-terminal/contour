@@ -600,13 +600,10 @@ class TerminalSessionManager: public QObject, public vtworkspace::ModelEvents
 
     /// Asks once, in applicationController()'s window, whether to quit, when `confirm_close` says so for the
     /// panes that would end with this process: what a daemon hosts lives on, and counts for nothing. With no
-    /// ordinary window left the quick terminal asks, and panelNeeded() has it shown.
+    /// ordinary window left nothing asks: the quick terminal alone ends unasked.
     /// @param quit What quits; run when the user says so.
     /// @return Ask when the question is up; None to quit at once, which is the caller's to do.
     [[nodiscard]] window::CloseConfirmation askBeforeQuitting(std::function<void()> quit);
-    /// @return Whether askBeforeQuitting() asked, was not told to quit, and would ask again: a quit nobody
-    ///         asked for, as when the last window goes off the screen, is not to put the question once more.
-    [[nodiscard]] bool holdsQuitQuestion() const;
 
     /// Closes the tab of @p acting on the user's behalf (the CloseTab action): asks first when
     /// `confirm_close` says so. closeTab() never asks.
@@ -2019,9 +2016,6 @@ class TerminalSessionManager: public QObject, public vtworkspace::ModelEvents
     /// The node drag began or ended (@see beginNodeDrag, endNodeDrag): which pane is carried changed.
     void nodeDragChanged();
 
-    /// A question was put to the quick terminal's window, no other being left: it is to be on the screen.
-    void panelNeeded();
-
     /// A window's controller was removed, because its OS window closed. The app asks itself whether
     /// anything is left that keeps it running.
     void windowRemoved();
@@ -2630,9 +2624,6 @@ class TerminalSessionManager: public QObject, public vtworkspace::ModelEvents
     QuitConsent _quitConsent = QuitConsent::None; ///< @see setQuitConsent
     /// @return Every session that ends with this process, the quick terminal's too; not one a daemon hosts.
     [[nodiscard]] std::vector<TerminalSession*> endingWithThisProcess() const;
-    /// @return The window that asks whether to quit: applicationController()'s, or the quick terminal's where
-    ///         it is the only one left; nullptr without either.
-    [[nodiscard]] window::WindowController* quitAskingController() const noexcept;
     /// What makes the sessions of every window no binding claims. @see factoryFor
     SessionFactory& _localFactory;
     WindowSwitching& _windowSwitching;
