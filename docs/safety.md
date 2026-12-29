@@ -24,8 +24,9 @@ only the [quick terminal](quick-terminal.md) left.
 - On Windows, a graphical program started from the shell is asked about too, until it ends.
 - A window whose shells a [daemon](persistent-sessions.md) or tmux keeps running closes without a question: nothing
   ends. Closing one of their tabs or panes does end it, and asks. What a daemon tells can be half a second old.
-- Where Contour cannot tell (an older daemon, tmux, `flatpak-spawn`, `wsl`, a profile with `ssh:`) and there is no
-  shell integration, it asks: "A program may still be running."
+- Where Contour cannot tell (a daemon's workspace the window does not show, an older daemon, tmux,
+  `flatpak-spawn`, `wsl`, a profile with `ssh:`) and there is no shell integration, it asks:
+  "A program may still be running."
 
 Logging out and shutting down never wait for a question where the system announces them: macOS, Windows, and X11
 with a session manager. After such an announcement, windows close without a question for one minute, even if the

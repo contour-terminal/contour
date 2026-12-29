@@ -245,9 +245,6 @@ class DaemonLink final: public session::WindowBinding, public window::IWorkspace
     /// @return Every workspace of its daemon, as its connection holds them; none while it holds no
     ///         connection.
     [[nodiscard]] window::WorkspaceDirectory directory() const override;
-    /// @return What its daemon last said is in front of @p pane's terminal; Unknown while it holds no
-    ///         connection.
-    [[nodiscard]] vtpty::ForegroundActivity foregroundOf(window::PaneKey pane) const override;
     /// Has its window show @p workspace of its daemon (selectWorkspace()); a refusal is logged, as the
     /// window has no one to tell,
     /// and a refusal by the daemon cancels the window's pending jump (WindowController::cancelPendingJump()).

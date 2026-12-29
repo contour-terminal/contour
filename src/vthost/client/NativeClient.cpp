@@ -588,12 +588,7 @@ std::optional<int64_t> NativeClient::resolveHistoryKeep(HandshakeOptions const& 
 
 RemoteScreen& NativeClient::screenFor(uint64_t session)
 {
-    auto const [entry, isNew] = _screens.try_emplace(session, _historyKeep, _blockLimits);
-    // Here rather than with its first SessionState: a session the window does not mirror gets none, and the
-    // handlers its events go to know it by its screen.
-    if (isNew)
-        entry->second.session = session;
-    return entry->second;
+    return _screens.try_emplace(session, _historyKeep, _blockLimits).first->second;
 }
 
 uint64_t NativeClient::send(proto::DecodedPdu const& pdu)

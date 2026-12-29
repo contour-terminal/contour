@@ -2062,43 +2062,6 @@ TEST_CASE("a client answers a daemon's unknown PDU with Unsupported, after the h
     CHECK(client->connected());
 }
 
-TEST_CASE("an event of a session that is not mirrored names its session", "[vthost][attach][foreground]")
-{
-    auto const source = core::net::makeDefaultBackend();
-    auto loop = core::net::EventLoop { *source };
-    auto pair = *core::net::testing::makeSocketPair(loop);
-    auto* daemonSocket = pair.first.get();
-    auto named = std::vector<uint64_t> {};
-    auto client = NativeClient { loop,
-                                 std::move(pair.second),
-                                 NativeClient::HandshakeOptions {},
-                                 vtbackend::CommandBlockStoreLimits {},
-                                 NativeClient::Handlers {
-                                     .onSessionEvent = NativeClient::SessionEventHandler {
-                                         [&](RemoteScreen const& screen, proto::SessionEventPdu const&) {
-                                             named.push_back(screen.session);
-                                         } } } };
-
-    // No SessionState and no Delta of session 5: its workspace is not the one the window shows.
-    auto script = Script {
-        { std::nullopt, acceptingHello() },
-        { 0, proto::SessionForeground { .session = 5, .state = 2, .program = "vim" } },
-    };
-    auto seen = std::vector<proto::DecodedFrame> {};
-    auto scenario = [](core::net::EventLoop* loop,
-                       NativeClient* client,
-                       std::vector<uint64_t> const* named) -> Task<void> {
-        co_await core::net::testing::waitUntil(loop, [&] { return !named->empty(); });
-        client->detach();
-    }(&loop, &client, &named);
-    loop.blockOn(core::net::testing::allOf(
-        client.run(),
-        scriptedDaemon(&loop, daemonSocket, answeringHello(std::move(script)), &seen),
-        std::move(scenario)));
-
-    CHECK(named == std::vector<uint64_t> { 5 });
-}
-
 TEST_CASE("a client applies no session PDU sent before the ServerHello", "[vthost][negotiation]")
 {
     auto capture = core::log::ScopedCapture {};

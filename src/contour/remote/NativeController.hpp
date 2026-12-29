@@ -471,11 +471,6 @@ class NativeController final: public QObject, public contour::session::SessionFa
     ///         pushes for every pane, mirrored or not. Takes _mutex.
     [[nodiscard]] window::WorkspaceDirectory directory() const;
 
-    /// @param pane A pane directory() lists, mirrored or not.
-    /// @return What the daemon last said is in front of its terminal; Unknown for a pane it said nothing of,
-    ///         and while the connection is down. Takes _mutex.
-    [[nodiscard]] vtpty::ForegroundActivity foregroundOf(window::PaneKey pane) const;
-
     /// @return Whether any pty this controller made is still alive, bound to a remote session or detached
     ///         from one: the controller must outlive it, as the pty calls back into it until its destruction
     ///         unbinds it here. Takes _mutex. @see paneUnbound
@@ -1142,9 +1137,8 @@ class NativeController final: public QObject, public contour::session::SessionFa
     /// What the daemon last said each session's terminal does with typed text (SessionInputEcho), kept so a
     /// pane bound after it arrived starts from it. Guarded by _mutex.
     std::unordered_map<uint64_t, vtpty::InputEcho> _inputEchoes;
-    /// What the daemon last said is in front of each session's terminal (SessionForeground), mirrored or not:
-    /// kept for the same reason, and for foregroundOf(), as long as a layout names the session. Guarded by
-    /// _mutex.
+    /// What the daemon last said is in front of each session's terminal (SessionForeground), kept for the
+    /// same reason. Guarded by _mutex.
     std::unordered_map<uint64_t, vtpty::ForegroundActivity> _foregrounds;
     /// The daemon's latest tab/pane tree per workspace id (B2/B4). Ordered so workspaceIds()
     /// yields a stable ascending order (the primary workspace is the lowest id).

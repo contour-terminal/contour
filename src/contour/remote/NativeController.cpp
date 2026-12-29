@@ -1232,13 +1232,6 @@ window::WorkspaceDirectory NativeController::directory() const
                                         _selected != 0 ? std::optional { _selected } : std::nullopt);
 }
 
-vtpty::ForegroundActivity NativeController::foregroundOf(window::PaneKey pane) const
-{
-    auto const lock = std::lock_guard { _mutex };
-    auto const found = _foregrounds.find(pane.value);
-    return found != _foregrounds.end() ? found->second : vtpty::ForegroundActivity {};
-}
-
 namespace
 {
     /// @return @p directory as the sidebar lists it, by the pane header's rule: home-abbreviated only when it
@@ -1373,12 +1366,7 @@ void NativeController::pruneStatus()
         for (auto const& tab: layout->tabs)
             window::forEachLeaf(
                 tab.root, [&named](vthost::proto::WirePane const& leaf) { named.insert(leaf.session); });
-    auto const isGone = [&named](auto const& entry) {
-        return !named.contains(entry.first);
-    };
-    std::erase_if(_paneStatus, isGone);
-    // Not as a pane is unbound: a workspace this window left is still listed, and may be closed from there.
-    std::erase_if(_foregrounds, isGone);
+    std::erase_if(_paneStatus, [&named](auto const& entry) { return !named.contains(entry.first); });
     // A workspace's metadata goes with its layout, which comes first: one whose layout is gone, or emptied as
     // the daemon removes it, is gone.
     std::erase_if(_workspaceMeta, [this](auto const& entry) {
@@ -2185,11 +2173,9 @@ void NativeController::primeBinding(uint64_t session)
     // What the app shows, for a session whose pane was bound before the connection could take the request.
     stateColorPreference(*_client, session);
 
-    // The daemon may already have described this session before its pane existed. A screen that only holds
-    // events of a session not mirrored until now is no description: replayed, it would pass for the first
-    // one, and the snapshot that follows for news.
+    // The daemon may already have described this session before its pane existed.
     auto const screen = _client->screens().find(session);
-    if (screen == _client->screens().end() || screen->second.columns == 0)
+    if (screen == _client->screens().end())
         return;
     // Discard: this pane's mirror terminal is brand new, so there is no local
     // scrollback of its own to preserve.
@@ -2384,6 +2370,7 @@ void NativeController::forgetBinding(uint64_t session, uint64_t serial)
         return;
     dropBinding(binding);
     _inputEchoes.erase(session); // a session id is never reused within a run
+    _foregrounds.erase(session);
     // Tombstone while the connection lives, so a remote session that outlives its local pane cannot
     // resurrect it through a later delta. Whether that session should also be ENDED on the daemon is
     // NOT knowable here — a pty is destroyed by a pane close, a window close, an app quit and a lost

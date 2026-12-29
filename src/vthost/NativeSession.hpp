@@ -1178,12 +1178,6 @@ class NativeSession final: public SessionStreamEvents, public UpgradeObserver
     /// @param session The session, which had output, took an input, or was snapshotted.
     void noteForegroundActivity(vtworkspace::SessionId session);
 
-    /// noteForegroundActivity() for a session of a workspace this client does not show, and the flush that
-    /// asks about it: such a workspace can be closed from the sidebar, and its panes are asked about too. A
-    /// connection that does not follow the daemon's workspaces does nothing.
-    /// @param session The session, which had output, or was announced.
-    void watchForegroundElsewhere(vtworkspace::SessionId session);
-
     /// Once it is due (FlushPolicy::foregroundCheck), asks what is in front of every recently active session,
     /// drops those quiet for the whole window, and arms the flush for the next check while any is left: an
     /// idle connection asks nothing and wakes no timer. Loop thread, from the flusher.

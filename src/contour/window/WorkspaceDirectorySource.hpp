@@ -3,11 +3,8 @@
 
 #include <contour/window/WorkspaceDirectory.hpp>
 
-#include <vtpty/ForegroundProcess.hpp>
-
 #include <cstdint>
 #include <functional>
-#include <tuple>
 
 namespace contour::window
 {
@@ -42,16 +39,6 @@ class IWorkspaceDirectorySource
     /// @return Every workspace the window can list, with its tabs, panes and what is known of them. GUI
     ///         thread.
     [[nodiscard]] virtual WorkspaceDirectory directory() const = 0;
-
-    /// What runs in a pane this process holds no session for: one of a workspace the window does not show.
-    /// GUI thread.
-    /// @param pane The pane, as directory() lists it.
-    /// @return What is in front of its terminal; Unknown for a source that cannot tell, which none has to.
-    [[nodiscard]] virtual vtpty::ForegroundActivity foregroundOf(PaneKey pane) const
-    {
-        std::ignore = pane;
-        return {};
-    }
 
     /// Has the window show @p workspace. GUI thread.
     /// @param workspace The workspace's id, as directory() lists it (DirectoryWorkspace::id).

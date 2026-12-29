@@ -82,7 +82,6 @@
 #include <format>
 #include <fstream>
 #include <functional>
-#include <map>
 #include <memory>
 #include <mutex>
 #include <ranges>
@@ -6351,14 +6350,6 @@ class DaemonDirectorySource final: public contour::window::IWorkspaceDirectorySo
         return contour::window::SelectResult::Requested;
     }
 
-    [[nodiscard]] vtpty::ForegroundActivity foregroundOf(contour::window::PaneKey pane) const override
-    {
-        auto const found = foregrounds.find(pane.value);
-        return found != foregrounds.end() ? found->second : vtpty::ForegroundActivity {};
-    }
-
-    /// What the daemon said runs in each pane; nothing for one left out.
-    std::map<uint64_t, vtpty::ForegroundActivity> foregrounds;
     /// What the daemon lists instead, once a test changed it.
     std::optional<contour::window::WorkspaceDirectory> replaced;
     std::vector<uint64_t> selected; ///< Every workspace asked to be shown.
@@ -6389,40 +6380,6 @@ class DaemonDirectoryBinding final: public contour::session::WindowBinding
 };
 
 } // namespace
-
-TEST_CASE("TerminalSessionManager: closing a daemon's workspace the window does not show asks by what runs",
-          "[manager][workspace][close]")
-{
-    contour::test::TestApp app { std::make_unique<contour::test::MockPtySessionFactory>() };
-    app.app().config().confirmClose = contour::config::ConfirmClose::Running;
-    auto& manager = app.manager();
-    auto factory = RoutingFactory {};
-    auto binding = DaemonDirectoryBinding { factory };
-    contour::test::ScopedController const window { manager };
-    manager.bindWindow(window.id, binding);
-    auto asked = QSignalSpy { window.controller, &contour::window::WindowController::closeQuestionRequested };
-
-    SECTION("nothing known of its pane")
-    {
-        manager.closeWorkspace(*window.controller, 20);
-        CHECK(asked.count() == 1);
-        CHECK(factory.closed.empty());
-    }
-    SECTION("an idle shell")
-    {
-        binding.source.foregrounds[2000] = { .state = vtpty::ForegroundState::Idle, .program = {} };
-        manager.closeWorkspace(*window.controller, 20);
-        CHECK(asked.isEmpty());
-        CHECK(factory.closed == std::vector<uint64_t> { 20 });
-    }
-    SECTION("a program")
-    {
-        binding.source.foregrounds[2000] = { .state = vtpty::ForegroundState::Running, .program = "vim" };
-        manager.closeWorkspace(*window.controller, 20);
-        REQUIRE(asked.count() == 1);
-        CHECK(asked.front().at(0).toMap().value("message").toString().contains("vim"));
-    }
-}
 
 TEST_CASE("TerminalSessionManager: a window that lists its own workspaces colours them, a tmux server's too",
           "[manager][workspace][workspace-color]")

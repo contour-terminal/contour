@@ -2345,8 +2345,7 @@ PaneProgram WindowController::programListed(PaneKey key) const
         for (auto const* const session: _manager.sessionsOfWindow(workspace))
             if (_manager.paneKeyOf(session->modelSessionId()) == key)
                 return session->paneProgram();
-    // A daemon's pane this window does not show: the daemon says what runs in it all the same.
-    return _directorySource != nullptr ? paneProgramOf(_directorySource->foregroundOf(key)) : PaneProgram {};
+    return {}; // a daemon's pane this window does not show
 }
 // }}}
 

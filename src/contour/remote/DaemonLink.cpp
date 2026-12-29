@@ -960,11 +960,6 @@ window::WorkspaceDirectory DaemonLink::directory() const
     return _controller != nullptr ? _controller->directory() : window::WorkspaceDirectory {};
 }
 
-vtpty::ForegroundActivity DaemonLink::foregroundOf(window::PaneKey pane) const
-{
-    return _controller != nullptr ? _controller->foregroundOf(pane) : vtpty::ForegroundActivity {};
-}
-
 window::SelectResult DaemonLink::select(uint64_t workspace)
 {
     auto const local = _shown ? std::optional { _shown->local } : std::nullopt;

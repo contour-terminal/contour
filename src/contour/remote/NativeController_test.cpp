@@ -4802,31 +4802,6 @@ TEST_CASE("a PaneSummary updates the directory without a mirror", "[attach][cont
     controller.stop();
 }
 
-TEST_CASE("the foreground of a pane no window mirrors is known",
-          "[attach][controller][directory][foreground]")
-{
-    auto daemon = DaemonFixture {};
-    std::ignore = daemon.seedSession("first");
-    auto const second = addWorkspace(daemon);
-    daemon.onDaemon([&] {
-        auto& tapped = dynamic_cast<vthost::TappingPty&>(daemon.host->terminal(second.session)->device());
-        dynamic_cast<vtpty::MockPty&>(tapped.inner()).setForegroundProcessName("vim");
-        return 0;
-    });
-
-    auto timeline = TestTimeline {};
-    auto const controllerOwned = makeNativeController(daemon.endpoint(), timeline);
-    auto& controller = *controllerOwned;
-    requireConnected(controller);
-    auto const key = contour::window::PaneKey { second.session.value };
-    CHECK(waitUntil([&] {
-        return controller.foregroundOf(key)
-               == vtpty::ForegroundActivity { .state = vtpty::ForegroundState::Running, .program = "vim" };
-    }));
-    CHECK(controller.foregroundOf(contour::window::PaneKey { 4711 }) == vtpty::ForegroundActivity {});
-    controller.stop();
-}
-
 TEST_CASE("a PaneSummary's directory is home-abbreviated only when it is local",
           "[attach][controller][directory]")
 {

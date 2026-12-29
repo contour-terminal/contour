@@ -1539,9 +1539,9 @@ table (`foregroundActivityIn()`).
 The daemon asks on the loop thread, outside the terminal's lock: in a snapshot, and while a session is active, at
 most once per `FlushPolicy::foregroundCheck` until `FlushPolicy::foregroundWindow` after its last output or input. A
 quiet connection asks nothing and wakes no timer. It sends only what changed, and states all of it again with each
-snapshot, `Unknown` included. A viewer that follows the daemon's workspaces is told of the panes it does not show as
-well. The client keeps it per session (`NativeController::foregroundOf()`) and on the pane's `ChannelPty`, and
-forgets it while the connection is down.
+snapshot, `Unknown` included. It speaks of the sessions the client mirrors, so what runs in a workspace the window
+does not show is not known there. The client keeps it on the pane's `ChannelPty`, and forgets it while the connection
+is down.
 
 ### Who configures a daemon session
 

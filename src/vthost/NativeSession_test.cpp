@@ -61,7 +61,6 @@
 #include <vthost/CommandBlockWire.hpp>
 #include <vthost/DaemonControlWire.hpp>
 #include <vthost/FlushPolicy.hpp>
-#include <vthost/ForegroundWire.hpp>
 #include <vthost/HostIdentity.hpp>
 #include <vthost/KeyAuth.hpp>
 #include <vthost/LoopDrain.hpp>
@@ -9554,41 +9553,6 @@ TEST_CASE("program status of an unselected pane reaches every client",
 
     CHECK(SummaryFixture::countOf<proto::ProgramStatus>(one, f.inSecond) == 1);
     CHECK(SummaryFixture::countOf<proto::ProgramStatus>(two, f.inSecond) == 1);
-}
-
-TEST_CASE("what runs in an unselected pane reaches a window that follows the daemon",
-          "[vthost][native][daemon-follow][foreground]")
-{
-    auto f = SummaryFixture {};
-    mockPtyOf(f.flush.h, f.inSecond).setForegroundProcessName("bash");
-    auto hello = SummaryFixture::helloSelecting(f.first);
-    hello.capabilities.idents.push_back(std::to_underlying(proto::Capability::ForegroundActivity));
-    auto& client = f.flush.attach(f.inFirst, std::move(hello));
-
-    auto const told = [&] {
-        auto states = std::vector<vtpty::ForegroundActivity> {};
-        for (auto const& frame: foregroundFrames(client.received))
-            if (frame.session == f.inSecond.value)
-                states.push_back(vthost::foregroundFromWire(frame));
-        return states;
-    };
-    auto const idle = vtpty::ForegroundActivity { .state = vtpty::ForegroundState::Idle, .program = {} };
-    auto const running =
-        vtpty::ForegroundActivity { .state = vtpty::ForegroundState::Running, .program = "make" };
-
-    // Announced with the pane, which had no output since.
-    f.settle();
-    f.flush.clock.advance(f.flush.h.options.services.flush.foregroundCheck);
-    REQUIRE(turnUntil(f.flush.h.loop, [&] { return !told().empty(); }));
-    CHECK(told() == std::vector { idle });
-
-    // And told again once its output says that something changed.
-    mockPtyOf(f.flush.h, f.inSecond).setForegroundProcessName("make");
-    f.flush.h.host.terminal(f.inSecond)->writeToScreen("cc main.c\r\n");
-    f.settle();
-    f.flush.clock.advance(f.flush.h.options.services.flush.foregroundCheck);
-    REQUIRE(turnUntil(f.flush.h.loop, [&] { return told().size() == 2; }));
-    CHECK(told().back() == running);
 }
 
 TEST_CASE("the most recently focused client holds the raise role", "[vthost][native][daemon-follow][raise]")

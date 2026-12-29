@@ -495,10 +495,7 @@ void NativeSession::sessionScreenUpdated(SessionId session)
     if (mirrorsSession(session))
         queueIncrement(session);
     else
-    {
         noteActivity(session);
-        watchForegroundElsewhere(session);
-    }
 }
 
 void NativeSession::queueIncrement(SessionId session)
@@ -957,7 +954,6 @@ void NativeSession::announcePanes()
             summary.title = terminal->resolvedWindowTitle();
         if (mirrorsProgramStatus() && holdsProgramStatus(session))
             _programStatusPending.insert(session.value);
-        watchForegroundElsewhere(session);
     }
     scheduleFlush(flushDeadline(_services.flush, FlushReason::Coalesce, _loop.clock().now()));
 }
@@ -1102,14 +1098,6 @@ void NativeSession::noteForegroundActivity(SessionId session)
     if (mirrorsForeground())
         _foregroundActiveUntil.insert_or_assign(session.value,
                                                 _loop.clock().now() + _services.flush.foregroundWindow);
-}
-
-void NativeSession::watchForegroundElsewhere(SessionId session)
-{
-    if (!summarizesPanes() || !mirrorsForeground())
-        return;
-    noteForegroundActivity(session);
-    scheduleFlush(std::max(_nextForegroundCheck, _loop.clock().now()));
 }
 
 void NativeSession::checkForegroundWhenDue()
