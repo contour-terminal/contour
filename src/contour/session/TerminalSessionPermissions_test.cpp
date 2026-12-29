@@ -2740,6 +2740,9 @@ TEST_CASE("TerminalSession: a file:// hyperlink is followed as the app's filesys
     CHECK((*session)(actions::FollowHyperlink {}));
 
     CHECK(launcher.openedUrls.empty());
+    CHECK(launcher.detached.empty());
+    session->executeRole(
+        contour::session::GuardedRole::RunLinkedProgram, PermissionDecision::Allow, PermissionMemory::Once);
     REQUIRE(launcher.detached.size() == 1);
     CHECK(launcher.detached.back().arguments.front() == QStringLiteral("config"));
     CHECK(launcher.detached.back().arguments.back() == localFileUrl(tool).toLocalFile());

@@ -1456,3 +1456,25 @@ TEST_CASE("vi.visual: a resize ends visual mode", "[vi]")
 
     mock.sendCharSequence("y");
 }
+
+TEST_CASE("vi.visual: the status line it shows does not end visual mode", "[vi]")
+{
+    // Entering the mode shows the indicator status line, which takes a row from the page: a resize too.
+    auto mock = setupMockTerminal(
+        "one\r\ntwo\r\nthree", vtbackend::PageSize { vtbackend::LineCount(3), vtbackend::ColumnCount(20) });
+    mock.terminal.inputHandler().setMode(vtbackend::ViMode::Insert);
+    mock.terminal.setStatusDisplay(vtbackend::StatusDisplayType::None);
+    REQUIRE(mock.terminal.statusDisplayType() == vtbackend::StatusDisplayType::None);
+
+    auto const mode =
+        GENERATE(vtbackend::ViMode::Visual, vtbackend::ViMode::VisualLine, vtbackend::ViMode::VisualBlock);
+    CAPTURE(mode);
+    mock.terminal.inputHandler().setMode(mode);
+
+    CHECK(mock.terminal.statusDisplayType() == vtbackend::StatusDisplayType::Indicator);
+    CHECK(mock.terminal.inputHandler().mode() == mode);
+    CHECK(mock.terminal.selectionAvailable());
+
+    mock.terminal.refreshRenderBuffer();
+    mock.sendCharSequence("y");
+}

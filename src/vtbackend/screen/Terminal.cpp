@@ -3835,8 +3835,9 @@ void Terminal::resizeScreen(PageSize totalPageSize, optional<ImageSize> pixels)
     resetSmoothScroll();
 
     // The rows of a visual selection move, or are reflowed into others, and nothing maps its ends along.
-    if (_inputHandler.isVisualMode()
-        && currentScreen().grid().pageSize() != totalPageSize - statusLineHeight())
+    // Not for a status line shown or hidden, which leaves the total as it was: entering visual mode shows the
+    // indicator itself, and would end right there.
+    if (_inputHandler.isVisualMode() && _settings.pageSize != totalPageSize)
         _inputHandler.setMode(ViMode::Normal);
 
     // NOTE: This will only resize the currently active buffer.
