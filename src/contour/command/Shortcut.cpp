@@ -224,4 +224,31 @@ std::string linkOpenHint(std::optional<vtbackend::Modifiers> follow,
     return std::format("{}{} to open", modifiersText(*follow | bypass, style), click);
 }
 
+std::string matchModesText(vtbackend::MatchModes modes)
+{
+    auto words = std::string {};
+    for (auto const& row: MatchModeWordsTable)
+    {
+        auto const status = modes.status(row.flag);
+        if (status == vtbackend::MatchModes::Status::Any)
+            continue;
+        if (!words.empty())
+            words += ", ";
+        words += status == vtbackend::MatchModes::Status::Enabled ? row.whenEnabled : row.whenDisabled;
+    }
+    return words;
+}
+
+std::string mouseChordText(vtbackend::Modifiers modifiers, vtbackend::MouseButton button, ShortcutStyle style)
+{
+    auto const row = std::ranges::find(MouseButtonWordsTable, button, &MouseButtonWordsRow::button);
+    auto const words =
+        row != MouseButtonWordsTable.end() ? std::string { row->words } : std::format("{}", button);
+    auto const held = modifiersText(modifiers, style);
+    // Glyphs run together with a key, but a word after them needs the gap a key glyph does not.
+    if (style == ShortcutStyle::MacGlyphs && !held.empty() && !held.ends_with('+'))
+        return held + ' ' + words;
+    return held + words;
+}
+
 } // namespace contour::command

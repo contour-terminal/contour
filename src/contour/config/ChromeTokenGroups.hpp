@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <array>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -59,6 +60,25 @@ inline constexpr size_t MaterialCount = static_cast<size_t>(Material::Solid) + 1
                : material;
 }
 
+/// Whether the host draws @p material, by what it published about its materials.
+///
+/// A system backdrop is granted only where the OS said it draws one (@c MaterialSupport::Supported): Mica
+/// and Acrylic exist only on Windows 11 22H2 and later, so a macOS or Linux host -- or a Windows that did not
+/// say -- would otherwise clear the band over nothing. Any other material is refused only by
+/// @c MaterialSupport::Unsupported.
+/// @param material The material.
+/// @param support  What the OS published.
+/// @return Whether @p material is drawn as itself rather than as its opaque counterpart; an opaque one
+///         always is.
+[[nodiscard]] constexpr bool isMaterialGranted(Material material, MaterialSupport support) noexcept
+{
+    if (material == opaqueMaterialOf(material))
+        return true;
+    if (isSystemBackdrop(material))
+        return support == MaterialSupport::Supported;
+    return support != MaterialSupport::Unsupported;
+}
+
 /// Which kind of window asks for the operating system's material: it picks the material's variant.
 enum class BackdropKind : uint8_t
 {
@@ -88,10 +108,13 @@ enum class BandFill : uint8_t
     Background,  //!< The terminal background itself (Minimal's bare band).
     FrostTint,   //!< The tint, mostly opaque, so a blurred backdrop colours it softly.
     GlassTint,   //!< The tint, clearly translucent, so a blurred backdrop shows through.
+    /// The scheme's bar (@c SchemeSlot::Bar, ANSI colour 0): the Terminal row's one surface, which every ink
+    /// on its band -- the title, the controls' cells, the tabs -- is chosen to read on.
+    SchemeBar,
 };
 
 /// Number of @c BandFill enumerators, derived from the last one.
-inline constexpr size_t BandFillCount = static_cast<size_t>(BandFill::GlassTint) + 1;
+inline constexpr size_t BandFillCount = static_cast<size_t>(BandFill::SchemeBar) + 1;
 
 /// What draws the tabs' own surfaces in the title band.
 enum class TabSurface : uint8_t
@@ -117,7 +140,8 @@ enum class TabSurface : uint8_t
         case BandFill::Palette:
         case BandFill::Clear:
         case BandFill::Tint:
-        case BandFill::Background: break;
+        case BandFill::Background:
+        case BandFill::SchemeBar: break;
     }
     return 100;
 }
@@ -142,6 +166,39 @@ enum class DialogPlacement : uint8_t
     Centered = 0, //!< Centred over the window.
     Sheet,        //!< Attached to the window's title bar.
 };
+
+/// Where a dialog's default button stands among its buttons.
+enum class DialogDefaultPlace : uint8_t
+{
+    /// At the trailing end, wherever it is the accept or the reject button: macOS (a destructive alert's
+    /// default Cancel is its rightmost), GNOME's suggested action, and the Terminal row.
+    Trailing = 0,
+    Leading, //!< At the leading end: Windows' primary button, before the close button (WinUI ContentDialog).
+};
+
+/// A dialog button's role: in KitDialog.DefaultButton's order, so QML hands its value through.
+enum class DialogButtonRole : uint8_t
+{
+    Accept = 0, //!< The button that does what the dialog asks.
+    Reject,     //!< The button that declines it.
+};
+
+/// The order a two-button dialog's buttons stand in, and take Tab in, from the leading end.
+/// @param place       Where the row puts the default button.
+/// @param defaultRole Which button is the default.
+/// @return The two roles, leading first.
+[[nodiscard]] constexpr std::array<DialogButtonRole, 2> dialogButtonOrder(
+    DialogDefaultPlace place, DialogButtonRole defaultRole) noexcept
+{
+    auto const other =
+        defaultRole == DialogButtonRole::Accept ? DialogButtonRole::Reject : DialogButtonRole::Accept;
+    switch (place)
+    {
+        case DialogDefaultPlace::Leading: return { defaultRole, other };
+        case DialogDefaultPlace::Trailing: break;
+    }
+    return { other, defaultRole };
+}
 
 /// How a menu is presented.
 enum class MenuPresentation : uint8_t
@@ -192,6 +249,100 @@ struct SymbolicIconRef
 inline constexpr auto TabCloseIcon =
     SymbolicIconRef { .name = "window-close-symbolic",
                       .bundled = "qrc:/contour/icons/window-close-symbolic.svg" };
+
+/// How a row draws its small icons: the find bar's buttons, the pane header's actions, a pop-up button's
+/// caret, a check box's mark and the Settings sidebar's row icons.
+enum class IconFace : uint8_t
+{
+    Glyph = 0,   //!< The row's glyphs, set as text: the Terminal row's cells.
+    BundledIcon, //!< The bundled symbolic icons: SF Symbols' and Fluent's shapes.
+    ThemedIcon,  //!< The freedesktop icons by name, the bundled copy where the theme lacks one (the header
+                 //!< bar's).
+};
+
+/// How a row draws its controls (a push button, a check box, a pop-up button's caret): shapes, or cells.
+enum class ControlDrawing : uint8_t
+{
+    Shapes = 0, //!< Rounded fills, drawn boxes and icons: the native rows'.
+    Cells,      //!< Runs of glyph cells (`[ OK ]`, `[x]`, `▾`): the Terminal row's.
+};
+
+/// The one rule of what an icon draws under a face.
+/// @param face How the row draws its icons.
+/// @param icon The icon.
+/// @return Its theme name and bundled copy under @c IconFace::ThemedIcon, the bundled copy alone under
+///         @c IconFace::BundledIcon, and both empty under @c IconFace::Glyph, where the control draws its
+///         glyph.
+[[nodiscard]] constexpr SymbolicIconRef iconUnderFace(IconFace face, SymbolicIconRef icon) noexcept
+{
+    switch (face)
+    {
+        case IconFace::Glyph: return {};
+        case IconFace::BundledIcon: return { .bundled = icon.bundled };
+        case IconFace::ThemedIcon: return icon;
+    }
+    return {};
+}
+
+/// A find bar button that draws a face of its own.
+enum class FindBarButton : uint8_t
+{
+    Previous = 0, //!< Steps to the previous match.
+    Next,         //!< Steps to the next match.
+    Close,        //!< Closes the bar, ending the search.
+};
+
+/// Number of @c FindBarButton enumerators, derived from the last one.
+inline constexpr size_t FindBarButtonCount = static_cast<size_t>(FindBarButton::Close) + 1;
+
+/// The icons of the find bar's buttons, indexed by @c FindBarButton: the chevrons GNOME's, macOS's and
+/// Windows' own find bars step with, and the header bar's close.
+inline constexpr std::array<SymbolicIconRef, FindBarButtonCount> FindBarButtonIcons {
+    SymbolicIconRef { .name = "go-up-symbolic", .bundled = "qrc:/contour/icons/pan-up-symbolic.svg" },
+    SymbolicIconRef { .name = "go-down-symbolic", .bundled = "qrc:/contour/icons/pan-down-symbolic.svg" },
+    TabCloseIcon,
+};
+
+/// The icons of a pane header's action buttons, indexed by @c PaneHeaderAction: one drawn set of one weight
+/// and size, where the glyphs (⊞ ⊟ ⤢ ✕) came from four fonts at four sizes. A row draws them as it draws its
+/// find bar's buttons (@c IconFace, iconUnderFace()): bundled on macOS and Windows, by theme name with the
+/// bundled copy on ContourLinux, and its glyphs in cells on the Terminal row.
+inline constexpr std::array<SymbolicIconRef, PaneHeaderActionCount> PaneHeaderActionIcons {
+    SymbolicIconRef { .name = "view-split-left-right-symbolic",
+                      .bundled = "qrc:/contour/icons/pane-split-right-symbolic.svg" },
+    SymbolicIconRef { .name = "view-split-top-bottom-symbolic",
+                      .bundled = "qrc:/contour/icons/pane-split-down-symbolic.svg" },
+    SymbolicIconRef { .name = "view-fullscreen-symbolic",
+                      .bundled = "qrc:/contour/icons/pane-zoom-symbolic.svg" },
+    TabCloseIcon,
+};
+
+/// The caret of a pop-up button (the workspace chip's): the find bar's chevron down, so a row that draws its
+/// small buttons as icons draws the caret as one too, never a text "▾" beside them.
+inline constexpr auto PopUpCaretIcon =
+    SymbolicIconRef { .name = "pan-down-symbolic", .bundled = "qrc:/contour/icons/pan-down-symbolic.svg" };
+
+/// A lock: what a banner saying a page cannot be edited leads with. The theme's own where the desktop has
+/// one, the bundled outline elsewhere, as the secure-input lock draws it -- never a "⚿", which few fonts
+/// carry.
+inline constexpr auto LockIcon =
+    SymbolicIconRef { .name = "changes-prevent-symbolic", .bundled = "qrc:/contour/icons/lock-symbolic.svg" };
+
+/// The lock where a row draws glyphs instead of icons (the Terminal row): a mark its cell font carries.
+inline constexpr std::string_view LockGlyph = "⊘";
+
+/// The check mark in a ticked check box (the permission prompt's "Remember"): a drawn shape, never a glyph,
+/// on every row that draws the box at all (the Terminal row draws its switch glyphs in cells instead).
+inline constexpr auto CheckMarkIcon =
+    SymbolicIconRef { .name = "object-select-symbolic", .bundled = "qrc:/contour/icons/check-symbolic.svg" };
+
+/// The check mark icon a row draws under @p face: drawn on every face, the Glyph one included.
+/// @param face How the row draws its icons.
+/// @return The bundled copy, and the theme name where the row takes the theme's icons.
+[[nodiscard]] constexpr SymbolicIconRef checkMarkIcon(IconFace face) noexcept
+{
+    return iconUnderFace(face == IconFace::Glyph ? IconFace::BundledIcon : face, CheckMarkIcon);
+}
 
 /// Where a tab's fill and label colours come from.
 enum class TabColorSource : uint8_t
@@ -371,6 +522,11 @@ enum class ColorSourceKind : uint8_t
     /// dark one: a colour the kit's tables do not hold, such as a tooltip's own fill.
     Tone,
     PaletteMid, //!< The OS palette's mid colour: what an in-scene menu's border is drawn in.
+    /// The platform accent as an emphasized list selection fills with it (onAccentPairOf's fill): macOS's
+    /// selected row is the accent (NSColor.selectedContentBackgroundColor), where Qt's Highlight is the pale
+    /// text-selection blue.
+    AccentSelection,
+    AccentSelectionText, //!< The ink on @c AccentSelection: white, or black on an accent too light for it.
 };
 
 /// The terminal colour-scheme slots the Terminal style paints its chrome with.
@@ -1151,7 +1307,10 @@ struct LayoutTokens
     SettingsLayout settings = SettingsLayout::InsetGrouped;      ///< How the Settings window is laid out.
     HeaderBarArrangement headerBar = HeaderBarArrangement::Band; ///< How the window's top row is arranged.
     TabCloseMark tabClose = TabCloseMark::Glyph;                 ///< What a tab's close button shows.
-    SidebarLook sidebar = SidebarLook::SourceList;               ///< How the workspace sidebar looks.
+    IconFace icons = IconFace::Glyph; ///< How the small icons (find bar, pane header, Settings) are drawn.
+    ControlDrawing controls = ControlDrawing::Shapes; ///< How buttons, check boxes and carets are drawn.
+    SidebarLook sidebar = SidebarLook::SourceList;    ///< How the workspace sidebar looks.
+    DialogDefaultPlace dialogDefault = DialogDefaultPlace::Trailing; ///< Where a dialog's default stands.
 
     [[nodiscard]] bool operator==(LayoutTokens const&) const = default;
 };
@@ -1283,14 +1442,43 @@ namespace detail
         hsl.hue, hsl.saturation, std::clamp(hsl.lightness + (points / 100.0), 0.0, 1.0));
 }
 
+/// The white ink: an accent's label, and one end of the inks of last resort.
+inline constexpr auto WhiteInk = vtbackend::RGBColor { 0xFF, 0xFF, 0xFF };
+/// The black ink: the other end of the inks of last resort.
+inline constexpr auto BlackInk = vtbackend::RGBColor { 0x00, 0x00, 0x00 };
+
 /// Black or white, whichever reads better on @p ground: the ink of last resort.
 /// @param ground What the ink is drawn on.
 /// @return Black or white.
 [[nodiscard]] inline vtbackend::RGBColor monoInkOn(vtbackend::RGBColor ground) noexcept
 {
-    auto constexpr Black = vtbackend::RGBColor(0, 0, 0);
-    auto constexpr White = vtbackend::RGBColor(255, 255, 255);
-    return vtbackend::contrastRatio(ground, Black) >= vtbackend::contrastRatio(ground, White) ? Black : White;
+    return vtbackend::contrastRatio(ground, BlackInk) >= vtbackend::contrastRatio(ground, WhiteInk)
+               ? BlackInk
+               : WhiteInk;
+}
+
+/// The nearest shade of @p color, 1 to @p limit HSL lightness points away in @p direction (hue and
+/// saturation kept), for which @p holds is true. Along one direction a shade's luminance only moves one way,
+/// so once one shade holds every further one does, and the search bisects.
+/// @param color     The colour to shade.
+/// @param direction -1 to darken, 1 to lighten.
+/// @param limit     The most points to move it by.
+/// @param holds     What the shade must satisfy; true from some point on, if at all.
+/// @return The shade; none where no shade within @p limit holds.
+template <typename Predicate>
+    requires std::predicate<Predicate const&, vtbackend::RGBColor>
+[[nodiscard]] std::optional<vtbackend::RGBColor> nearestShadeWhere(vtbackend::RGBColor color,
+                                                                   int direction,
+                                                                   int limit,
+                                                                   Predicate const& holds)
+{
+    auto const shadeBy = [&](int points) {
+        return shiftLightness(color, direction * points);
+    };
+    auto const points = std::views::iota(1, limit + 1);
+    auto const first =
+        std::ranges::partition_point(points, [&](int shift) { return !holds(shadeBy(shift)); });
+    return first != points.end() ? std::optional { shadeBy(*first) } : std::nullopt;
 }
 
 /// @p ink where it reads on @p ground at @p floor; else @p ink shaded away from the ground -- darker on a
@@ -1308,18 +1496,16 @@ namespace detail
     if (vtbackend::contrastRatio(ink, ground) >= floor)
         return ink;
     auto const mono = monoInkOn(ground);
-    // Toward black on a ground black reads on best, toward white otherwise: away from the ground.
-    auto const direction = mono == vtbackend::RGBColor(0, 0, 0) ? -1 : 1;
-    auto const shadeBy = [&](int points) {
-        return shiftLightness(ink, direction * points);
-    };
-    // Bisected: along one direction a shade's luminance only moves one way, so once one reads every further
-    // one does -- an ink that starts on the far side of the ground first passes through it, at contrasts
-    // below the one it started at, which already fell short.
-    auto const points = std::views::iota(1, 101);
-    auto const first = std::ranges::partition_point(
-        points, [&](int shift) { return vtbackend::contrastRatio(shadeBy(shift), ground) < floor; });
-    return first != points.end() ? shadeBy(*first) : mono;
+    // Toward black on a ground black reads on best, toward white otherwise: away from the ground. An ink that
+    // starts on the far side of the ground first passes through it, at contrasts below the one it started at,
+    // which already fell short -- so the shades still read from some point on.
+    auto const direction = mono == BlackInk ? -1 : 1;
+    return nearestShadeWhere(
+               ink,
+               direction,
+               100,
+               [&](vtbackend::RGBColor shade) { return vtbackend::contrastRatio(shade, ground) >= floor; })
+        .value_or(mono);
 }
 
 /// Duration every transition collapses to under @c MotionPreference::Reduced.
@@ -1560,9 +1746,7 @@ namespace detail
     for (auto const candidate: chain->candidates)
         if (auto const color = colors.bySlot[static_cast<size_t>(candidate)]; marks(color))
             return color;
-    constexpr auto Black = vtbackend::RGBColor { 0x00, 0x00, 0x00 };
-    constexpr auto White = vtbackend::RGBColor { 0xFF, 0xFF, 0xFF };
-    return vtbackend::contrastRatio(Black, ground) >= vtbackend::contrastRatio(White, ground) ? Black : White;
+    return monoInkOn(ground);
 }
 
 /// @p color moved by @p points HSL lightness points (out of 100), keeping its hue and saturation.

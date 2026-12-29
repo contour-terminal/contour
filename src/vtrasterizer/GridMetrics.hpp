@@ -59,6 +59,36 @@ struct PageMargin
     int bottom;
 };
 
+/// How far a status line below the page is drawn under the row the grid gives it, so that it sits flush with
+/// the bottom edge of the surface.
+///
+/// The page is fitted to whole cells (contour::geometry::fitPageToPixels), so a surface whose height is not
+/// a multiple of the cell height keeps a sub-cell remainder, and the bottom margin below that. Drawn on the
+/// grid, a bottom status line would hang above both, over a strip of page background that reads as dead
+/// space under it. Dropped by this many pixels, the remainder lies between the page and the status line
+/// instead -- the page keeps its origin, so nothing on it moves -- and the status line meets the edge.
+///
+/// Capped at a cell and a top margin: never more than the page could leave over, so a grid larger or much
+/// smaller than its surface (a daemon-hosted page, a frame before a resize lands) draws its status line where
+/// the grid puts it.
+/// @param surfaceHeight The surface's height, in device pixels.
+/// @param pageTop The grid's origin (PageMargin::top), in device pixels.
+/// @param cellHeight The cell height, in device pixels.
+/// @param totalLines The rows drawn: the main page's and the status line's.
+/// @return The drop in device pixels, 0 to `cellHeight + pageTop`.
+[[nodiscard]] constexpr int bottomStatusLineDrop(int surfaceHeight,
+                                                 int pageTop,
+                                                 int cellHeight,
+                                                 int totalLines) noexcept
+{
+    if (cellHeight <= 0 || totalLines <= 0)
+        return 0;
+    auto const leftOver = surfaceHeight - pageTop - (totalLines * cellHeight);
+    if (leftOver < 0 || leftOver > cellHeight + std::max(0, pageTop))
+        return 0;
+    return leftOver;
+}
+
 /// One pill style's geometry, in device pixels but for its type size, which is in points as the grid's is.
 struct PillMetrics
 {

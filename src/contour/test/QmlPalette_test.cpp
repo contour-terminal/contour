@@ -2879,3 +2879,69 @@ TEST_CASE("The window controls change corner when the style does, without rebuil
 
     CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
 }
+
+TEST_CASE("A query that matches nothing says what to do and draws no footer (offscreen)",
+          "[contour][gui][qml][palette]")
+{
+    contour::test::QmlMessageCapture const warnings;
+    QQmlEngine engine;
+    MockPaletteController controller;
+
+    auto const host = openPalette(engine, controller);
+    REQUIRE(host.palette != nullptr);
+    auto* filter = palettePart(host, QStringLiteral("commandPaletteFilter"));
+    auto* footer = palettePart(host, QStringLiteral("commandPaletteFooter"));
+    auto* empty = palettePart(host, QStringLiteral("commandPaletteEmpty"));
+    REQUIRE(filter != nullptr);
+    REQUIRE(footer != nullptr);
+    REQUIRE(empty != nullptr);
+    CHECK(footer->isVisible());
+    CHECK_FALSE(empty->isVisible());
+
+    filter->setProperty("text", QStringLiteral("no command is called this"));
+    QCoreApplication::processEvents();
+    REQUIRE(controller.model().rowCount() == 0);
+    CHECK(empty->isVisible());
+    CHECK(empty->property("text").toString().contains(QStringLiteral("Try")));
+    CHECK_FALSE(footer->isVisible());
+    CHECK(footer->height() == 0);
+
+    filter->setProperty("text", QString {});
+    QCoreApplication::processEvents();
+    CHECK(footer->isVisible());
+
+    CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
+}
+
+TEST_CASE("The palette opens on the model's default row, never a destructive one (offscreen)",
+          "[contour][gui][qml][palette]")
+{
+    contour::test::QmlMessageCapture const warnings;
+    QQmlEngine engine;
+    MockPaletteController controller;
+
+    auto const host = openPalette(engine, controller);
+    REQUIRE(host.palette != nullptr);
+    auto* list = palettePart(host, QStringLiteral("commandPaletteList"));
+    auto* filter = palettePart(host, QStringLiteral("commandPaletteFilter"));
+    REQUIRE(list != nullptr);
+    REQUIRE(filter != nullptr);
+    CHECK(list->property("currentIndex").toInt() == controller.model().defaultRow());
+
+    // Typing "close" puts Close Pane first; clearing the query again browses, where Close Pane leads the
+    // Pane group but the selection lands on a safe row.
+    filter->setProperty("text", QStringLiteral("close pane"));
+    QCoreApplication::processEvents();
+    CHECK(list->property("currentIndex").toInt() == 0);
+    filter->setProperty("text", QString {});
+    QCoreApplication::processEvents();
+    auto const current = list->property("currentIndex").toInt();
+    CHECK(current == controller.model().defaultRow());
+    auto const* command = controller.model().commandById(
+        paletteRole(controller.model(), current, contour::window::CommandPaletteModel::Roles::IdRole)
+            .toStdString());
+    REQUIRE(command != nullptr);
+    CHECK(command->impact == contour::command::CommandImpact::Safe);
+
+    CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
+}

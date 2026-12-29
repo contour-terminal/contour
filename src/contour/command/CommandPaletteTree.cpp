@@ -50,17 +50,28 @@ namespace
     }
 
     /// Matches @p filter against @p title, the text the user reads and types at, falling back to
-    /// @p fallback (an id or catalogue name: "splitv" finds "Split Vertical"); a fallback hit highlights
-    /// nothing, there being no id on screen.
-    /// @return The score and the title's matched offsets, or nullopt when neither matches.
+    /// @p fallback (an id or catalogue name: "splitv" finds "Split Vertical"), then to each of the
+    /// space-separated @p keywords ("preferences" finds "Settings…"); a fallback hit highlights nothing,
+    /// there being no id or keyword on screen.
+    /// @return The score and the title's matched offsets, or nullopt when nothing matches.
     [[nodiscard]] std::optional<FuzzyMatch> matchTitleOr(std::string_view filter,
                                                          std::string_view title,
-                                                         std::string_view fallback)
+                                                         std::string_view fallback,
+                                                         std::string_view keywords = {})
     {
         if (auto match = fuzzyMatch(filter, title))
             return match;
         if (auto const score = fuzzyScore(filter, fallback))
             return FuzzyMatch { .score = *score, .positions = {} };
+        auto best = std::optional<int> {};
+        for (auto const word: keywords | std::views::split(' '))
+        {
+            auto const score = fuzzyScore(filter, std::string_view(word.begin(), word.end()));
+            if (score && (!best || *score > *best))
+                best = score;
+        }
+        if (best)
+            return FuzzyMatch { .score = *best, .positions = {} };
         return std::nullopt;
     }
 
@@ -212,7 +223,7 @@ namespace
         for (auto const index: tree.plain)
         {
             auto const& command = tree.commands[index];
-            auto match = matchTitleOr(query.filter, command.title, command.id);
+            auto match = matchTitleOr(query.filter, command.title, command.id, command.keywords);
             if (!match)
                 continue;
             bucketOf(buckets, command.category)
@@ -353,7 +364,8 @@ PaletteTree buildPaletteTree(std::vector<Command> commands)
                                                .title = splitCamelCase(entry.name),
                                                .description = std::string(entry.documentation),
                                                .category = commandCategory(entry.prototype),
-                                               .children = std::move(children) });
+                                               .children = std::move(children),
+                                               .impact = commandImpact(entry.prototype) });
     }
 
     return tree;
@@ -366,6 +378,25 @@ std::vector<PaletteEntry> listPalette(PaletteTree const& tree, PaletteQuery cons
     if (query.filter.empty())
         return listTop(tree, query.recent);
     return listTopFiltered(tree, query);
+}
+
+std::optional<std::size_t> defaultPaletteRow(PaletteTree const& tree,
+                                             std::span<PaletteEntry const> rows,
+                                             std::string_view filter) noexcept
+{
+    if (rows.empty())
+        return std::nullopt;
+    if (!filter.empty())
+        return 0;
+
+    auto const impactOf = [&tree](PaletteEntry const& entry) {
+        return entry.kind == PaletteEntryKind::Command ? tree.commands[entry.index].impact
+                                                       : tree.parents[entry.index].impact;
+    };
+    auto const found = std::ranges::find(rows, CommandImpact::Safe, impactOf);
+    if (found == rows.end())
+        return std::nullopt;
+    return static_cast<std::size_t>(std::ranges::distance(rows.begin(), found));
 }
 
 std::string paletteFooterHints(PaletteEntryKind kind, PaletteDepth depth, ShortcutStyle style)

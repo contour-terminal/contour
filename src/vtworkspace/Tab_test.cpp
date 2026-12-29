@@ -41,7 +41,7 @@ TEST_CASE("Tab: a new tab has one pane and derives its title from the session", 
     CHECK(tab.title(makeResolver()) == std::format("session-{}", session.value));
 }
 
-TEST_CASE("Tab: title precedence is runtime > MultiplePanes > active-leaf", "[vtworkspace][tab][title]")
+TEST_CASE("Tab: title precedence is name > active leaf", "[vtworkspace][tab][title]")
 {
     Ids ids;
     Tab tab { TabId { 1 }, ids.pane(), ids.session() };
@@ -52,21 +52,26 @@ TEST_CASE("Tab: title precedence is runtime > MultiplePanes > active-leaf", "[vt
         CHECK(tab.title(resolver).rfind("session-", 0) == 0);
     }
 
-    SECTION("a split with no name yields the MultiplePanes label")
+    SECTION("a split with no name is named after its focused pane")
     {
-        (void) tab.splitActivePane(SplitState::Vertical, ids.pane(), ids.pane(), ids.session());
+        auto const right = ids.session();
+        (void) tab.splitActivePane(SplitState::Vertical, ids.pane(), ids.pane(), right);
         CHECK(tab.hasMultiplePanes());
-        CHECK(tab.title(resolver) == std::string { Tab::MultiplePanesLabel });
+        CHECK(tab.title(resolver) == std::format("session-{}", right.value));
+        CHECK(tab.programTitle(resolver) == tab.title(resolver));
     }
 
     SECTION("a name overrides everything")
     {
-        (void) tab.splitActivePane(SplitState::Vertical, ids.pane(), ids.pane(), ids.session());
+        auto const right = ids.session();
+        (void) tab.splitActivePane(SplitState::Vertical, ids.pane(), ids.pane(), right);
         tab.setName("my tab");
         CHECK(tab.title(resolver) == "my tab");
+        // The program title never says the user's name.
+        CHECK(tab.programTitle(resolver) == std::format("session-{}", right.value));
 
-        tab.setName({}); // clearing falls back to MultiplePanes
-        CHECK(tab.title(resolver) == std::string { Tab::MultiplePanesLabel });
+        tab.setName({}); // clearing falls back to the focused pane
+        CHECK(tab.title(resolver) == std::format("session-{}", right.value));
     }
 }
 
@@ -75,7 +80,8 @@ TEST_CASE("Tab: a user-given name names the tab over its title", "[vtworkspace][
     Ids ids;
     Tab tab { TabId { 1 }, ids.pane(), ids.session() };
     auto const resolver = makeResolver();
-    (void) tab.splitActivePane(SplitState::Vertical, ids.pane(), ids.pane(), ids.session());
+    auto const right = ids.session();
+    (void) tab.splitActivePane(SplitState::Vertical, ids.pane(), ids.pane(), right);
 
     tab.setName("build");
     CHECK(tab.name() == "build");
@@ -83,7 +89,7 @@ TEST_CASE("Tab: a user-given name names the tab over its title", "[vtworkspace][
 
     // Cleared, the tab is named as before it had one.
     tab.setName("");
-    CHECK(tab.title(resolver) == std::string { Tab::MultiplePanesLabel });
+    CHECK(tab.title(resolver) == std::format("session-{}", right.value));
 }
 
 TEST_CASE("Tab: splitting makes the new pane active", "[vtworkspace][tab][split]")
@@ -646,20 +652,26 @@ TEST_CASE("Tab: an operation that does nothing leaves the zoom alone", "[vtworks
     CHECK(tab.layoutRoot() == right);
 }
 
-TEST_CASE("Tab: a zoomed tab is titled after the pane on screen", "[vtworkspace][tab][zoom][title]")
+TEST_CASE("Tab: a split tab is titled after its focused pane, zoomed or not",
+          "[vtworkspace][tab][zoom][title]")
 {
     Ids ids;
     auto const resolver = makeResolver();
-    Tab tab { TabId { 1 }, ids.pane(), ids.session() };
+    auto const leftSession = ids.session();
+    Tab tab { TabId { 1 }, ids.pane(), leftSession };
     auto const rightSession = ids.session();
     (void) tab.splitActivePane(SplitState::Vertical, ids.pane(), ids.pane(), rightSession);
 
-    // Tiled, the tab cannot name one pane, so it says so.
-    CHECK(tab.title(resolver) == std::string { Tab::MultiplePanesLabel });
-
-    // Zoomed, exactly one pane is on screen — naming it beats the placeholder.
-    REQUIRE(tab.toggleZoom());
+    // Tiled, the focused pane names the tab: never a "Multiple panes" placeholder.
     CHECK(tab.title(resolver) == std::format("session-{}", rightSession.value));
+
+    // Focus moves, and the name follows it.
+    REQUIRE(tab.focusDirection(FocusDirection::Left) != nullptr);
+    CHECK(tab.title(resolver) == std::format("session-{}", leftSession.value));
+
+    // Zoomed, the pane on screen is the focused one: the same name.
+    REQUIRE(tab.toggleZoom());
+    CHECK(tab.title(resolver) == std::format("session-{}", leftSession.value));
 
     // A name still wins over both (it is the highest-precedence source).
     tab.setName("pinned");
@@ -697,23 +709,4 @@ TEST_CASE("Tab: resizing with no ancestor split on the axis leaves the zoom alon
 
     CHECK(tab.resizeActivePane(FocusDirection::Up, 0.05) == nullptr);
     CHECK(tab.isZoomed()); // nothing moved, so nothing was surfaced
-}
-
-TEST_CASE("Tab: usesMultiplePanesLabel is the one rule behind every consumer's tab label",
-          "[vtworkspace][tab][zoom][title]")
-{
-    Ids ids;
-    Tab tab { TabId { 1 }, ids.pane(), ids.session() };
-    CHECK_FALSE(tab.usesMultiplePanesLabel()); // one pane: named after its session
-
-    (void) tab.splitActivePane(SplitState::Vertical, ids.pane(), ids.pane(), ids.session());
-    CHECK(tab.usesMultiplePanesLabel()); // tiled and multi-pane: no single pane to name it after
-
-    // Zoomed, exactly one pane is on screen, so the tab is named after THAT pane. Both title() and the
-    // host's own label templating read this, so they cannot disagree about what a zoomed tab is called.
-    REQUIRE(tab.toggleZoom());
-    CHECK_FALSE(tab.usesMultiplePanesLabel());
-
-    REQUIRE(tab.toggleZoom());
-    CHECK(tab.usesMultiplePanesLabel());
 }

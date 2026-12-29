@@ -12,6 +12,9 @@ Rectangle {
     property var info: ({})
     /// The face the initial is set in.
     property string fontFamily: ""
+    /// The ink the initial is set in: black or white, whichever reads on the square, unless the host says
+    /// otherwise (a tab's quiet square inks it with the label's own hue, UiStyleProvider::tabMarkPaint).
+    property color initialInk: chromeStyle.onColor(mark.color)
     /// How much of the square's height the initial takes.
     readonly property real initialShare: 0.7
 
@@ -30,8 +33,7 @@ Rectangle {
         font.family: mark.fontFamily
         font.pixelSize: Math.round(parent.height * mark.initialShare)
         font.bold: true
-        // Black or white, whichever reads on the square.
-        color: chromeStyle.onColor(parent.color)
+        color: mark.initialInk
         Accessible.ignored: true
     }
 

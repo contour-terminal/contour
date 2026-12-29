@@ -225,12 +225,18 @@ Item {
         //
         // Stacked between the bar itself and the handle (the contentItem, z 1). Not below the bar: a child with
         // a negative z is hit-tested beneath its parent as well as drawn there, so the bar would take every
-        // press before a tick saw it. A child of the bar, so it is hidden exactly when the bar is: position
-        // Hidden, hide_in_alt_screen, or no scrollback at all.
+        // press before a tick saw it. A child of the bar, so it is hidden whenever the bar is: position
+        // Hidden, hide_in_alt_screen, or no scrollback at all. And shown only with the track
+        // (window::scrollTicksOf), as an overlay scroller's markers are: at rest the bar is its thumb alone, and a
+        // tick drawn then would float at the pane's edge with nothing to say what it marks. It fades with the
+        // track, so pointing at the bar brings both.
         Item {
             id: markLayer
             objectName: "scrollbarMarkLayer"
             z: 0.5
+            opacity: chromeStyle.scrollTicksShown(vbar.engaged) ? 1.0 : 0.0
+            visible: opacity > 0
+            Behavior on opacity { NumberAnimation { duration: chromeStyle.motion.fast } }
             x: vbar.leftPadding
             y: vbar.topPadding
             width: vbar.availableWidth

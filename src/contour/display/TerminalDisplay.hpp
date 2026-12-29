@@ -430,6 +430,13 @@ class TerminalDisplay: public QQuickItem, public session::DisplaySurface
     /// @return `{ top, bottom }` in item coordinates; empty before the renderer exists.
     Q_INVOKABLE [[nodiscard]] QVariantMap rowBand(int first, int last) const;
 
+    /// The band the status line's rows take in this item, where the find bar must not stand over it
+    /// (window::placeFindBar). Moves with the cell geometry, and when the status line is shown or hidden;
+    /// both raise @ref cellGeometryChanged.
+    /// @return `{ top, bottom }` in item coordinates; both 0 without a status line or before the renderer
+    ///         exists.
+    Q_INVOKABLE [[nodiscard]] QVariantMap statusLineBand() const;
+
     /// @return How many times the cell geometry has changed (@ref cellGeometryChanged); a value to bind on.
     [[nodiscard]] int cellGeometryRevision() const noexcept { return _cellGeometryRevision; }
 
@@ -623,6 +630,12 @@ class TerminalDisplay: public QQuickItem, public session::DisplaySurface
     bool _locationReportPending = false;
     /// @see cellGeometryRevision
     int _cellGeometryRevision = 0;
+    /// The status line's height when the display last looked: a change moves statusLineBand() without any
+    /// cell geometry moving, so it is counted as a cell geometry change. GUI thread only.
+    vtbackend::LineCount _statusLineHeight {};
+
+    /// Raises @ref cellGeometryChanged when the status line was shown or hidden since it was last looked at.
+    void noticeStatusLineHeight();
     /// The cell inputMethodQuery(Qt::ImCursorRectangle) last anchored the candidate window at; nothing
     /// until the first answer, and forgotten when the display is bound to another session.
     ///

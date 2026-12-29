@@ -87,12 +87,16 @@ TEST_CASE("SettingsSections: every page link names its own target, in order", "[
         INFO(link.title);
         CHECK(link.target == static_cast<SettingsPageTarget>(index));
         CHECK_FALSE(link.title.empty());
+        CHECK_FALSE(link.subpage.empty());
         CHECK(ids.insert(link.id).second);
     }
-    auto appearance = contour::window::linksOf(SettingsSection::Appearance);
-    REQUIRE(std::ranges::distance(appearance) == 1);
-    CHECK(appearance.front().title == "Status Line");
-    CHECK(appearance.front().target == SettingsPageTarget::DefaultProfileStatusLine);
+    // Appearance lists Colors and Status Line; Links is a search result only.
+    auto const appearance =
+        std::ranges::to<std::vector>(contour::window::linksOf(SettingsSection::Appearance)
+                                     | std::views::transform(&contour::window::SettingsPageLink::target));
+    CHECK(appearance
+          == std::vector { SettingsPageTarget::DefaultProfileColors,
+                           SettingsPageTarget::DefaultProfileStatusLine });
     CHECK(std::ranges::empty(contour::window::linksOf(SettingsSection::General)));
 }
 

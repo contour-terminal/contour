@@ -472,8 +472,7 @@ void SidebarModel::noteChanged()
 
 WorkspaceDirectory SidebarModel::directory() const
 {
-    auto const* const source = _host.directorySource();
-    return source != nullptr ? source->directory() : WorkspaceDirectory {};
+    return _host.directory();
 }
 
 SidebarModel::Rebuilt SidebarModel::build(WorkspaceDirectory const& directory) const
