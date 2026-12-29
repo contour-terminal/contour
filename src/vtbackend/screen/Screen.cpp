@@ -2793,8 +2793,7 @@ void Screen::captureBuffer(LineCount lineCount, CaptureLineMode mode)
         auto remaining = std::string_view(trimmedText);
         while (!remaining.empty())
         {
-            auto const available = MaxChunkSize - currentChunkSize;
-            auto const n = std::min(available, remaining.size());
+            auto const n = std::min(MaxChunkSize, remaining.size());
             pushContent(remaining.substr(0, n));
             remaining.remove_prefix(n);
         }
