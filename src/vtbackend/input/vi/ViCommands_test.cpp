@@ -132,6 +132,62 @@ TEST_CASE("vi.motions: |", "[vi]")
     CHECK(mock.terminal.normalModeCursorPosition().column.value == 0);
 }
 
+TEST_CASE("vi.motions: l on a wide character at the right margin", "[vi]")
+{
+    auto mock = setupMockTerminal("abcd\u6F22\r\nnext",
+                                  vtbackend::PageSize { vtbackend::LineCount(2), vtbackend::ColumnCount(6) });
+    mock.sendCharSequence("4l");
+    REQUIRE(mock.terminal.normalModeCursorPosition()
+            == vtbackend::CellLocation { .line = vtbackend::LineOffset(0),
+                                         .column = vtbackend::ColumnOffset(4) });
+
+    // The character ends the line, so there is no cell to its right: on to the next line, as from any
+    // other character in the last column.
+    mock.sendCharSequence("l");
+    CHECK(mock.terminal.normalModeCursorPosition()
+          == vtbackend::CellLocation { .line = vtbackend::LineOffset(1),
+                                       .column = vtbackend::ColumnOffset(0) });
+}
+
+TEST_CASE("vi.motions: b after the page scrolled away from under the cursor", "[vi]")
+{
+    // The cursor follows its row when the page scrolls, but no further than the oldest row there is.
+    // Beyond it, `b` never returned: it stops at the top of the page, which was then below the cursor.
+    auto mock = setupMockTerminal(numberedLines(4),
+                                  vtbackend::PageSize { vtbackend::LineCount(4), vtbackend::ColumnCount(10) },
+                                  vtbackend::LineCount(5));
+    auto const cursorLine = [&] {
+        return mock.terminal.normalModeCursorPosition().line;
+    };
+
+    SECTION("history is full")
+    {
+        mock.writeToScreen("\033[4H" + std::string(9, '\n'));
+        CHECK(mock.terminal.primaryScreen().historyLineCount() == vtbackend::LineCount(5));
+        CHECK(cursorLine() == vtbackend::LineOffset(-5));
+        mock.sendCharSequence("b");
+        CHECK(cursorLine() == vtbackend::LineOffset(-5));
+    }
+
+    SECTION("alternate screen, which has no history")
+    {
+        mock.writeToScreen("\033[4H" + std::string(3, '\n'));
+        mock.sendCharSequence("gg");
+        REQUIRE(cursorLine() == vtbackend::LineOffset(-3));
+
+        // Clears the alternate screen by scrolling it.
+        mock.writeToScreen("\033[?1049h");
+        CHECK(cursorLine() == vtbackend::LineOffset(0));
+        mock.sendCharSequence("b");
+        CHECK(cursorLine() == vtbackend::LineOffset(0));
+
+        mock.writeToScreen("\033[4H" + std::string(2, '\n'));
+        CHECK(cursorLine() == vtbackend::LineOffset(0));
+        mock.sendCharSequence("b");
+        CHECK(cursorLine() == vtbackend::LineOffset(0));
+    }
+}
+
 TEST_CASE("vi.motions: [count] j", "[vi]")
 {
     // vim's `j`: down [count] lines, no further than the last one, keeping the column. On a page that has

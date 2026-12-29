@@ -599,7 +599,10 @@ CellLocation ViCommands::next(CellLocation location) const noexcept
     if (location.column < rightMargin)
     {
         auto const width = max(uint8_t { 1 }, viewedPage().cellWidthAt(location));
-        return { .line = location.line, .column = location.column + ColumnOffset::cast_from(width) };
+        auto const column = location.column + ColumnOffset::cast_from(width);
+        // A wide character can end at the right margin, and then there is no next cell on this line.
+        if (column <= rightMargin)
+            return { .line = location.line, .column = column };
     }
 
     if (location.line < boxed_cast<LineOffset>(_terminal->pageSize().lines - 1))
