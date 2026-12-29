@@ -6,7 +6,7 @@
 #include <contour/config/Actions.hpp>
 #include <contour/config/Config.hpp>
 #include <contour/config/ConfirmClose.hpp>
-#include <contour/platform/QuitGate.hpp>
+#include <contour/platform/QuitOrigin.hpp>
 #include <contour/session/TerminalSession.hpp>
 #include <contour/session/TerminalSessionManager.hpp>
 #include <contour/test/AppFixture.hpp>
@@ -114,42 +114,29 @@ TEST_CASE("CloseQuestion.a tab with an idle shell closes at once, a busy one ask
     CHECK_FALSE(f.isClosed(1));
 }
 
-TEST_CASE("CloseQuestion.a pane whose program cannot be known asks", "[windowcontroller][close]")
+TEST_CASE("CloseQuestion.shell integration tells more than the device", "[windowcontroller][close]")
 {
     auto const f = CloseFixture {};
+    auto& session = f.session(0);
+    auto const shellIs = [&](PaneActivity activity) {
+        CHECK(session.paneProgram().activity == activity);
+    };
+    // The device cannot tell, or sees the shell alone in front of a function or a builtin.
+    for (auto const& device: { std::optional<std::string> {}, std::optional<std::string> { "zsh" } })
+    {
+        f.run(0, device);
+        session.terminal().writeToScreen("\033]133;A\033\\$ ");
+        shellIs(PaneActivity::Idle);
+        session.terminal().writeToScreen("\033]133;B\033\\deploy all\r\n\033]133;C\033\\");
+        shellIs(PaneActivity::Running);
+        session.terminal().writeToScreen("\033]133;D;0\033\\");
+    }
+    // Neither can tell.
     f.run(0, std::nullopt);
+    shellIs(PaneActivity::Unknown);
     f.controller().closeTabAtIndex(0);
     REQUIRE(f.asked->count() == 1);
     CHECK(f.said("message").contains("A program may still be running."));
-}
-
-TEST_CASE("CloseQuestion.shell integration tells where the device cannot", "[windowcontroller][close]")
-{
-    auto const f = CloseFixture {};
-    f.run(0, std::nullopt);
-    auto& session = f.session(0);
-    REQUIRE(session.paneProgram().activity == PaneActivity::Unknown);
-
-    session.terminal().writeToScreen("\033]133;A\033\\$ ");
-    CHECK(session.paneProgram().activity == PaneActivity::Idle);
-    session.terminal().writeToScreen("\033]133;B\033\\sleep 9\r\n\033]133;C\033\\");
-    CHECK(session.paneProgram().activity == PaneActivity::Running);
-}
-
-TEST_CASE("CloseQuestion.a command the shell runs itself is not idle", "[windowcontroller][close]")
-{
-    // A function or a builtin: the device sees the shell alone in front, and the shell says what it does.
-    auto const f = CloseFixture {};
-    auto& session = f.session(0);
-    REQUIRE(session.paneProgram().activity == PaneActivity::Idle);
-
-    session.terminal().writeToScreen("\033]133;A\033\\$ \033]133;B\033\\deploy all\r\n\033]133;C\033\\");
-    CHECK(session.paneProgram().activity == PaneActivity::Running);
-    f.controller().closeTabAtIndex(0);
-    CHECK(f.asked->count() == 1);
-
-    session.terminal().writeToScreen("\033]133;D;0\033\\\033]133;A\033\\$ ");
-    CHECK(session.paneProgram().activity == PaneActivity::Idle);
 }
 
 TEST_CASE("CloseQuestion.closing several tabs asks once, naming each program", "[windowcontroller][close]")

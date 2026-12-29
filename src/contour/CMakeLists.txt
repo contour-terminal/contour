@@ -1143,7 +1143,6 @@ if(CONTOUR_FRONTEND_GUI)
             window/SettingsWindowRules_test.cpp
             platform/PopupShadow_test.cpp
             platform/OffThreadJobs_test.cpp
-            platform/QuitGate_test.cpp
             platform/QtInvoke_test.cpp
             platform/ExecutionPolicySource_test.cpp
             platform/Clipboard_test.cpp

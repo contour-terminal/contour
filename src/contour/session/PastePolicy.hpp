@@ -6,7 +6,7 @@
 /// from, and whether the program holds pasted lines back. Pure and Qt-free. TerminalSession asks the
 /// question.
 
-#include <contour/config/ConfirmPaste.hpp>
+#include <contour/config/Confirm.hpp>
 
 #include <algorithm>
 #include <cstddef>
@@ -19,8 +19,9 @@ namespace contour::session
 /// Where a pasted text comes from.
 enum class PasteSource : uint8_t
 {
-    Clipboard = 0, ///< The clipboard, or a drop.
-    Selection,     ///< The primary selection: the middle mouse button.
+    Clipboard = 0,      ///< The clipboard, or a drop.
+    Selection,          ///< The primary selection: the middle mouse button.
+    EvaluatedSelection, ///< The same, typed with a Return after it (`evaluate_in_shell`).
 };
 
 /// What the program does with the lines of a paste.

@@ -9,8 +9,7 @@
 #include <contour/config/ConfigDocumentationTags.hpp>
 #include <contour/config/ConfigEnum.hpp>
 #include <contour/config/ConfigFwd.hpp>
-#include <contour/config/ConfirmClose.hpp>
-#include <contour/config/ConfirmPaste.hpp>
+#include <contour/config/Confirm.hpp>
 #include <contour/config/DaemonExtensionConfig.hpp>
 #include <contour/config/DefaultsEdition.hpp>
 #include <contour/config/FinishNotificationConfig.hpp>

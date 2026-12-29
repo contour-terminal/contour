@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-#include <contour/platform/QuitGate.hpp>
+#include <contour/platform/QuitOrigin.hpp>
 
 #ifdef __APPLE__
 

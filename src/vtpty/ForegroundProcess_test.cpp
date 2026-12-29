@@ -155,7 +155,6 @@ TEST_CASE("foregroundActivityOf.an_idle_shell_is_the_one_the_terminal_started", 
     // What runs behind a relay cannot be told from here.
     CHECK(foregroundActivityOf(ForegroundLeader::Spawned, "flatpak-spawn", "") == ForegroundActivity {});
     CHECK(foregroundActivityOf(ForegroundLeader::Spawned, "wsl.exe", "") == ForegroundActivity {});
-    CHECK(foregroundActivityOf(ForegroundLeader::Unknown, "zsh", "/bin/zsh") == ForegroundActivity {});
 }
 
 TEST_CASE("foregroundActivityIn.a_shell_without_a_child_is_idle_however_deep", "[vtpty][foreground]")

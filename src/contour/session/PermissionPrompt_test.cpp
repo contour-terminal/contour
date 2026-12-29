@@ -123,42 +123,29 @@ TEST_CASE("PermissionPrompt: each prompt names its action", "[contour][permissio
     checkRemembersForTheSession(statusLinePrompt);
 
     auto const preview = PastePreview { .lines = { "line 0", "line 1" }, .moreLines = 48'211 };
-    auto const bigPasted = bigPastePrompt("zsh", 2'400'000, preview);
-    CHECK(faceOf(bigPasted)
+    auto const pastePrompt = bigPastePrompt("zsh", 2'400'000, preview);
+    CHECK(faceOf(pastePrompt)
           == PromptFace { "Paste 2.4 MB into “zsh”?", "Cancel", "Paste", PermissionDecision::Allow });
-    REQUIRE(bigPasted.lines.size() == preview.lines.size() + 1);
-    CHECK(bigPasted.lines[0].text == "line 0");
-    CHECK(bigPasted.lines[0].style == PromptLineStyle::Verbatim);
-    CHECK(bigPasted.lines.back().text == "… 48211 more lines");
-    CHECK(bigPasted.lines.back().style == PromptLineStyle::Prose);
+    REQUIRE(pastePrompt.lines.size() == preview.lines.size() + 1);
+    CHECK(pastePrompt.lines[0].text == "line 0");
+    CHECK(pastePrompt.lines[0].style == PromptLineStyle::Verbatim);
+    CHECK(pastePrompt.lines.back().text == "… 48211 more lines");
+    CHECK(pastePrompt.lines.back().style == PromptLineStyle::Prose);
     CHECK(bigPastePrompt("zsh", 2'400'000, PastePreview { .lines = { "a" }, .moreLines = 0 }).lines.size()
           == 1);
-    checkRemembersForTheSession(bigPasted);
+    checkRemembersForTheSession(pastePrompt);
+    CHECK(contour::session::pastePrompt(PasteConcern::Large, "zsh", 2'400'000, preview) == pastePrompt);
 
-    auto const linesPrompt = linesPastePrompt("zsh", PastePreview { .lines = { "a", "b" }, .moreLines = 1 });
-    CHECK(faceOf(linesPrompt)
+    // A paste that may do more than insert text says so, and Return takes Cancel.
+    auto const three = PastePreview { .lines = { "a", "b" }, .moreLines = 1 };
+    auto const runsLines = contour::session::pastePrompt(PasteConcern::RunsLines, "zsh", 6, three);
+    CHECK(faceOf(runsLines)
           == PromptFace { "Paste 3 lines into “zsh”?", "Cancel", "Paste", PermissionDecision::Deny });
-    REQUIRE(linesPrompt.lines.size() == 4);
-    CHECK(linesPrompt.lines[1].text == "b");
-    CHECK(linesPrompt.lines[2].text == "… 1 more line");
-    CHECK(linesPrompt.lines[3].style == PromptLineStyle::Prose);
-    checkRemembersForTheSession(linesPrompt);
-    CHECK(linesPastePrompt("zsh", PastePreview { .lines = { "ls" }, .moreLines = 0 }).title
-          == "Paste 1 line into “zsh”?");
-
-    auto const keysPrompt = keysPastePrompt("zsh", PastePreview { .lines = { "ls␏" }, .moreLines = 0 });
-    CHECK(
-        faceOf(keysPrompt)
-        == PromptFace {
-            "Paste text with control characters into “zsh”?", "Cancel", "Paste", PermissionDecision::Deny });
-    REQUIRE(keysPrompt.lines.size() == 2);
-    CHECK(keysPrompt.lines[0].text == "ls␏");
-    CHECK(keysPrompt.lines[1].style == PromptLineStyle::Prose);
-    checkRemembersForTheSession(keysPrompt);
-
-    CHECK(pastePrompt(PasteConcern::Large, "zsh", 2'400'000, preview) == bigPasted);
-    CHECK(pastePrompt(PasteConcern::RunsLines, "zsh", 9, preview) == linesPastePrompt("zsh", preview));
-    CHECK(pastePrompt(PasteConcern::SendsKeys, "zsh", 9, preview) == keysPastePrompt("zsh", preview));
+    REQUIRE(runsLines.lines.size() == 4);
+    CHECK(runsLines.lines[2].text == "… 1 more line");
+    CHECK(runsLines.lines[3].style == PromptLineStyle::Prose);
+    CHECK(contour::session::pastePrompt(PasteConcern::SendsKeys, "zsh", 6, three).defaultDecision
+          == PermissionDecision::Deny);
 
     auto const rerun = rerunPrompt("make -j8");
     CHECK(faceOf(rerun)

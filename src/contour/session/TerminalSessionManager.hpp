@@ -581,14 +581,9 @@ class TerminalSessionManager: public QObject, public vtworkspace::ModelEvents
     /// @param workspace The workspace's id, as the window's directory lists it.
     void closeWorkspace(window::WindowController& window, uint64_t workspace);
 
-    /// @param door How a close was asked for.
-    /// @return Whether `confirm_close` decides it by what runs in the panes. @see window::dependsOnPrograms
-    [[nodiscard]] bool dependsOnPrograms(window::CloseDoor door) const;
-
-    /// What is in front of each of @p sessions, in their order, for a close asked for through @p door.
-    /// @return One per session; none when the close does not depend on them.
+    /// @return What is in front of each of @p sessions, in their order.
     [[nodiscard]] std::vector<window::PaneProgram> programsOf(
-        window::CloseDoor door, std::span<TerminalSession* const> sessions) const;
+        std::span<TerminalSession* const> sessions) const;
 
     /// Whether every window may close without a question, as the user confirmed quitting or the system ends
     /// the desktop session.

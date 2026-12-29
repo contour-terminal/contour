@@ -57,7 +57,7 @@ add_library(contour_platform STATIC
     PortalNotificationTransport.cpp PortalNotificationTransport.hpp
     KeyEquivalentMatch.hpp
     NativeKeyTrace.cpp NativeKeyTrace.hpp
-    QuitGate.cpp QuitGate.hpp
+    QuitOrigin.hpp
     SecureInput.cpp SecureInput.hpp
     SecureInputGate.hpp
     PortalSourceFactories.cpp
@@ -137,7 +137,7 @@ if(APPLE)
         CocoaNativeMenuPresenter.mm
         CocoaPlatformAppearance.mm
         CocoaQuickTerminalPanel.mm
-        CocoaQuitGate.mm
+        CocoaQuitOrigin.mm
         CocoaSecureInput.mm
         CocoaTaskbarProgressSink.mm
         CocoaTitleBandMaterial.mm
@@ -147,7 +147,7 @@ if(APPLE)
     set_source_files_properties(
         CocoaAccessibilityPreferenceSource.mm CocoaGlobalHotkey.mm CocoaMenuBarIntegration.mm
         CocoaNativeKeyTrace.mm CocoaNativeMenuPresenter.mm
-        CocoaPlatformAppearance.mm CocoaQuickTerminalPanel.mm CocoaQuitGate.mm CocoaSecureInput.mm
+        CocoaPlatformAppearance.mm CocoaQuickTerminalPanel.mm CocoaQuitOrigin.mm CocoaSecureInput.mm
         CocoaTaskbarProgressSink.mm
         CocoaTitleBandMaterial.mm
         CocoaUserNotificationCenter.mm

@@ -3317,27 +3317,20 @@ namespace
         }
         return names;
     }
-
-    /// The spellings an enum's reader takes, comma separated, for a diagnostic.
-    /// @param table The tokens.
-    /// @param aliases The spellings read but never written.
-    template <typename Enum>
-    [[nodiscard]] std::string acceptedTokens(std::span<ConfigEnumInfo<Enum> const> table,
-                                             std::span<ConfigEnumInfo<Enum> const> aliases)
-    {
-        auto names = std::string {};
-        for (auto const& rows: { table, aliases })
-            for (auto const& row: rows)
-                names += names.empty() ? std::string { row.token } : std::format(", {}", row.token);
-        return names;
-    }
 } // namespace
 
 void YAMLConfigReader::loadFromEntry(YAML::Node const& node, std::string const& entry, SecureInputMode& where)
 {
-    // A miss is reported, naming the tokens and the aliases, and keeps the edition's default.
-    static auto const accepted =
-        acceptedTokens<SecureInputMode>(detail::SecureInputModeTable, detail::SecureInputModeAliases);
+    // The table's tokens and the aliases that read as `off`; a miss is reported, naming both, and keeps
+    // the edition's default.
+    static auto const accepted = [] {
+        auto names = std::string {};
+        for (auto const& rows:
+             { std::span { detail::SecureInputModeTable }, std::span { detail::SecureInputModeAliases } })
+            for (auto const& row: rows)
+                names += names.empty() ? std::string { row.token } : std::format(", {}", row.token);
+        return names;
+    }();
     (void) detail::loadConfigEnum(
         node,
         entry,
@@ -3345,34 +3338,6 @@ void YAMLConfigReader::loadFromEntry(YAML::Node const& node, std::string const& 
         where,
         logger,
         [](std::string const& token) { return secureInputModeFrom(token); },
-        accepted);
-}
-
-void YAMLConfigReader::loadFromEntry(YAML::Node const& node, std::string const& entry, ConfirmClose& where)
-{
-    static auto const accepted =
-        acceptedTokens<ConfirmClose>(detail::ConfirmCloseTable, detail::ConfirmCloseAliases);
-    (void) detail::loadConfigEnum(
-        node,
-        entry,
-        keyPathTo(node, entry),
-        where,
-        logger,
-        [](std::string const& token) { return confirmCloseFrom(token); },
-        accepted);
-}
-
-void YAMLConfigReader::loadFromEntry(YAML::Node const& node, std::string const& entry, ConfirmPaste& where)
-{
-    static auto const accepted =
-        acceptedTokens<ConfirmPaste>(detail::ConfirmPasteTable, detail::ConfirmPasteAliases);
-    (void) detail::loadConfigEnum(
-        node,
-        entry,
-        keyPathTo(node, entry),
-        where,
-        logger,
-        [](std::string const& token) { return confirmPasteFrom(token); },
         accepted);
 }
 

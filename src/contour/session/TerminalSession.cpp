@@ -2732,44 +2732,40 @@ void TerminalSession::pasteFromClipboard(unsigned count, vtbackend::PasteStrip s
         sessionLog()("Could not access clipboard.");
 }
 
-void TerminalSession::refusePaste()
-{
-    sessionLog()("Pasted text is huge. Ignoring.");
-    if (_manager != nullptr)
-        _manager->postNotice(window::Notice { .kind = window::NoticeKind::PasteTooLarge,
-                                              .text = window::pasteTooLargeNoticeText(PasteHardLimitBytes) },
-                             this);
-}
-
 void TerminalSession::pasteText(QString const& text, unsigned count, vtbackend::PasteStrip strip)
 {
     // The hard limit: refused, never asked about, and the window says so.
     if (std::cmp_greater(text.size(), PasteHardLimitBytes))
     {
-        refusePaste();
+        sessionLog()("Pasted text is huge. Ignoring.");
+        if (_manager != nullptr)
+            _manager->postNotice(
+                window::Notice { .kind = window::NoticeKind::PasteTooLarge,
+                                 .text = window::pasteTooLargeNoticeText(PasteHardLimitBytes) },
+                this);
         return;
     }
 
     // Normalize before the question, not after: what the user is asked to approve, and what is
     // measured, must be the bytes that would actually reach the application.
     auto normalized = stripIf(normalizeCrlf(text), strip);
+
     sessionLog()("Size of text: {}", normalized.size());
     if (normalized.empty())
-    {
         sessionLog()("Nothing to paste.");
-        return;
-    }
-    pasteOrAsk({ .text = std::move(normalized), .count = count });
+    else
+        pasteOrAsk({ .text = std::move(normalized), .count = count });
 }
 
 PasteConcern TerminalSession::concernOfPaste(PasteRequest const& request) const
 {
     // What is evaluated is typed, so nothing holds its lines back whatever the program asked for.
-    auto const lines = request.delivery == PasteDelivery::Paste
-                               && _terminal.isModeEnabled(vtbackend::DECMode::BracketedPaste)
-                           ? PastedLines::Held
-                           : PastedLines::RunAtOnce;
-    return pasteConcernOf(_app.config().confirmPaste.value(), request.source, lines, request.text);
+    auto const isHeld = request.source != PasteSource::EvaluatedSelection
+                        && _terminal.isModeEnabled(vtbackend::DECMode::BracketedPaste);
+    return pasteConcernOf(_app.config().confirmPaste.value(),
+                          request.source,
+                          isHeld ? PastedLines::Held : PastedLines::RunAtOnce,
+                          request.text);
 }
 
 void TerminalSession::pasteOrAsk(PasteRequest request)
@@ -2818,14 +2814,12 @@ void TerminalSession::deliverPaste(PasteRequest const& request)
     refreshInputEcho();
     noteInputActivity();
 
-    // Locked around the terminal calls only -- the clipboard read is Qt's and must not run with the terminal
-    // lock held. What is sent is flushed once the lock is released. See ViNormalMode for the rationale.
+    // What is sent is flushed once the lock is released. See ViNormalMode for the rationale.
     auto const _ = std::scoped_lock { _terminal };
-    switch (request.delivery)
-    {
-        case PasteDelivery::Paste: terminal().sendPaste(string_view { request.text }); break;
-        case PasteDelivery::Evaluate: terminal().sendRawInput(string_view { request.text + "\n" }); break;
-    }
+    if (request.source == PasteSource::EvaluatedSelection)
+        terminal().sendRawInput(string_view { request.text + "\n" });
+    else
+        terminal().sendPaste(string_view { request.text });
 }
 
 window::ShellQuoting TerminalSession::dropQuoting() const
@@ -6685,17 +6679,9 @@ bool TerminalSession::operator()(actions::PasteSelection paste)
 
 void TerminalSession::pasteSelectedText(QString const& selected, actions::PasteSelection paste)
 {
-    auto text = normalizeCrlf(selected);
-    // The limits of a paste hold for the primary selection only where the setting covers it.
-    if (_app.config().confirmPaste.value() == config::ConfirmPaste::Risky
-        && text.size() > PasteHardLimitBytes)
-    {
-        refusePaste();
-        return;
-    }
-    pasteOrAsk({ .text = std::move(text),
-                 .source = PasteSource::Selection,
-                 .delivery = paste.evaluateInShell ? PasteDelivery::Evaluate : PasteDelivery::Paste });
+    pasteOrAsk(
+        { .text = normalizeCrlf(selected),
+          .source = paste.evaluateInShell ? PasteSource::EvaluatedSelection : PasteSource::Selection });
 }
 
 bool TerminalSession::operator()(actions::Quit)

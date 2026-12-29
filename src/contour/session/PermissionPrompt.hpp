@@ -173,19 +173,8 @@ inline constexpr std::string_view SessionRememberText = "Don't ask again in this
                                               std::size_t bytes,
                                               PastePreview const& preview);
 
-/// The prompt asking whether a paste goes ahead whose lines the program may run as they arrive. Return takes
-/// Cancel, unlike in bigPastePrompt(): pressing it right after pasting a command is a habit.
-/// @param subject The session's title, as the program set it (made safe here).
-/// @param preview What the paste begins with.
-[[nodiscard]] PermissionPrompt linesPastePrompt(std::string_view subject, PastePreview const& preview);
-
-/// The prompt asking whether a paste goes ahead whose control characters the program may take for key
-/// presses. Return takes Cancel, as in linesPastePrompt().
-/// @param subject The session's title, as the program set it (made safe here).
-/// @param preview What the paste begins with.
-[[nodiscard]] PermissionPrompt keysPastePrompt(std::string_view subject, PastePreview const& preview);
-
-/// The prompt asking about a paste for the reason it asks.
+/// The prompt asking about a paste for the reason it asks: bigPastePrompt()'s, or one that warns of what the
+/// text would do. In those Return takes Cancel, as pressing it right after a paste is a habit.
 /// @param concern Why it asks.
 /// @param subject The session's title, as the program set it (made safe here).
 /// @param bytes How large the paste is.

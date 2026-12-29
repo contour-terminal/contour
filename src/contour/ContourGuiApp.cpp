@@ -50,7 +50,7 @@
 #include <contour/platform/PlatformAppearance.hpp>
 #include <contour/platform/QtInvoke.hpp>
 #include <contour/platform/QtPath.hpp>
-#include <contour/platform/QuitGate.hpp>
+#include <contour/platform/QuitOrigin.hpp>
 #include <contour/platform/SecureInput.hpp>
 #include <contour/remote/DaemonLink.hpp>
 #include <contour/remote/DaemonSwitchDirectory.hpp>
@@ -2835,7 +2835,7 @@ void ContourGuiApp::runMenuBarAction(actions::Action const& action, command::Act
     }
 }
 
-platform::QuitVerdict ContourGuiApp::decideQuit(platform::QuitOrigin origin)
+window::CloseConfirmation ContourGuiApp::decideQuit(platform::QuitOrigin origin)
 {
     using Consent = session::TerminalSessionManager::QuitConsent;
     if (origin == platform::QuitOrigin::System)
@@ -2846,16 +2846,24 @@ platform::QuitVerdict ContourGuiApp::decideQuit(platform::QuitOrigin origin)
         QTimer::singleShot(SystemQuitConsentTime, &_sessionManager, [this] {
             _sessionManager.setQuitConsent(Consent::None);
         });
-        return platform::QuitVerdict::Proceed;
+        return window::CloseConfirmation::None;
     }
-    auto const asked = _sessionManager.askBeforeQuitting([this] {
+    return _sessionManager.askBeforeQuitting([this] {
         // Delivered before it returns: the Quit event, and with it every window's close.
         _sessionManager.setQuitConsent(Consent::Given);
         QCoreApplication::quit();
         _sessionManager.setQuitConsent(Consent::None);
     });
-    return asked == window::CloseConfirmation::Ask ? platform::QuitVerdict::Hold
-                                                   : platform::QuitVerdict::Proceed;
+}
+
+bool ContourGuiApp::eventFilter(QObject* watched, QEvent* event)
+{
+    if (watched != QCoreApplication::instance() || event->type() != QEvent::Quit
+        || decideQuit(platform::currentQuitOrigin()) == window::CloseConfirmation::None)
+        return false;
+    // Unaccepted, the platform is told that the application does not quit.
+    event->ignore();
+    return true;
 }
 
 void ContourGuiApp::warnOfMenuOwnedBindings() const
@@ -3763,10 +3771,7 @@ int ContourGuiApp::terminalGuiAction()
     // argument alongside _exitStatus would read _exitStatus before the loop populated it.
     // A quit that reaches the application rather than a window (the Dock's, the tray's) asks once, as the
     // Quit action does; one that ends the login session never waits for an answer.
-    auto const quitGate = platform::QuitGate {
-        platform::currentQuitOrigin,
-        [this](platform::QuitOrigin origin) { return decideQuit(origin); },
-    };
+    qGuiApp->installEventFilter(this);
 #ifndef QT_NO_SESSIONMANAGER
     QObject::connect(qGuiApp,
                      &QGuiApplication::commitDataRequest,

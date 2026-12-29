@@ -173,7 +173,7 @@ A peer of any of them gets only the readable refusal; no old codec is kept for t
 | `DaemonExtensionConsent` | 34 | `daemon-extension-consent` | `ExtensionPermissionRequest` / `ExtensionPermissionReply` / `ExtensionPermissionSettled` / `ConsentProof` (tags 63-66): a daemon-scoped extension's grant is asked only of a window that proved the daemon's consent key |
 | `ExtensionPresence` | 35 | `extension-presence` | The daemon extensions' palette rows and what invoking one does (see [Extension presence](#extension-presence)): `ExtensionPresence` (tag 67, server->client), `InvokeExtensionAction` (tag 68, client->server), `RevealPane` (tag 69, server->client), and the served tabs trailing `LayoutState`. A client without it is never sent the rows or the served tabs, and an invocation from it is dropped |
 | `UrlOpen` | 36 | `url-open` | The client opens a web link on its own machine: `OpenUrl` (tag 70, server->client) carries a daemon extension's `url-open`. Sent only to a client that offered it; any other is reported to the extension as `not-supported-yet` |
-| `ForegroundActivity` | 37 | `foreground-activity` | `SessionForeground` (tag 71, server->client) states whether a session's shell is idle or which program runs in front of it, so a window can ask before it closes a pane (see [Foreground activity](#foreground-activity)). Without it (an older daemon) the client goes by the command blocks of a shell with shell integration, and otherwise asks |
+| `ForegroundActivity` | 37 | `foreground-activity` | `SessionForeground` (tag 71, server->client) states whether a session's shell is idle or which program runs in front of it, so a window can ask before it closes a pane (see [Foreground activity](#foreground-activity)) |
 
 A capability's ident travels as a varint and unknown idents survive decoding, so a newer peer's offer
 costs an older one nothing. A protocol version step is reserved for a change to an existing PDU's
@@ -1532,27 +1532,16 @@ tell) travels to viewers so that a window can ask before a close would end that 
 | --- | --- | --- | --- |
 | `SessionForeground` | 71 | daemon → client | a session id, the state's value and the program's name (`vthost/ForegroundWire.hpp`) |
 
-Only the name travels, never the arguments or the command line, which can hold secrets; the trace counts its
-bytes. The daemon decides, since the processes are its own: a session is idle when the process its terminal
-was started with is itself in front, is a shell, and was started for a prompt (`vtpty::foregroundActivityOf()`),
-so a script named by its interpreter runs, and so does `contour vim`. A shell started with a command or a
-script (`bash -c 'make; ./deploy'`) has no job control and stays in front of what it runs, so its own
-arguments are read as well (`vtpty::shellUseOf()`), in the daemon only. Windows has no foreground process
-group and answers from the process table (`vtpty::foregroundActivityIn()`), without the graphical programs a
-shell started, whose prompt is back at once.
+Only the name travels, never the arguments, which can hold secrets; the trace counts its bytes. The daemon
+decides, by `vtpty::foregroundActivityOf()`, and on Windows, which has no foreground process group, from the process
+table (`foregroundActivityIn()`).
 
-The daemon asks on the loop thread, outside the terminal's lock: in a snapshot, and while a session is active,
-at most once per `FlushPolicy::foregroundCheck` (500 ms) until `FlushPolicy::foregroundWindow` (2 s) after its
-last output or input. A quiet connection asks nothing and wakes no timer. It sends only what differs from what
-the connection was last told, and states it again with each snapshot, `Unknown` included. A viewer that follows
-the daemon's workspaces is told of the panes it does not show as well, as each is announced and while it has
-output, so that closing such a workspace from the sidebar asks only when something runs there. The client keeps
-it per session (`NativeController::foregroundOf()`) and on the pane's `ChannelPty`, and forgets it while the
-connection is down.
-
-What a window knows can therefore be up to half a second old: a program started within the last 500 ms may be
-closed without a question, and one that just ended may still be asked about. A program that starts by itself
-in a pane quiet for longer than the window, and prints nothing, is not noticed until the next output or input.
+The daemon asks on the loop thread, outside the terminal's lock: in a snapshot, and while a session is active, at
+most once per `FlushPolicy::foregroundCheck` until `FlushPolicy::foregroundWindow` after its last output or input. A
+quiet connection asks nothing and wakes no timer. It sends only what changed, and states all of it again with each
+snapshot, `Unknown` included. A viewer that follows the daemon's workspaces is told of the panes it does not show as
+well. The client keeps it per session (`NativeController::foregroundOf()`) and on the pane's `ChannelPty`, and
+forgets it while the connection is down.
 
 ### Who configures a daemon session
 

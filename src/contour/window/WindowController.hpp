@@ -777,13 +777,13 @@ class WindowController:
     /// A close the user asked for, as askBeforeClosing() puts it to them.
     struct CloseQuestion
     {
-        CloseKind kind = CloseKind::Tab;       ///< What closes, which words the question.
-        CloseDoor door = CloseDoor::Direct;    ///< How it was asked for.
-        CloseSubject subject;                  ///< What would end, as the dialog names it.
-        std::vector<PaneProgram> panes;        ///< What is in front of every pane that would end.
-        std::optional<vtworkspace::TabId> tab; ///< The tab whose going withdraws the question, if one does.
-        /// The session whose pane going withdraws the question, if one does.
-        std::optional<vtworkspace::SessionId> session;
+        CloseKind kind = CloseKind::Tab;    ///< What closes, which words the question.
+        CloseDoor door = CloseDoor::Direct; ///< How it was asked for.
+        CloseSubject subject;               ///< What would end, as the dialog names it.
+        std::vector<PaneProgram> panes;     ///< What is in front of every pane that would end.
+        /// The tab, or the session's pane, whose going withdraws the question, if one does.
+        std::optional<vtworkspace::TabId> tab = {};
+        std::optional<vtworkspace::SessionId> session = {};
         std::function<void()> close; ///< Closes it; finds what it closes anew, as it may be gone.
     };
     /// Puts @p question to the user when `confirm_close` says so (window::closeConfirmationFor()), through
@@ -804,13 +804,9 @@ class WindowController:
     [[nodiscard]] bool isAskingToQuit() const noexcept;
     /// Withdraws the open question when the pane it is about is gone, its session having ended by itself.
     void withdrawQuestionOfGonePane();
-    /// What is in front of every pane of @p tabs, as this window's directory lists them.
-    /// @param door How their close was asked for.
-    /// @param tabs The tabs.
-    /// @return One per pane, Unknown for one of which nothing is known; none when `confirm_close` does not
-    ///         depend on them.
-    [[nodiscard]] std::vector<PaneProgram> programsListed(CloseDoor door,
-                                                          std::span<DirectoryTab const> tabs) const;
+    /// @param tabs Tabs of this window's directory.
+    /// @return What is in front of each of their panes, Unknown for one of which nothing is known.
+    [[nodiscard]] std::vector<PaneProgram> programsListed(std::span<DirectoryTab const> tabs) const;
     /// Runs @p action against the tab at row @p row: the one mapping from a tab action to a tab. The
     /// tab actions act on @p row; any other action runs on the active session.
     /// @param row The tab's row in this window.

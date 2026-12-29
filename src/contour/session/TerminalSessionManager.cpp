@@ -2096,7 +2096,7 @@ void TerminalSessionManager::closeWorkspace(window::WindowController& window, ui
             return;
         subject.label = listed->name;
         subject.tabs = listed->tabs.size();
-        panes = window.programsListed(window::CloseDoor::IfBusy, listed->tabs);
+        panes = window.programsListed(listed->tabs);
     }
     else
     {
@@ -2106,7 +2106,7 @@ void TerminalSessionManager::closeWorkspace(window::WindowController& window, ui
             return;
         subject.label = std::string { _workspaceNames.nameOf(id) };
         subject.tabs = static_cast<size_t>(held->tabCount());
-        panes = programsOf(window::CloseDoor::IfBusy, sessionsInWorkspace(*held));
+        panes = programsOf(sessionsInWorkspace(*held));
     }
 
     auto const policy = _app.config().confirmClose.value();
@@ -2116,8 +2116,6 @@ void TerminalSessionManager::closeWorkspace(window::WindowController& window, ui
                             .door = window::CloseDoor::IfBusy,
                             .subject = std::move(subject),
                             .panes = std::move(panes),
-                            .tab = std::nullopt,
-                            .session = std::nullopt,
                             .close = [&window, workspace] { window.confirmCloseWorkspace(workspace); } });
         return;
     }
@@ -2132,18 +2130,11 @@ void TerminalSessionManager::closeWorkspace(window::WindowController& window, ui
                                                     QString::fromStdString(window::firstProgramOf(panes)));
 }
 
-bool TerminalSessionManager::dependsOnPrograms(window::CloseDoor door) const
-{
-    return window::dependsOnPrograms(_app.config().confirmClose.value(), door);
-}
-
 std::vector<window::PaneProgram> TerminalSessionManager::programsOf(
-    window::CloseDoor door, std::span<TerminalSession* const> sessions) const
+    std::span<TerminalSession* const> sessions) const
 {
-    if (!dependsOnPrograms(door))
-        return {};
-    return std::ranges::to<std::vector>(std::views::transform(
-        sessions, [](TerminalSession const* session) { return session->paneProgram(); }));
+    return std::ranges::to<std::vector>(
+        sessions | std::views::transform([](auto const* session) { return session->paneProgram(); }));
 }
 
 std::vector<TerminalSession*> TerminalSessionManager::endingWithThisProcess() const
@@ -2165,9 +2156,8 @@ bool TerminalSessionManager::holdsQuitQuestion() const
     auto const* const controller = quitAskingController();
     if (controller == nullptr || !controller->isAskingToQuit())
         return false;
-    auto const door = window::CloseDoor::Direct;
-    auto const panes = programsOf(door, endingWithThisProcess());
-    return window::closeConfirmationFor(_app.config().confirmClose.value(), door, panes)
+    auto const panes = programsOf(endingWithThisProcess());
+    return window::closeConfirmationFor(_app.config().confirmClose.value(), window::CloseDoor::Direct, panes)
            == window::CloseConfirmation::Ask;
 }
 
@@ -2185,14 +2175,10 @@ window::CloseConfirmation TerminalSessionManager::askBeforeQuitting(std::functio
     for (auto const* const session: ending)
         if (auto const* const tab = tabHostingSession(session))
             tabs.insert(tab->id().value);
-    auto const asked = controller->askBeforeClosing(
-        { .kind = window::CloseKind::Application,
-          .door = window::CloseDoor::Direct,
-          .subject = { .label = {}, .tabs = tabs.size(), .panes = ending.size(), .program = {} },
-          .panes = programsOf(window::CloseDoor::Direct, ending),
-          .tab = std::nullopt,
-          .session = std::nullopt,
-          .close = std::move(quit) });
+    auto const asked = controller->askBeforeClosing({ .kind = window::CloseKind::Application,
+                                                      .subject = { .tabs = tabs.size() },
+                                                      .panes = programsOf(ending),
+                                                      .close = std::move(quit) });
     if (asked == window::CloseConfirmation::Ask && !isNormalWindow(controller->displayedWorkspace()))
         emit panelNeeded();
     return asked;
@@ -2220,18 +2206,16 @@ void TerminalSessionManager::requestClosePane(TerminalSession* acting)
         closeActivePane(acting, SessionEnd::Destroy);
         return;
     }
-    controller->closeOrAsk(
-        { .kind = window::CloseKind::Pane,
-          .door = window::CloseDoor::Direct,
-          .subject = { .label = session->title().toStdString(), .tabs = 0, .panes = 1, .program = {} },
-          .panes = programsOf(window::CloseDoor::Direct, std::array { session }),
-          .tab = tab->id(),
-          .session = session->modelSessionId(),
-          .close = [this, closing = QPointer<TerminalSession> { session }] {
-              // The pane asked about, whichever is active by now; it may also have ended.
-              if (closing)
-                  closePaneOf(*closing, SessionEnd::Destroy);
-          } });
+    controller->closeOrAsk({ .kind = window::CloseKind::Pane,
+                             .subject = { .label = session->title().toStdString() },
+                             .panes = programsOf(std::array { session }),
+                             .tab = tab->id(),
+                             .session = session->modelSessionId(),
+                             .close = [this, closing = QPointer<TerminalSession> { session }] {
+                                 // The pane asked about, whichever is active by now; it may also have ended.
+                                 if (closing)
+                                     closePaneOf(*closing, SessionEnd::Destroy);
+                             } });
 }
 
 void TerminalSessionManager::confirmCloseWorkspace(window::WindowController& window, uint64_t workspace)

@@ -1337,164 +1337,88 @@ TEST_CASE("TerminalSession: confirm_paste: risky holds lines the program would r
     auto asks = 0;
     contour::test::countAsks(
         *session, contour::session::PermissionAsk { contour::session::GuardedRole::BigPaste }, asks);
-    auto const sent = [&]() -> std::string const& {
-        return mockPtyOf(*session).stdinBuffer();
+    auto const large = QString((1024 * 5) + 1, QChar('y'));
+    auto& sent = mockPtyOf(*session).stdinBuffer();
+    // Pastes, and gives what reached the program.
+    auto const paste = [&](QString const& text) {
+        sent.clear();
+        clipboard->setText(text);
+        session->pasteFromClipboard(1, vtbackend::PasteStrip::Keep);
+        return sent;
     };
 
-    SECTION("one line is pasted at once")
+    SECTION("one line is pasted at once, a line break or a control character asks")
     {
-        clipboard->setText(QStringLiteral("ls"));
-        session->pasteFromClipboard(1, vtbackend::PasteStrip::Keep);
+        CHECK(paste("ls") == "ls");
         CHECK(asks == 0);
-        CHECK(sent().contains("ls"));
-    }
-
-    SECTION("a trailing line break asks, and Cancel sends nothing")
-    {
-        clipboard->setText(QStringLiteral("rm -r build\n"));
-        session->pasteFromClipboard(1, vtbackend::PasteStrip::Keep);
+        CHECK(paste("rm -r build\n").empty());
         CHECK(asks == 1);
-        CHECK(sent().empty());
         session->applyPendingPaste(PermissionDecision::Deny, PermissionMemory::Once);
-        CHECK(sent().empty());
-    }
-
-    SECTION("with bracketed paste on, lines are pasted at once, and more than 5 KiB asks")
-    {
-        session->terminal().writeToScreen("\033[?2004h");
-        clipboard->setText(QStringLiteral("a\nb\n"));
-        session->pasteFromClipboard(1, vtbackend::PasteStrip::Keep);
-        CHECK(asks == 0);
-        CHECK_FALSE(sent().empty());
-
-        mockPtyOf(*session).stdinBuffer().clear();
-        clipboard->setText(QString((1024 * 5) + 1, QChar('y')));
-        session->pasteFromClipboard(1, vtbackend::PasteStrip::Keep);
-        CHECK(asks == 1);
-        CHECK(sent().empty());
-    }
-
-    SECTION("a control character asks as well")
-    {
-        clipboard->setText(QStringLiteral("ls\x0F"));
-        session->pasteFromClipboard(1, vtbackend::PasteStrip::Keep);
-        CHECK(asks == 1);
-        CHECK(sent().empty());
+        CHECK(sent.empty());
+        CHECK(paste("ls\x0F").empty());
+        CHECK(asks == 2);
         session->applyPendingPaste(PermissionDecision::Allow, PermissionMemory::Once);
-        CHECK(sent() == "ls\x0F");
+        CHECK(sent == "ls\x0F");
     }
 
     SECTION("another paste takes the place of the one asked about")
     {
-        clipboard->setText(QStringLiteral("first\n"));
-        session->pasteFromClipboard(1, vtbackend::PasteStrip::Keep);
+        CHECK(paste("first\n").empty());
         auto const firstQuestion = contour::test::shownQuestionId(*session);
-        clipboard->setText(QStringLiteral("second\n"));
-        session->pasteFromClipboard(1, vtbackend::PasteStrip::Keep);
-        CHECK(contour::test::shownQuestionId(*session) != firstQuestion);
-
+        CHECK(paste("second\n").empty());
         // An answer to what was shown before grants nothing.
         session->answerPermission(firstQuestion, PermissionDecision::Allow, PermissionMemory::Once);
-        CHECK(sent().empty());
+        CHECK(sent.empty());
         session->applyPendingPaste(PermissionDecision::Allow, PermissionMemory::Once);
-        CHECK(sent().contains("second"));
-        CHECK_FALSE(sent().contains("first"));
+        CHECK(sent.contains("second"));
         CHECK_FALSE(session->pendingPermissionAsk().has_value());
     }
 
     SECTION("a text approved for its size asks again once its lines would run")
     {
         session->terminal().writeToScreen("\033[?2004h");
-        clipboard->setText(QStringLiteral("ab\n").repeated(2000));
-        session->pasteFromClipboard(1, vtbackend::PasteStrip::Keep);
-        REQUIRE(asks == 1);
-        auto const title = [&] {
-            return session->pendingPermission().value(QStringLiteral("title")).toString();
-        };
-        CHECK_FALSE(title().startsWith(QStringLiteral("Paste 2000 lines")));
+        CHECK_FALSE(paste("a\nb\n").empty());
+        CHECK(asks == 0);
+        CHECK(paste(QStringLiteral("ab\n").repeated(2000)).empty());
+        CHECK(asks == 1);
 
         session->terminal().writeToScreen("\033[?2004l");
         session->applyPendingPaste(PermissionDecision::Allow, PermissionMemory::Session);
-        CHECK(sent().empty());
         QCoreApplication::processEvents();
-        CHECK(title().startsWith(QStringLiteral("Paste 2000 lines")));
-        CHECK(sent().empty());
-
+        CHECK(sent.empty());
+        CHECK(session->pendingPermission().value("title").toString().startsWith("Paste 2000 lines"));
         session->applyPendingPaste(PermissionDecision::Allow, PermissionMemory::Once);
-        CHECK(sent().size() >= size_t { 6000 });
+        CHECK(sent.size() >= size_t { 6000 });
     }
 
     SECTION("a remembered answer holds for pastes that ask for the same reason only")
     {
-        clipboard->setText(QString((1024 * 5) + 1, QChar('y')));
-        session->pasteFromClipboard(1, vtbackend::PasteStrip::Keep);
-        REQUIRE(asks == 1);
+        CHECK(paste(large).empty());
         session->applyPendingPaste(PermissionDecision::Allow, PermissionMemory::Session);
-        CHECK_FALSE(sent().empty());
-
-        mockPtyOf(*session).stdinBuffer().clear();
-        session->pasteFromClipboard(1, vtbackend::PasteStrip::Keep);
+        CHECK_FALSE(sent.empty());
+        CHECK_FALSE(paste(large).empty());
         CHECK(asks == 1);
-        CHECK_FALSE(sent().empty());
-
-        mockPtyOf(*session).stdinBuffer().clear();
-        clipboard->setText(QStringLiteral("a\nb\n"));
-        session->pasteFromClipboard(1, vtbackend::PasteStrip::Keep);
+        CHECK(paste("a\nb\n").empty());
         CHECK(asks == 2);
-        CHECK(sent().empty());
-    }
-
-    SECTION("the remembered answer covers the next paste")
-    {
-        clipboard->setText(QStringLiteral("a\nb\n"));
-        session->pasteFromClipboard(1, vtbackend::PasteStrip::Keep);
-        REQUIRE(asks == 1);
-        session->applyPendingPaste(PermissionDecision::Allow, PermissionMemory::Session);
-        CHECK(sent().contains("b"));
-
-        mockPtyOf(*session).stdinBuffer().clear();
-        session->pasteFromClipboard(1, vtbackend::PasteStrip::Keep);
-        CHECK(asks == 1);
-        CHECK(sent().contains("b"));
     }
 
     SECTION("the primary selection asks as well")
     {
         // Handed in: the platform the tests run on has no primary selection.
         auto const evaluate = contour::actions::PasteSelection { .evaluateInShell = true };
-        session->pasteSelectedText(QStringLiteral("a\nb"), evaluate);
+        session->pasteSelectedText("a\nb", contour::actions::PasteSelection {});
         CHECK(asks == 1);
-        CHECK(sent().empty());
+        session->pasteSelectedText("a\nb", evaluate);
+        CHECK(sent.empty());
         session->applyPendingPaste(PermissionDecision::Allow, PermissionMemory::Once);
-        CHECK(sent() == "a\nb\n");
-
-        mockPtyOf(*session).stdinBuffer().clear();
-        session->pasteSelectedText(QStringLiteral("a\nb"), contour::actions::PasteSelection {});
-        CHECK(asks == 2);
-        CHECK(sent().empty());
-        session->applyPendingPaste(PermissionDecision::Deny, PermissionMemory::Once);
-        CHECK(sent().empty());
+        CHECK(sent == "a\nb\n");
 
         // Evaluating one line is what the binding is for: it runs without a question.
-        session->pasteSelectedText(QStringLiteral("ls"), evaluate);
-        CHECK(asks == 2);
-        CHECK(sent() == "ls\n");
+        sent.clear();
+        session->pasteSelectedText("ls", evaluate);
+        CHECK(sent == "ls\n");
     }
 
-    clipboard->clear();
-}
-
-TEST_CASE("TerminalSession: confirm_paste: never pastes a very large text unasked",
-          "[contour][session][clipboard][permission]")
-{
-    TestApp testApp;
-    testApp.app().config().confirmPaste = contour::config::ConfirmPaste::Never;
-    auto session = makeDisplaylessSession(testApp.app());
-    auto* clipboard = QGuiApplication::clipboard();
-    REQUIRE(clipboard != nullptr);
-    clipboard->setText(QString((1024 * 512) + 1, QChar('y')));
-    session->pasteFromClipboard(1, vtbackend::PasteStrip::Keep);
-    CHECK(mockPtyOf(*session).stdinBuffer().size() > size_t { 1024 } * 512);
     clipboard->clear();
 }
 

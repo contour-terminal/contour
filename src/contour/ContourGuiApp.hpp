@@ -22,7 +22,7 @@
 #include <contour/platform/ExecutionPolicySource.hpp>
 #include <contour/platform/ExternalLauncher.hpp>
 #include <contour/platform/KnownFolders.hpp>
-#include <contour/platform/QuitGate.hpp>
+#include <contour/platform/QuitOrigin.hpp>
 #include <contour/platform/Registry.hpp>
 #include <contour/platform/ShellRcEditor.hpp>
 #include <contour/platform/SpeechSynthesizer.hpp>
@@ -443,10 +443,12 @@ class ContourGuiApp:
     void quitIfNothingKeepsAppAlive();
     /// How long after the system announced its logout or shutdown the windows close without a question.
     static constexpr auto SystemQuitConsentTime = std::chrono::minutes { 1 };
-    /// What becomes of a quit no window was asked for: held back while the one question about it is up.
-    /// @param origin Who asked; the system is never kept waiting.
-    /// @return Whether the application may quit now.
-    [[nodiscard]] platform::QuitVerdict decideQuit(platform::QuitOrigin origin);
+    /// Whether a quit no window was asked for asks first; the system is never kept waiting.
+    /// @param origin Who asked.
+    /// @return Ask while the one question about it is up; None to quit now.
+    [[nodiscard]] window::CloseConfirmation decideQuit(platform::QuitOrigin origin);
+    /// Holds back the application's own Quit event (the Dock's, the tray's) when decideQuit() asks.
+    [[nodiscard]] bool eventFilter(QObject* watched, QEvent* event) override;
 
     /// The quick terminal's hotkey is registered: the problem shown for an earlier refusal goes.
     void reportQuickTerminalHotkeyBound();

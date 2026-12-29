@@ -2081,13 +2081,6 @@ class TerminalSession: public QAbstractItemModel, public vtbackend::Terminal::Ev
     /// pane hosted on a daemon), the profile's shell program.
     [[nodiscard]] window::ShellQuoting dropQuoting() const;
 
-    /// How a text reaches the application.
-    enum class PasteDelivery : uint8_t
-    {
-        Paste = 0, ///< As a paste, bracketed where the application asked for it.
-        Evaluate,  ///< As typed, with a Return after it (PasteSelection's `evaluate_in_shell`).
-    };
-
     /// A paste on its way: sent at once, or waiting for the user's verdict.
     ///
     /// The text is stored already normalized and stripped, exactly as it is sent, rather than a
@@ -2097,11 +2090,10 @@ class TerminalSession: public QAbstractItemModel, public vtbackend::Terminal::Ev
     /// round-trip to the clipboard's owning process. @see pasteFromClipboard.
     struct PasteRequest
     {
-        std::string text;                              ///< What is pasted, for Evaluate less its Return.
-        unsigned count = 1;                            ///< How many times; once for the primary selection.
-        PasteSource source = PasteSource::Clipboard;   ///< Where it comes from.
-        PasteDelivery delivery = PasteDelivery::Paste; ///< How it is sent.
-        PasteConcern concern = PasteConcern::None;     ///< Why it asks; set by pasteOrAsk().
+        std::string text;
+        unsigned count = 1;                          ///< How many times; once for the primary selection.
+        PasteSource source = PasteSource::Clipboard; ///< Where it comes from.
+        PasteConcern concern = PasteConcern::None;   ///< Why it asks; set by pasteOrAsk().
         /// What the prompt shows of it: made once, as the paste is held, never from the whole text again.
         PastePreview preview {};
     };
@@ -2116,9 +2108,6 @@ class TerminalSession: public QAbstractItemModel, public vtbackend::Terminal::Ev
 
     /// Sends @p request to the application. Takes the terminal lock for the primary selection's.
     void deliverPaste(PasteRequest const& request);
-
-    /// Tells the window that a paste above PasteHardLimitBytes was refused.
-    void refusePaste();
 
     /// Sends @p text to the application as one paste, repeated @p count times.
     void sendPasteRepeatedly(std::string const& text, unsigned count);

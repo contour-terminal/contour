@@ -2228,7 +2228,7 @@ void WindowController::closeTabAskingIfBusy(int row)
         return;
     }
 
-    auto const panes = _manager.programsOf(CloseDoor::IfBusy, _manager.sessionsOfTab(tab));
+    auto const panes = _manager.programsOf(_manager.sessionsOfTab(tab));
     if (window::closeConfirmationFor(policy, CloseDoor::IfBusy, panes) == window::CloseConfirmation::None)
     {
         _manager.closeTabAtIndex(_displayed, row);
@@ -2252,6 +2252,7 @@ window::CloseConfirmation WindowController::askBeforeClosing(CloseQuestion quest
     if (closeConfirmationFor(policy, question.door, question.panes) == CloseConfirmation::None)
         return CloseConfirmation::None;
 
+    question.subject.panes = question.panes.size();
     question.subject.running = runningSentence(question.panes);
     auto const text = closeDialogText(question.kind, question.subject);
     // A question asked while another is open takes its place: the window has one, and what it closes is
@@ -2312,11 +2313,8 @@ bool WindowController::askBeforeClosingWindow()
         }
     }
     return askBeforeClosing({ .kind = CloseKind::Window,
-                              .door = CloseDoor::Direct,
-                              .subject = { .label = {}, .tabs = tabs, .panes = ending.size(), .program = {} },
-                              .panes = _manager.programsOf(CloseDoor::Direct, ending),
-                              .tab = std::nullopt,
-                              .session = std::nullopt,
+                              .subject = { .tabs = tabs },
+                              .panes = _manager.programsOf(ending),
                               .close = [this] { closeWindow(); } })
            == CloseConfirmation::Ask;
 }
@@ -2337,11 +2335,8 @@ void WindowController::withdrawQuestionOfGonePane()
     emit closeQuestionWithdrawn();
 }
 
-std::vector<PaneProgram> WindowController::programsListed(CloseDoor door,
-                                                          std::span<DirectoryTab const> tabs) const
+std::vector<PaneProgram> WindowController::programsListed(std::span<DirectoryTab const> tabs) const
 {
-    if (!_manager.dependsOnPrograms(door))
-        return {};
     auto programs = std::vector<PaneProgram> {};
     for (auto const& tab: tabs)
         for (auto const& pane: tab.panes)
@@ -2380,14 +2375,9 @@ bool WindowController::closeTabAskingFirst(vtworkspace::TabId id)
     auto const sessions = _manager.sessionsOfTab(tab);
     auto* const active = _manager.sessionForId(tab->activePane()->session());
     closeOrAsk({ .kind = CloseKind::Tab,
-                 .door = CloseDoor::Direct,
-                 .subject = { .label = resolvedTabLabel(tab, active, row).toStdString(),
-                              .tabs = 1,
-                              .panes = sessions.size(),
-                              .program = {} },
-                 .panes = _manager.programsOf(CloseDoor::Direct, sessions),
+                 .subject = { .label = resolvedTabLabel(tab, active, row).toStdString(), .tabs = 1 },
+                 .panes = _manager.programsOf(sessions),
                  .tab = id,
-                 .session = std::nullopt,
                  // By its id: rows shift while the question is open, and a tab that went closes nothing.
                  .close = [this, id] { confirmCloseTab(id.value); } });
     return true;
@@ -2408,11 +2398,9 @@ void WindowController::closeTabsAskingFirst(CloseKind kind, int index)
             std::ranges::copy(_manager.sessionsOfTab(held->tabAt(row)), std::back_inserter(sessions));
         }
     closeOrAsk({ .kind = kind,
-                 .door = CloseDoor::Direct,
-                 .subject = { .label = {}, .tabs = tabs, .panes = sessions.size(), .program = {} },
-                 .panes = _manager.programsOf(CloseDoor::Direct, sessions),
+                 .subject = { .tabs = tabs },
+                 .panes = _manager.programsOf(sessions),
                  .tab = anchor->id(),
-                 .session = std::nullopt,
                  .close = [this, kind, id = anchor->id()] {
                      auto const row = rowOfTab(id);
                      if (row < 0)
@@ -4222,29 +4210,18 @@ WindowController::CloseQuestion WindowController::sidebarCloseQuestion(CloseKind
     auto const directory =
         _directorySource != nullptr ? _directorySource->directory() : WorkspaceDirectory {};
     auto const* const listed = findWorkspace(directory, key.workspace);
-    auto const door = CloseDoor::SidebarMenu;
     auto panes = std::vector<PaneProgram> {};
     if (kind == CloseKind::Pane)
-    {
-        if (_manager.dependsOnPrograms(door))
-            panes.push_back(programListed(key.pane));
-    }
+        panes.push_back(programListed(key.pane));
     else if (listed != nullptr && kind == CloseKind::Workspace)
-        panes = programsListed(door, listed->tabs);
+        panes = programsListed(listed->tabs);
     else if (auto const* const tab = listed != nullptr ? findTab(*listed, key.tab) : nullptr)
-        panes = programsListed(door, { tab, 1 });
-    // Not counted where no program is looked at, as no question names the count then.
-    auto const paneCount = panes.size();
+        panes = programsListed({ tab, 1 });
+    // The directory's ids, which for a daemon's window are not the model's: no tab or session is named.
     return { .kind = kind,
-             .door = door,
-             .subject = { .label = label.toStdString(),
-                          .tabs = listed != nullptr ? listed->tabs.size() : 0,
-                          .panes = paneCount,
-                          .program = {} },
+             .door = CloseDoor::SidebarMenu,
+             .subject = { .label = label.toStdString(), .tabs = listed != nullptr ? listed->tabs.size() : 0 },
              .panes = std::move(panes),
-             // The directory's ids, which for a daemon's window are not the model's.
-             .tab = std::nullopt,
-             .session = std::nullopt,
              .close = [this, kind, key] {
                  confirmClose(static_cast<int>(kind), key.workspace, key.tab, key.pane.value);
              } };

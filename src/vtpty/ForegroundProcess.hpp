@@ -37,8 +37,7 @@ struct ForegroundActivity
 /// Which process leads a terminal's foreground.
 enum class ForegroundLeader : uint8_t
 {
-    Unknown = 0, ///< It cannot be told.
-    Spawned,     ///< The process the terminal was started with.
+    Spawned = 0, ///< The process the terminal was started with.
     Other,       ///< Another one, which that process started: a job of the shell.
 };
 

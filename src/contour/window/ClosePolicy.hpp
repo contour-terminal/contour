@@ -7,7 +7,7 @@
 /// end; and how a pane's program is named. Pure and Qt-free. The window asks the question
 /// (WindowController::askBeforeClosing()).
 
-#include <contour/config/ConfirmClose.hpp>
+#include <contour/config/Confirm.hpp>
 #include <contour/window/ChromeKeys.hpp>
 #include <contour/window/ProgramName.hpp>
 
@@ -75,47 +75,31 @@ inline constexpr auto ProgramNameBytes = size_t { 64 };
     return {};
 }
 
-/// Whether what runs in the panes decides anything about a close: where it does not, nobody need look, which
-/// on Windows takes a snapshot of the process table for each of them.
-/// @param policy The `confirm_close` setting.
-/// @param door How the close was asked for.
-/// @return Whether closeConfirmationFor() reads its panes.
-[[nodiscard]] constexpr bool dependsOnPrograms(config::ConfirmClose policy, CloseDoor door) noexcept
-{
-    switch (policy)
-    {
-        case config::ConfirmClose::Never: return false;
-        case config::ConfirmClose::Running: break;
-        case config::ConfirmClose::Sidebar: return door == CloseDoor::IfBusy;
-    }
-    return true;
-}
-
 /// Whether a close asks first.
 /// @param policy The `confirm_close` setting.
 /// @param door How the close was asked for.
-/// @param panes What is in front of every pane that would end; none when nothing would, or when
-///        dependsOnPrograms() says that it does not matter.
+/// @param panes What is in front of every pane that would end; none when nothing would.
 /// @return Ask when the question is to be put; None to close at once.
 [[nodiscard]] inline CloseConfirmation closeConfirmationFor(config::ConfirmClose policy,
                                                             CloseDoor door,
                                                             std::span<PaneProgram const> panes)
 {
-    auto const busy = std::ranges::any_of(
-        panes, [](PaneProgram const& pane) { return pane.activity != PaneActivity::Idle; });
-    auto const whenBusy = busy ? CloseConfirmation::Ask : CloseConfirmation::None;
+    auto const isIdle = [](PaneProgram const& pane) {
+        return pane.activity == PaneActivity::Idle;
+    };
+    auto const whenBusy =
+        std::ranges::all_of(panes, isIdle) ? CloseConfirmation::None : CloseConfirmation::Ask;
     switch (policy)
     {
         case config::ConfirmClose::Never: return CloseConfirmation::None;
         case config::ConfirmClose::Running: return whenBusy;
-        case config::ConfirmClose::Sidebar:
-            switch (door)
-            {
-                case CloseDoor::Direct: return CloseConfirmation::None;
-                case CloseDoor::IfBusy: return whenBusy;
-                case CloseDoor::SidebarMenu: return CloseConfirmation::Ask;
-            }
-            break;
+        case config::ConfirmClose::Sidebar: break;
+    }
+    switch (door)
+    {
+        case CloseDoor::Direct: return CloseConfirmation::None;
+        case CloseDoor::IfBusy: break;
+        case CloseDoor::SidebarMenu: return CloseConfirmation::Ask;
     }
     return whenBusy;
 }

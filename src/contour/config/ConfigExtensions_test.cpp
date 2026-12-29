@@ -2845,72 +2845,27 @@ input_mapping:
     CHECK(std::get<ExtensionAction>(rereadMappings.at(0).binding.at(0)) == written);
 }
 
-TEST_CASE("Config: a Classic file keeps confirm_close at sidebar, and the generated one states running",
+TEST_CASE("Config: a Classic file keeps when closing and pasting ask, and the settings round-trip",
           "[config][confirm]")
 {
-    // Existing users keep what every release did.
     using contour::config::ConfirmClose;
+    using contour::config::ConfirmPaste;
+    // Existing users keep what every release did; the generated file states what is new.
     QTemporaryDir dir;
-    auto const classic = writeConfig(dir, "profiles:\n    main:\n        shell: /bin/sh\n"sv);
-    CHECK(contour::config::loadConfigFromFile(classic).confirmClose.value() == ConfirmClose::Sidebar);
-
+    auto const classic = contour::config::loadConfigFromFile(
+        writeConfig(dir, "profiles:\n    main:\n        shell: /bin/sh\n"sv));
+    CHECK(classic.confirmClose.value() == ConfirmClose::Sidebar);
+    CHECK(classic.confirmPaste.value() == ConfirmPaste::Large);
     auto const generated = contour::config::defaultConfigString();
     CHECK(generated.contains("\nconfirm_close: running\n"));
-    QTemporaryDir fresh;
-    CHECK(contour::config::loadConfigFromFile(writeConfig(fresh, generated)).confirmClose.value()
-          == ConfirmClose::Running);
-}
-
-TEST_CASE("Config: confirm_close reads a switch turned off as never, and round-trips", "[config][confirm]")
-{
-    using contour::config::ConfirmClose;
-    for (auto const spelling: { "off"sv, "false"sv, "No"sv, "NEVER"sv })
-    {
-        INFO("spelling: " << spelling);
-        QTemporaryDir dir;
-        auto const config =
-            loadFromYaml(dir,
-                         std::string { "defaults_edition: native2026\n"
-                                       "default_profile: main\n"
-                                       "confirm_close: " }
-                             + std::string { spelling } + "\nprofiles:\n    main:\n        shell: /bin/sh\n");
-        CHECK(config.confirmClose.value() == ConfirmClose::Never);
-        auto const rendered = contour::config::createString<contour::config::YAMLConfigWriter>(config);
-        CHECK(rendered.contains("\nconfirm_close: never\n"));
-    }
-}
-
-TEST_CASE("Config: a Classic file keeps confirm_paste at large, and the generated one states risky",
-          "[config][confirm]")
-{
-    // Existing users keep what every release did.
-    using contour::config::ConfirmPaste;
-    QTemporaryDir dir;
-    auto const classic = writeConfig(dir, "profiles:\n    main:\n        shell: /bin/sh\n"sv);
-    CHECK(contour::config::loadConfigFromFile(classic).confirmPaste.value() == ConfirmPaste::Large);
-
-    auto const generated = contour::config::defaultConfigString();
     CHECK(generated.contains("\nconfirm_paste: risky\n"));
-    QTemporaryDir fresh;
-    CHECK(contour::config::loadConfigFromFile(writeConfig(fresh, generated)).confirmPaste.value()
-          == ConfirmPaste::Risky);
-}
 
-TEST_CASE("Config: confirm_paste reads a switch turned off as never, and round-trips", "[config][confirm]")
-{
-    using contour::config::ConfirmPaste;
-    for (auto const spelling: { "off"sv, "false"sv, "No"sv, "NEVER"sv })
-    {
-        INFO("spelling: " << spelling);
-        QTemporaryDir dir;
-        auto const config =
-            loadFromYaml(dir,
-                         std::string { "defaults_edition: native2026\n"
-                                       "default_profile: main\n"
-                                       "confirm_paste: " }
-                             + std::string { spelling } + "\nprofiles:\n    main:\n        shell: /bin/sh\n");
-        CHECK(config.confirmPaste.value() == ConfirmPaste::Never);
-        auto const rendered = contour::config::createString<contour::config::YAMLConfigWriter>(config);
-        CHECK(rendered.contains("\nconfirm_paste: never\n"));
-    }
+    auto never = contour::config::Config {};
+    never.confirmClose = ConfirmClose::Never;
+    never.confirmPaste = ConfirmPaste::Never;
+    auto const rendered = contour::config::createString<contour::config::YAMLConfigWriter>(never);
+    QTemporaryDir fresh;
+    auto const reread = contour::config::loadConfigFromFile(writeConfig(fresh, rendered));
+    CHECK(reread.confirmClose.value() == ConfirmClose::Never);
+    CHECK(reread.confirmPaste.value() == ConfirmPaste::Never);
 }

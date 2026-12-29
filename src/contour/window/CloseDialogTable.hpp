@@ -36,10 +36,10 @@ inline constexpr size_t CloseKindCount = static_cast<size_t>(CloseKind::Applicat
 /// What is about to end, as the dialog names it.
 struct CloseSubject
 {
-    std::string label;   ///< The node's name; empty when it has none.
-    size_t tabs = 0;     ///< How many tabs end with it.
-    size_t panes = 0;    ///< How many panes end with it.
-    std::string program; ///< The running program or command, where known; empty otherwise.
+    std::string label = {};   ///< The node's name; empty when it has none.
+    size_t tabs = 0;          ///< How many tabs end with it.
+    size_t panes = 0;         ///< How many panes end with it.
+    std::string program = {}; ///< The running program or command, where known; empty otherwise.
     /// What runs, as a whole sentence (runningSentence()); said instead of one about @ref program when it is
     /// not empty.
     std::string running = {};
