@@ -123,19 +123,14 @@ Item {
         hostRadius: background.radius
     }
 
-    SymbolicIcon {
-        objectName: "toolbarButtonIcon"
-        visible: root.iconSource !== ""
-        anchors.centerIn: parent
-        icon: ({ name: root.iconName, source: root.iconSource, color: root.glyphColor,
-                 width: root.iconSize, height: root.iconSize })
-    }
-
-    Text {
-        objectName: "toolbarButtonGlyph"   // findChild() handle for the GUI test
-        visible: root.iconSource === ""
-        anchors.centerIn: parent
-        text: root.glyph
+    IconOrGlyph {
+        anchors.fill: parent
+        iconObjectName: "toolbarButtonIcon"
+        glyphObjectName: "toolbarButtonGlyph"   // findChild() handle for the GUI test
+        iconName: root.iconName
+        iconSource: root.iconSource
+        iconSize: root.iconSize
+        glyph: root.glyph
         font: root.glyphFont
         color: root.glyphColor
     }

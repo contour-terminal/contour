@@ -74,7 +74,7 @@ KitDialog {
             Layout.fillWidth: true
             text: qsTr("Name")
             font: chromeStyle.type.footnote
-            color: sys.windowText
+            color: chromeStyle.colors.paletteText
         },
         TextField {
             id: nameField
@@ -94,7 +94,7 @@ KitDialog {
             text: root.summary
             textFormat: Text.PlainText
             font: chromeStyle.type.footnote
-            color: sys.windowText
+            color: chromeStyle.colors.paletteText
             wrapMode: Text.Wrap
         },
         RowLayout {
@@ -110,24 +110,19 @@ KitDialog {
                 // A name the user typed: text, never markup. Wrapped, never cut beside Replace?.
                 textFormat: Text.PlainText
                 font: chromeStyle.type.footnote
-                color: sys.windowText
+                color: chromeStyle.colors.paletteText
                 wrapMode: Text.Wrap
             }
 
-            Button {
+            KitButton {
                 objectName: "saveLayoutReplace"
-                flat: true
                 text: qsTr("Replace?")
                 font: chromeStyle.type.footnote
-                palette.buttonText: sys.buttonText
+                // Return saves (the dialog's default), never confirms the replacement.
+                takesReturn: false
                 Accessible.name: text
                 onClicked: root.confirmedReplace = true
             }
         }
     ]
-
-    SystemPalette {
-        id: sys
-        colorGroup: SystemPalette.Active
-    }
 }

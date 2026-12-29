@@ -1456,6 +1456,8 @@ void Screen::unscroll(LineCount n)
     followRowMove(_grid.rowMoveOfUnscroll(n));
     _grid.unscroll(n, cursor().graphicsRendition);
     updateCursorIterator();
+    // The rows brought back onto the page left the history, so a view scrolled up to them has to follow.
+    _terminal->clampToHistory();
 }
 
 void Screen::setCurrentColumn(ColumnOffset n)
@@ -2793,8 +2795,7 @@ void Screen::captureBuffer(LineCount lineCount, CaptureLineMode mode)
         auto remaining = std::string_view(trimmedText);
         while (!remaining.empty())
         {
-            auto const available = MaxChunkSize - currentChunkSize;
-            auto const n = std::min(available, remaining.size());
+            auto const n = std::min(MaxChunkSize, remaining.size());
             pushContent(remaining.substr(0, n));
             remaining.remove_prefix(n);
         }

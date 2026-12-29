@@ -1739,7 +1739,7 @@ TEST_CASE("SessionModel: toggling pane zoom announces the zoomed leaf, then its 
     CHECK(f.events.countPrefix("zoom:") == 1);
     CHECK(f.events.lastZoomedLeaf == leafId);
     CHECK(tab->isZoomed());
-    // The tab is now titled after the pane on screen rather than "Multiple panes".
+    // A zoom change is announced as a retitle, so a host redraws the tab's label once.
     CHECK(f.events.countPrefix("title:") == 1);
 
     f.model.toggleActivePaneZoom(tab->id());
@@ -1800,8 +1800,8 @@ TEST_CASE("SessionModel: a focus move on an unzoomed tab announces no zoom chang
     CHECK(f.events.countPrefix("activePane:") == 1);
     // The layout root did not move (it is still the tree root), so there is nothing to re-root.
     CHECK(f.events.countPrefix("zoom:") == 0);
-    // ...and an unzoomed multi-pane tab is titled "Multiple panes" regardless of which pane is active.
-    CHECK(f.events.countPrefix("title:") == 0);
+    // ...but the tab is named after its focused pane, so the focus move retitles it, once.
+    CHECK(f.events.countPrefix("title:") == 1);
 }
 
 TEST_CASE("SessionModel: restructuring a zoomed tab announces the zoom clearing exactly once",
@@ -1840,9 +1840,8 @@ TEST_CASE("SessionModel: restructuring a zoomed tab announces the zoom clearing 
     }
 
     // Unlike split/close, the three below emit no tabTitleChanged of their own — so they are exactly the
-    // paths where a hand-written "retitle if zoomed" gets forgotten. Clearing the zoom renames the tab
-    // from the zoomed pane's own title back to "Multiple panes", and a host that is never told keeps
-    // showing a stale name. announceZoomChange() emits the retitle WITH the zoom change; these pin it.
+    // paths where a hand-written "retitle if zoomed" gets forgotten, and a host that is never told keeps
+    // showing a stale label. announceZoomChange() emits the retitle WITH the zoom change; these pin it.
     SECTION("flipping the split orientation")
     {
         Fixture f;
@@ -1878,8 +1877,9 @@ TEST_CASE("SessionModel: an unzoomed restructure does not retitle a multi-pane t
           "[vtworkspace][model][zoom]")
 {
     // The mirror of the sections above: with no zoom to clear, orientation/swap/move leave the resolved
-    // title ("Multiple panes") untouched, so they must stay silent. This keeps announceZoomChange()'s
-    // retitle honest — tied to the zoom actually changing, not a blanket emit on every mutation.
+    // title (the focused pane's, whose session stays put) untouched, so they must stay silent. This keeps
+    // announceZoomChange()'s retitle honest — tied to the zoom actually changing, not a blanket emit on every
+    // mutation.
     Fixture f;
     auto* win = f.model.createWorkspace();
     auto* tab = f.model.createTab(win->id());
@@ -2002,7 +2002,8 @@ TEST_CASE("SessionModel: splitting or closing a zoomed tab retitles it exactly o
         auto* tab = f.model.createTab(win->id());
         f.events.log.clear();
 
-        // No zoom to clear, so the split's own retitle (single-pane -> "Multiple panes") must still fire.
+        // No zoom to clear, so the split's own retitle (the new pane is focused, and names the tab) must
+        // fire.
         f.model.splitActivePane(tab->id(), SplitState::Vertical);
         CHECK(f.events.countPrefix("zoom:") == 0);
         CHECK(f.events.countPrefix("title:") == 1);

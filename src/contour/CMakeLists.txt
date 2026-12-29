@@ -254,7 +254,9 @@ set(_header_files
     window/SidebarToggle.hpp
     window/PopupAnchor.hpp
     window/Utf16Offsets.hpp
+    window/ScrollTicks.hpp
     window/SidebarTree.hpp
+    window/TitleText.hpp
     window/SidebarTabColor.hpp
     window/SidebarWorkspaceColor.hpp
     window/SwitcherStatus.hpp
@@ -324,6 +326,8 @@ if(CONTOUR_FRONTEND_GUI)
         window/SettingsFields.hpp
         window/ProfileRules.hpp
         window/SettingsControls.hpp
+        window/SettingsPlatformNotes.hpp
+        window/SettingsIcons.hpp
         window/SettingsSearch.hpp
         window/ColorContrastReadout.hpp
         window/SettingsSections.hpp
@@ -537,6 +541,7 @@ if(CONTOUR_FRONTEND_GUI)
         qml/SidebarFooter.qml
         qml/ConfirmClose.qml
         qml/ToolbarButton.qml
+        qml/IconOrGlyph.qml
         qml/FocusRing.qml
         qml/SymbolicIcon.qml
         qml/TabStrip.qml
@@ -582,6 +587,7 @@ if(CONTOUR_FRONTEND_GUI)
         qml/ContourMenu.qml
         qml/ContourMenuItem.qml
         qml/PopupSurface.qml
+        qml/PopoverSurface.qml
         qml/ColorSchemesPage.qml
         qml/SchemeCard.qml
         qml/StatusLineIndicatorEditor.qml
@@ -607,6 +613,8 @@ if(CONTOUR_FRONTEND_GUI)
         qml/KitSwitch.qml
         qml/KitSegmented.qml
         qml/KitStepper.qml
+        qml/KitButton.qml
+        qml/KitFieldBackground.qml
         qml/KitSlider.qml
         qml/KitPopUp.qml
         qml/KitColorWell.qml
@@ -1855,6 +1863,8 @@ if(CONTOUR_TESTING)
         window/ProgramStatusBadge_test.cpp
         window/RemoteChrome_test.cpp
         window/ServedChrome_test.cpp
+        window/ScrollTicks_test.cpp
+        window/TitleText_test.cpp
         window/SecureInputPolicy_test.cpp
         window/SecureLockPlacement_test.cpp
         window/HostChipState_test.cpp
@@ -1864,6 +1874,8 @@ if(CONTOUR_TESTING)
         window/WorkspaceDirectory_test.cpp
         window/TabBadge_test.cpp
         window/TabIcon_test.cpp
+        window/TabMarkPaint_test.cpp
+        window/TabStripWindow_test.cpp
         window/StatusUrgency_test.cpp
         window/AttentionJump_test.cpp
         window/SidebarTree.cpp
@@ -1896,6 +1908,8 @@ if(CONTOUR_TESTING)
         window/ProfileRules_test.cpp
         window/SettingsControls_test.cpp
         window/SettingsSearch_test.cpp
+        window/SettingsPlatformNotes_test.cpp
+        window/SettingsIcons_test.cpp
         window/ColorContrastReadout_test.cpp
         window/SettingsSections_test.cpp
         window/HeaderBarLayout_test.cpp
@@ -2472,8 +2486,13 @@ elseif(CONTOUR_MACOS_APP_BUNDLE)
         # entitlement its compiled code needs, on an interpreting one with none (NESTED_ENTITLEMENTS in
         # scripts/macos-bundle.py).
         set(_sign_helper_args)
+        # The executables inside the bundle besides contour itself. macdeployqt deploys and rewrites the
+        # libraries of the main executable alone; every helper must be named to it, or the helper keeps
+        # resolving its @rpath libraries through the build machine's vcpkg tree.
+        set(_bundle_helpers)
         if(TARGET contour-extension-host)
             set(_sign_helper_args --helper-engine "${CONTOUR_WASM_RUNTIME}")
+            list(APPEND _bundle_helpers "Contents/Helpers/contour-extension-host")
         endif()
 
         # Deploy, drop the plugins that cannot load, prove the result is self-contained,
@@ -2483,6 +2502,11 @@ elseif(CONTOUR_MACOS_APP_BUNDLE)
         # fail on the user's machine.
         install(CODE "
         set(_app \"\${CMAKE_INSTALL_PREFIX}/contour.app\")
+        set(_helpers \"${_bundle_helpers}\")
+        set(_helper_args)
+        foreach(_helper IN LISTS _helpers)
+            list(APPEND _helper_args \"-executable=\${_app}/\${_helper}\")
+        endforeach()
 
         execute_process(
             WORKING_DIRECTORY \"${_macdeployqt_path}/..\" # macdeployqt resolves its QML imports relative to this
@@ -2491,6 +2515,7 @@ elseif(CONTOUR_MACOS_APP_BUNDLE)
                     -verbose=1
                     -no-strip
                     \"-qmldir=${CMAKE_CURRENT_SOURCE_DIR}/qml\"
+                    \${_helper_args}
             COMMAND_ERROR_IS_FATAL ANY
         )
 
@@ -2501,20 +2526,22 @@ elseif(CONTOUR_MACOS_APP_BUNDLE)
         # it did not -- hence the check rather than an unconditional delete, which fails
         # hard on a missing LC_RPATH.
         if(NOT \"${CONTOUR_MACOS_DEPLOY_RPATH}\" STREQUAL \"\")
-            execute_process(
-                COMMAND otool -l \"\${_app}/Contents/MacOS/contour\"
-                OUTPUT_VARIABLE _load_commands
-                COMMAND_ERROR_IS_FATAL ANY
-            )
-            string(FIND \"\${_load_commands}\" \"${CONTOUR_MACOS_DEPLOY_RPATH}\" _deploy_rpath_at)
-            if(NOT _deploy_rpath_at EQUAL -1)
-                message(STATUS \"Removing deployment-only rpath from contour\")
+            foreach(_executable IN ITEMS \"Contents/MacOS/contour\" LISTS _helpers)
                 execute_process(
-                    COMMAND install_name_tool -delete_rpath \"${CONTOUR_MACOS_DEPLOY_RPATH}\"
-                            \"\${_app}/Contents/MacOS/contour\"
+                    COMMAND otool -l \"\${_app}/\${_executable}\"
+                    OUTPUT_VARIABLE _load_commands
                     COMMAND_ERROR_IS_FATAL ANY
                 )
-            endif()
+                string(FIND \"\${_load_commands}\" \"${CONTOUR_MACOS_DEPLOY_RPATH}\" _deploy_rpath_at)
+                if(NOT _deploy_rpath_at EQUAL -1)
+                    message(STATUS \"Removing deployment-only rpath from \${_executable}\")
+                    execute_process(
+                        COMMAND install_name_tool -delete_rpath \"${CONTOUR_MACOS_DEPLOY_RPATH}\"
+                                \"\${_app}/\${_executable}\"
+                        COMMAND_ERROR_IS_FATAL ANY
+                    )
+                endif()
+            endforeach()
         endif()
 
         execute_process(

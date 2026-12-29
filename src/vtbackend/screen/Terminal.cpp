@@ -8979,8 +8979,10 @@ void Terminal::onBufferScrolled(Screen const& scrolled, LineCount n) noexcept
         return;
 
     // Adjust Normal-mode's cursor accordingly to make it fixed at the scroll-offset as if nothing has
-    // happened.
-    _viCommands.cursorPosition.line -= n;
+    // happened. It stops at the oldest row the page has: a page without history drops what it scrolls, and a
+    // motion that starts on a row that isn't there may never end.
+    _viCommands.cursorPosition.line = std::max(_viCommands.cursorPosition.line - boxed_cast<LineOffset>(n),
+                                               scrolled.grid().addressableTop());
 
     // Adjust viewport accordingly to make it fixed at the scroll-offset as if nothing has happened.
     // A viewport that actually moved has already run onViewportChanged() (and, in hint mode, the

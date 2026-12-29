@@ -14,6 +14,7 @@
 #include <libunicode/convert.h>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <array>
@@ -22,6 +23,7 @@
 #include <format>
 #include <ranges>
 #include <set>
+#include <string>
 #include <string_view>
 using namespace vtbackend;
 using namespace vtbackend::test;
@@ -128,6 +130,39 @@ TEST_CASE("captureBuffer", "[screen]")
         CHECK(e(mock.terminal.peekInput())
               == e("\033^314;12345\n67890\nABCDE\nFGHIJ\nKLMNO\n\033\\\033^314;\033\\"));
     }
+}
+
+TEST_CASE("captureBuffer: a line longer than a chunk", "[screen]")
+{
+    // As the first line of the capture it fills the first chunk to the brim, and what remained of the line
+    // was never sent, in an endless loop.
+    auto const linesBefore = GENERATE(0, 1);
+    // 3 bytes per cell, so that one line takes more than the 4096 bytes of a chunk.
+    auto constexpr Columns = 1400;
+    auto line = std::string {};
+    for ([[maybe_unused]] auto const _: std::views::iota(0, Columns - 10))
+        line += "e\u0301";
+
+    auto mock = MockTerm { PageSize { LineCount(2), ColumnCount(Columns) }, LineCount { 5 } };
+    mock.writeToScreen("first\r\n" + line);
+
+    mock.terminal.primaryScreen().captureBuffer(LineCount(1 + linesBefore), CaptureLineMode::Physical);
+
+    // Join the chunks: "PM 314 ; data ST" each, the empty one at the end.
+    auto captured = std::string {};
+    auto const replies = mock.terminal.peekInput();
+    auto reply = std::string_view { replies };
+    while (!reply.empty())
+    {
+        REQUIRE(reply.starts_with("\033^314;"));
+        reply.remove_prefix(6);
+        auto const end = reply.find("\033\\");
+        REQUIRE(end != std::string_view::npos);
+        CHECK(end <= 4096);
+        captured += reply.substr(0, end);
+        reply.remove_prefix(end + 2);
+    }
+    CHECK(captured == (linesBefore ? "first\n" : "") + line + "\n");
 }
 
 TEST_CASE("OSC.2.Unicode")

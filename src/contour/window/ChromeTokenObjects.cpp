@@ -10,7 +10,9 @@
 #include <QtGui/QPalette>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <ranges>
 #include <span>
 #include <utility>
 
@@ -153,8 +155,78 @@ ChromeTintTokens::ChromeTintTokens(config::TintTokens tokens, QObject* parent):
 {
 }
 
+namespace
+{
+    /// @param icon An icon as a row draws it.
+    /// @return It as QML reads it: `{ name, source }`.
+    [[nodiscard]] QVariantMap iconMap(config::SymbolicIconRef icon)
+    {
+        return { { QStringLiteral("name"), toQString(icon.name) },
+                 { QStringLiteral("source"), toQString(icon.bundled) } };
+    }
+
+    /// @param face How the row draws its icons.
+    /// @return The lock as the row draws it, `{ name, source, glyph }`: config::LockIcon under @p face, and
+    ///         config::LockGlyph where that leaves no icon to draw.
+    [[nodiscard]] QVariantMap lockIconOf(config::IconFace face)
+    {
+        auto const icon = config::iconUnderFace(face, config::LockIcon);
+        auto map = iconMap(icon);
+        map.insert(QStringLiteral("glyph"), icon.bundled.empty() ? toQString(config::LockGlyph) : QString {});
+        return map;
+    }
+
+    /// @param face How the row draws its icons.
+    /// @param icons Icons, in their enum's order.
+    /// @return Each icon as the row draws it (config::iconUnderFace), in the same order.
+    template <std::size_t N>
+    [[nodiscard]] std::array<QVariantMap, N> iconMaps(config::IconFace face,
+                                                      std::array<config::SymbolicIconRef, N> const& icons)
+    {
+        auto maps = std::array<QVariantMap, N> {};
+        for (auto const [map, icon]: std::views::zip(maps, icons))
+            map = iconMap(config::iconUnderFace(face, icon));
+        return maps;
+    }
+
+    /// @param face How the row draws its icons.
+    /// @return The pane header's action icons as the row draws them, in config::PaneHeaderAction order.
+    [[nodiscard]] QVariantList paneActionIconsOf(config::IconFace face)
+    {
+        auto list = QVariantList {};
+        for (auto const& map: iconMaps(face, config::PaneHeaderActionIcons))
+            list.append(map);
+        return list;
+    }
+
+    /// @param face How the row draws its icons.
+    /// @return The Settings sidebar's icons as the row draws them (settingsIconDrawn), `{ name, source,
+    ///         glyph }`, in SettingsIcon order.
+    [[nodiscard]] std::array<QVariantMap, SettingsIconCount> settingsIconsOf(config::IconFace face)
+    {
+        auto maps = std::array<QVariantMap, SettingsIconCount> {};
+        for (auto const index: std::views::iota(std::size_t { 0 }, SettingsIconCount))
+        {
+            auto const drawn = settingsIconDrawn(face, static_cast<SettingsIcon>(index));
+            maps[index] = { { QStringLiteral("name"), toQString(drawn.name) },
+                            { QStringLiteral("source"), toQString(drawn.bundled) },
+                            { QStringLiteral("glyph"), toQString(drawn.glyph) } };
+        }
+        return maps;
+    }
+} // namespace
+
 ChromeLayoutTokens::ChromeLayoutTokens(config::LayoutTokens tokens, QObject* parent):
-    QObject { parent }, _tokens { tokens }
+    QObject { parent },
+    _tokens { tokens },
+    _findBarIcons { iconMaps(tokens.icons, config::FindBarButtonIcons) },
+    // Parentheses, not braces: a braced QVariantList from a QVariantList can take the initializer_list
+    // constructor, and QVariant wraps a list, which leaves one element holding the four.
+    _paneActionIcons(paneActionIconsOf(tokens.icons)),
+    _popUpCaretIcon { iconMap(config::iconUnderFace(tokens.icons, config::PopUpCaretIcon)) },
+    _lockIcon { lockIconOf(tokens.icons) },
+    _checkMarkIcon { iconMap(config::checkMarkIcon(tokens.icons)) },
+    _settingsIcons { settingsIconsOf(tokens.icons) }
 {
 }
 
@@ -258,6 +330,12 @@ QColor ChromeColorTokens::resolve(config::ChromeColorSource const& source, Qt::C
         case config::ColorSourceKind::PaletteHighlight: return faded(platform::toQColor(osHighlight().fill));
         case config::ColorSourceKind::PaletteHighlightedText:
             return faded(platform::toQColor(osHighlight().text));
+        case config::ColorSourceKind::AccentSelection:
+            return faded(platform::toQColor(
+                config::onAccentPairOf(platform::toRGBColor(_provider.accentColor())).fill));
+        case config::ColorSourceKind::AccentSelectionText:
+            return faded(platform::toQColor(
+                config::onAccentPairOf(platform::toRGBColor(_provider.accentColor())).text));
         case config::ColorSourceKind::StatusMarkOnWindow:
             return faded(_provider.statusMarkOn(static_cast<int>(source.status),
                                                 QGuiApplication::palette().color(QPalette::Window)));

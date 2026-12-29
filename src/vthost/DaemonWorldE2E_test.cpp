@@ -191,7 +191,7 @@ Task<void> mirrorAndLeave(core::net::EventLoop* loop, DaemonWorldHarness* h, Con
 
 } // namespace
 
-TEST_CASE("DaemonWorld: a window grants, every window closes, the summary stays", "[daemon][e2e]")
+TEST_CASE("DaemonWorld: a window grants, every window closes, the summary stays", "[daemon][e2e][guest]")
 {
     auto h = DaemonWorldHarness {};
     REQUIRE(h.services.world() != nullptr);

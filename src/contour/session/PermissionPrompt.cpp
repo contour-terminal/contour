@@ -219,7 +219,9 @@ PermissionPrompt consentPrompt(std::string title, std::vector<PromptLine> lines)
                               .allowText = "Allow",
                               .rememberText = std::string { ExtensionRememberText },
                               .rememberScope = PermissionMemory::Persistent,
-                              .initialMemory = PermissionMemory::Persistent,
+                              // Unticked: a grant that may let an extension type commands is never one
+                              // the user walks into. Allow stays off until they tick it themselves.
+                              .initialMemory = PermissionMemory::Once,
                               .defaultDecision = PermissionDecision::Deny,
                               .allowOnce = AllowOnce::Withheld };
 }

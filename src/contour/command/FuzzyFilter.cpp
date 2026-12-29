@@ -10,6 +10,7 @@
 #include <ranges>
 #include <span>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace contour::command
@@ -59,6 +60,40 @@ namespace
                 ++wanted;
         }
         return wanted == query.end();
+    }
+
+    /// The best alignment of @p query as one unbroken run beginning at a word start of @p candidate, scored
+    /// as computeAlignment() would score it plus FuzzyWeights::wordPrefix.
+    /// @return Its score and its first index, or nullopt when @p query starts no word of @p candidate whole.
+    [[nodiscard]] std::optional<std::pair<int, std::size_t>> wordPrefixRun(std::string_view query,
+                                                                           std::string_view candidate,
+                                                                           FuzzyWeights const& weights)
+    {
+        auto best = std::optional<std::pair<int, std::size_t>> {};
+        if (query.size() > candidate.size())
+            return best;
+        for (auto const start: std::views::iota(std::size_t { 0 }, candidate.size() - query.size() + 1))
+        {
+            if (!isWordStart(candidate, start))
+                continue;
+            auto const run = candidate.substr(start, query.size());
+            if (!std::ranges::equal(run, query, {}, crispy::ascii::fold, crispy::ascii::fold))
+                continue;
+            auto score =
+                (weights.leadingGap
+                 * static_cast<int>(std::min(start, static_cast<std::size_t>(weights.leadingGapMax))))
+                + weights.wordPrefix;
+            for (auto const offset: std::views::iota(std::size_t { 0 }, query.size()))
+            {
+                if (offset > 0)
+                    score += weights.consecutive;
+                if (isWordStart(candidate, start + offset))
+                    score += weights.wordStart;
+            }
+            if (!best || score > best->first)
+                best = std::pair { score, start };
+        }
+        return best;
     }
 
     /// Fills the alignment table for @p query against @p candidate, and — when @p parents is non-null —
@@ -194,7 +229,10 @@ std::optional<int> fuzzyScore(std::string_view query, std::string_view candidate
     auto const lastRow = std::span(best).subspan((queryLength - 1) * candidateLength, candidateLength);
 
     // The pre-check already established that the query IS a subsequence, so some alignment exists.
-    return std::ranges::max(lastRow);
+    auto const scattered = std::ranges::max(lastRow);
+    if (auto const run = wordPrefixRun(query, candidate, weights))
+        return std::max(scattered, run->first);
+    return scattered;
 }
 
 std::optional<FuzzyMatch> fuzzyMatch(std::string_view query,
@@ -221,6 +259,15 @@ std::optional<FuzzyMatch> fuzzyMatch(std::string_view query,
     auto const bestCell = std::ranges::max_element(lastRow);
     auto const bestScore = *bestCell;
     auto const lastColumn = static_cast<std::size_t>(bestCell - lastRow.begin());
+
+    // A word spelt from its start outranks the scattered alignment, and is what gets highlighted.
+    if (auto const run = wordPrefixRun(query, candidate, weights); run && run->first >= bestScore)
+    {
+        auto positions = std::vector<int>(queryLength);
+        for (auto const offset: std::views::iota(std::size_t { 0 }, queryLength))
+            positions[offset] = static_cast<int>(run->second + offset);
+        return FuzzyMatch { .score = run->first, .positions = std::move(positions) };
+    }
 
     // Walk the predecessor chain from that column back to the first query character. Each parent is a
     // strictly smaller column (see computeAlignment), so the positions come out ascending.

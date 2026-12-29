@@ -33,6 +33,7 @@
 #include <contour/test/MockMainController.hpp>
 #include <contour/test/PopupWaits.hpp>
 #include <contour/test/QmlChromeStyle.hpp>
+#include <contour/test/QmlIncubation.hpp>
 #include <contour/test/QmlMessageCapture.hpp>
 #include <contour/test/QmlMocks.hpp>
 #include <contour/test/TestEnvironment.hpp>
@@ -40,9 +41,11 @@
 #include <contour/window/HeaderBarLayout.hpp>
 #include <contour/window/HostChipState.hpp>
 #include <contour/window/PickerAccessory.hpp>
+#include <contour/window/SettingsIcons.hpp>
 #include <contour/window/SidebarControls.hpp>
 #include <contour/window/StickyHeaderPlacement.hpp>
 #include <contour/window/TabBadge.hpp>
+#include <contour/window/TitleText.hpp>
 #include <contour/window/UiStyleProvider.hpp>
 
 #include <vtbackend/core/Color.hpp>
@@ -942,7 +945,7 @@ TEST_CASE("a long title elides inside the pill (offscreen)", "[contour][gui][qml
     CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
 }
 
-TEST_CASE("twenty tabs go icon-only and keep the active one in view (offscreen)",
+TEST_CASE("twenty tabs keep their labels and the active one in view (offscreen)",
           "[contour][gui][qml][mainwindow][tabwell]")
 {
     constexpr auto TabCount = 20;
@@ -958,7 +961,7 @@ TEST_CASE("twenty tabs go icon-only and keep the active one in view (offscreen)"
     for (auto* tab: tabs | std::views::filter([](QQuickItem const* item) { return item != nullptr; }))
     {
         ++realized;
-        CHECK_FALSE(part(*tab, QStringLiteral("tabLabel")).isVisible());
+        CHECK(part(*tab, QStringLiteral("tabLabel")).isVisible());
         CHECK(tab->width() == tabs.back()->width());
     }
     CHECK(realized > 0);
@@ -1153,8 +1156,9 @@ TEST_CASE("a drop in a scrolled well lands under the pointer (offscreen)",
         auto const* tab = tabs[static_cast<std::size_t>(index)];
         if (tab == nullptr)
             continue;
-        auto const visibleLeft = tab->mapToItem(list, QPointF(0, 0)).x();
-        if (visibleLeft < 0 || visibleLeft + tab->width() > list->width())
+        auto const* clip = list->parentItem(); // what the tabs are clipped to
+        auto const visibleLeft = tab->mapToItem(clip, QPointF(0, 0)).x();
+        if (visibleLeft < 0 || visibleLeft + tab->width() > clip->width())
             continue; // only tabs fully in the well's view
         ++checked;
         INFO("tab " << index);
@@ -1165,13 +1169,64 @@ TEST_CASE("a drop in a scrolled well lands under the pointer (offscreen)",
         // The span reported as the drag entered is where the tab stands in the well as scrolled.
         REQUIRE(controller.tabSpans.size() == static_cast<std::size_t>(TabCount));
         auto const& span = controller.tabSpans[static_cast<std::size_t>(index)];
-        CHECK(span.left == Catch::Approx(tab->mapToItem(list->parentItem(), QPointF(0, 0)).x()));
+        CHECK(span.left
+              == Catch::Approx(tab->mapToItem(list->parentItem()->parentItem(), QPointF(0, 0)).x()));
         CHECK(span.right - span.left == Catch::Approx(tab->width()));
         CHECK(dropAt(gapPoint));
         REQUIRE(controller.gapDrops.size() == 1);
         CHECK(controller.gapDrops.front() == std::pair { index, payload });
     }
     CHECK(checked > 0);
+
+    CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
+}
+
+TEST_CASE("many tabs keep their labels, the strip showing whole tabs and an overflow cue (offscreen)",
+          "[contour][gui][qml][mainwindow][tabwell]")
+{
+    constexpr auto TabCount = 20;
+    auto const row =
+        GENERATE(ChromeStyle::MacOS, ChromeStyle::Fluent, ChromeStyle::ContourLinux, ChromeStyle::Terminal);
+    CAPTURE(contour::config::chromeStyleName(row));
+    QQmlEngine engine;
+    MockMainController controller { MainWindowScene { .tabCount = TabCount, .activeTab = TabCount - 1 } };
+    contour::test::QmlMessageCapture warnings;
+    auto root = loadMainWindow(engine, controller, warnings, rowSetup(row));
+    showWindow(*root, 900);
+    QCoreApplication::processEvents();
+
+    auto const named = [&](char const* name) -> QQuickItem& {
+        auto* item = root->findChild<QQuickItem*>(QString::fromUtf8(name));
+        INFO("item: " << name);
+        REQUIRE(item != nullptr);
+        return *item;
+    };
+    auto const& clip = named("tabListClip");
+    auto const clipLeft = clip.mapToScene(QPointF(0, 0)).x();
+    auto const clipRight = clipLeft + clip.width();
+    auto shown = 0;
+    for (auto const* tab: tabDelegates(*root))
+    {
+        if (tab == nullptr || !tab->isVisible())
+            continue;
+        auto const left = tab->mapToScene(QPointF(0, 0)).x();
+        auto const right = left + tab->width();
+        if (right <= clipLeft || left >= clipRight)
+            continue; // wholly out of view
+        ++shown;
+        CAPTURE(tab->property("tabIndex").toInt(), left, right, clipLeft, clipRight);
+        // Never a sliver: a tab in view is in view whole.
+        CHECK(left >= clipLeft - 1);
+        CHECK(right <= clipRight + 1);
+        // ... and it says what it is.
+        CHECK(tab->property("labelMode").toString() == QStringLiteral("full"));
+        CHECK(part(*tab, QStringLiteral("tabLabel")).isVisible());
+    }
+    CHECK(shown > 1);
+    CHECK(shown < TabCount);
+    // Scrolled to the last tab, the tabs before it lie beyond the leading edge, which says so.
+    CHECK(named("tabOverflowBefore").isVisible());
+    CHECK_FALSE(named("tabOverflowAfter").isVisible());
 
     CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
 }
@@ -1183,10 +1238,16 @@ TEST_CASE("an icon-only pill renames in the open (offscreen)", "[contour][gui][q
     MockMainController controller { MainWindowScene { .tabCount = TabCount, .activeTab = TabCount - 1 } };
     contour::test::QmlMessageCapture warnings;
     auto root = loadMainWindow(engine, controller, warnings, rowSetup(ChromeStyle::MacOS));
-    showWindow(*root, 900);
-
-    auto const tabs = tabDelegates(*root);
-    auto* tab = tabs.back();
+    // Too narrow for even one labelled pill: the only width at which pills go icon-only. Narrowed until it
+    // is, since the band's other parts decide where that is.
+    QQuickItem* tab = nullptr;
+    for (auto const width: { 360, 320, 280, 240, 200, 160 })
+    {
+        showWindow(*root, width);
+        tab = tabDelegates(*root).back();
+        if (tab != nullptr && tab->property("iconOnly").toBool())
+            break;
+    }
     REQUIRE(tab != nullptr);
     REQUIRE(tab->property("iconOnly").toBool());
     // An icon-only pill has no room for a close button, active or not.
@@ -1244,7 +1305,7 @@ TEST_CASE("the Terminal row draws one cell-high tabs with glyph badges (offscree
           >= contour::config::MinimumTextContrast);
 
     auto const glyphs = std::array { QStringLiteral("•"), QStringLiteral("◑"), QStringLiteral("!"),
-                                     QStringLiteral("✓"), QStringLiteral("✕"), QStringLiteral("♪") };
+                                     QStringLiteral("✓"), QStringLiteral("✗"), QStringLiteral("♪") };
     static_assert(glyphs.size() == contour::test::DecorBadges.size());
     auto const well = colors.property("tabWellFill").value<QColor>();
     auto const bar = scheme.bySlot[static_cast<size_t>(SchemeSlot::Bar)];
@@ -1293,6 +1354,15 @@ TEST_CASE("the Terminal row sets the active tab apart where its fill is the bar'
     CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
 }
 
+namespace
+{
+/// The OS title of a window whose session has no title yet: the application's name alone.
+QString applicationOnlyTitle()
+{
+    return QString::fromStdString(contour::window::osWindowTitle({}, contour::window::ThisBuild));
+}
+} // namespace
+
 TEST_CASE("Main.qml remote chrome: a window attached to a host names it in its chip (offscreen)",
           "[contour][gui][qml][mainwindow][window][hosts]")
 {
@@ -1303,12 +1373,13 @@ TEST_CASE("Main.qml remote chrome: a window attached to a host names it in its c
         MockMainController controller;
         contour::test::QmlMessageCapture warnings;
         auto root = loadMainWindow(engine, controller, warnings);
-        CHECK(root->property("title").toString().isEmpty());
+        CHECK(root->property("title").toString() == applicationOnlyTitle());
 
         controller.rebindHost(QStringLiteral("home"));
-        CHECK(root->property("title").toString() == QStringLiteral("home"));
+        CHECK(root->property("title").toString()
+              == QString::fromStdString(contour::window::osWindowTitle("home", contour::window::ThisBuild)));
         controller.rebindHost({});
-        CHECK(root->property("title").toString().isEmpty());
+        CHECK(root->property("title").toString() == applicationOnlyTitle());
         CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
     }
 
@@ -1322,8 +1393,10 @@ TEST_CASE("Main.qml remote chrome: a window attached to a host names it in its c
         // The chip fits its room, and a window that has none yet fits nothing but the workspace.
         showWindow(*root);
 
-        // No session has a title yet, so the title is the host alone (remoteWindowTitle).
-        CHECK(root->property("title").toString() == QStringLiteral("home"));
+        // No session has a title yet, so the title is the host alone (remoteWindowTitle), then the
+        // application.
+        CHECK(root->property("title").toString()
+              == QString::fromStdString(contour::window::osWindowTitle("home", contour::window::ThisBuild)));
         // The chip replaces the strip's old host badge, and absorbs the host chip.
         CHECK(root->findChild<QQuickItem*>(QStringLiteral("hostBadge")) == nullptr);
         CHECK(root->findChild<QQuickItem*>(QStringLiteral("hostChip")) == nullptr);
@@ -1398,7 +1471,7 @@ TEST_CASE("Main.qml remote chrome: a window attached to a host names it in its c
         contour::test::QmlMessageCapture warnings;
         auto root = loadMainWindow(engine, controller, warnings);
 
-        CHECK(root->property("title").toString().isEmpty());
+        CHECK(root->property("title").toString() == applicationOnlyTitle());
         CHECK(root->findChild<QQuickItem*>(QStringLiteral("hostBadge")) == nullptr);
         // No daemon to name, and the tabs are the band's centre: no chip at all.
         CHECK(root->findChild<QQuickItem*>(QStringLiteral("workspaceChip")) == nullptr);
@@ -1500,6 +1573,73 @@ struct IndicatorLine
     return item.mapToScene(QPointF(item.width() / 2, item.height() / 2)).toPoint();
 }
 } // namespace
+
+TEST_CASE("Main.qml startup: no tab strip is built before the window's controller resolves (offscreen)",
+          "[contour][gui][qml][mainwindow][tabs]")
+{
+    using contour::config::TabPlacement;
+    // The band is decided from `win`, which Main.qml mints in Component.onCompleted. A band decided before
+    // that held "tabs" whatever the window would hold, so under asynchronous incubation (a QQuickWindow
+    // drives it in the app) its Loader began a TabStrip that the real band -- "title" for a lone tab,
+    // "breadcrumb" beside the sidebar -- threw away mid-incubation: "Cannot create delegate" and "Object or
+    // context destroyed during incubation", once per window. Until `win` resolves, the bars hold nothing.
+    struct Scene
+    {
+        char const* name;
+        int tabCount;
+        TabBarVisibility visibility;
+        TabPlacement placement;
+        char const* centre; // what the band holds once `win` resolves (MacOS row)
+    };
+    auto const scene =
+        GENERATE(Scene { "one tab", 1, TabBarVisibility::Multiple, TabPlacement::Top, "title" },
+                 Scene { "three tabs", 3, TabBarVisibility::Always, TabPlacement::Top, "tabs" },
+                 Scene { "sidebar", 3, TabBarVisibility::Always, TabPlacement::Sidebar, "chip+tabs" });
+    CAPTURE(scene.name);
+    QQmlEngine engine;
+    contour::test::IncubationDriver incubation;
+    engine.setIncubationController(&incubation);
+    MockMainController controller { MainWindowScene { .tabCount = scene.tabCount,
+                                                      .tabBarVisibility = scene.visibility } };
+    controller.setTabPlacement(scene.placement);
+    contour::test::QmlMessageCapture warnings;
+    auto root = loadMainWindow(engine, controller, warnings, rowSetup(ChromeStyle::MacOS));
+    incubation.settle();
+    QCoreApplication::processEvents();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+
+    auto const* titleBar = root->findChild<QObject*>(QStringLiteral("titleBar"));
+    auto const* tabsBar = root->findChild<QObject*>(QStringLiteral("tabsBar"));
+    REQUIRE(titleBar != nullptr);
+    REQUIRE(tabsBar != nullptr);
+    auto const stripShown = [&] {
+        incubation.settle();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        return root->findChild<QObject*>(QStringLiteral("tabStrip")) != nullptr;
+    };
+
+    // With `win` resolved, the band holds what the window does.
+    auto* const win = root->property("win").value<QObject*>();
+    REQUIRE(win != nullptr);
+    CHECK(titleBar->property("centre").toString() == QString::fromUtf8(scene.centre));
+    CHECK(stripShown() == QString::fromUtf8(scene.centre).endsWith(u"tabs"));
+
+    // Without it -- as at startup, before Component.onCompleted mints it -- both bars hold nothing.
+    root->setProperty("win", QVariant::fromValue<QObject*>(nullptr));
+    CHECK(titleBar->property("centre").toString() == QStringLiteral("empty"));
+    CHECK(tabsBar->property("centre").toString() == QStringLiteral("empty"));
+    CHECK_FALSE(stripShown());
+    root->setProperty("win", QVariant::fromValue(win));
+    CHECK(titleBar->property("centre").toString() == QString::fromUtf8(scene.centre));
+
+    for (auto const& message: warnings.messages())
+        UNSCOPED_INFO("QML warning: " << message.toStdString());
+    CHECK(warnings.count([](QString const& message) {
+        return message.contains(QStringLiteral("destroyed during incubation"))
+               || message.contains(QStringLiteral("Cannot create delegate"));
+    }) == 0);
+    CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
+}
 
 TEST_CASE("Main.qml location chip: a daemon window shows it in every band, the default daemon as `local` "
           "(offscreen)",
@@ -2024,6 +2164,28 @@ namespace
                                   static_cast<qsizetype>(row.openInNewWindow.bundledIcon.size()));
             !url.isEmpty() && !icons.contains(url.mid(3)))
             icons.append(url.mid(3));
+    // The find bar's buttons, by URL too.
+    for (auto const& icon: contour::config::FindBarButtonIcons)
+        if (auto const url =
+                QString::fromUtf8(icon.bundled.data(), static_cast<qsizetype>(icon.bundled.size()));
+            !icons.contains(url.mid(3)))
+            icons.append(url.mid(3));
+    // The Settings sidebar's rows and footer, by URL too.
+    for (auto const& row: contour::window::SettingsIconFaces)
+        if (auto const url =
+                QString::fromUtf8(row.icon.bundled.data(), static_cast<qsizetype>(row.icon.bundled.size()));
+            !icons.contains(url.mid(3)))
+            icons.append(url.mid(3));
+    // The pane header's actions, by URL too.
+    for (auto const& icon: contour::config::PaneHeaderActionIcons)
+        if (auto const url =
+                QString::fromUtf8(icon.bundled.data(), static_cast<qsizetype>(icon.bundled.size()));
+            !icons.contains(url.mid(3)))
+            icons.append(url.mid(3));
+    // A ticked check box's mark, by URL too.
+    icons.append(QString::fromUtf8(contour::config::CheckMarkIcon.bundled.data(),
+                                   static_cast<qsizetype>(contour::config::CheckMarkIcon.bundled.size()))
+                     .mid(3));
     // The secure-input lock names its icon in SecureInputLock.qml, not in a table.
     add("lock-symbolic");
     return icons;
@@ -2953,7 +3115,18 @@ TEST_CASE("a tab's icon square stands out from a tab filled in its own colour (o
         auto const drawn = icon.property("color").value<QColor>();
         INFO("icon " << drawn.name(QColor::HexArgb).toStdString() << " on "
                      << ground.name(QColor::HexArgb).toStdString());
-        CHECK(contrastOf(drawn, ground) >= contour::config::MinimumMarkContrast);
+        if (tab->property("colored").toBool() || tab->property("tabActive").toBool())
+            CHECK(contrastOf(drawn, ground) >= contour::config::MinimumMarkContrast);
+        else
+        {
+            // An inactive tab without a colour has a quiet square (UiStyleProvider::tabMarkPaint): a wash
+            // that recedes behind the label, never a solid black or white block, its initial still legible.
+            CHECK(drawn != ground);
+            CHECK(drawn != QColor(Qt::black));
+            CHECK(drawn != QColor(Qt::white));
+            CHECK(contrastOf(icon.property("initialInk").value<QColor>(), drawn)
+                  >= contour::config::MinimumTextContrast);
+        }
     }
 
     CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
@@ -4003,7 +4176,10 @@ TEST_CASE("the band paints the window's own fill (offscreen)", "[contour][gui][q
     QQmlEngine engine;
     MockMainController controller { MainWindowScene { .tabCount = 3 } };
     contour::test::QmlMessageCapture warnings;
-    auto root = loadMainWindow(engine, controller, warnings, rowSetup(ChromeStyle::Fluent));
+    // On a Windows that draws Mica: without the OS's word the row's band is already solid.
+    auto setup = rowSetup(ChromeStyle::Fluent);
+    setup.appearance.materials = contour::config::MaterialSupport::Supported;
+    auto root = loadMainWindow(engine, controller, warnings, setup);
     showWindow(*root);
     REQUIRE(bandBackgroundOf(*root).alpha() == 0);
 
@@ -4041,14 +4217,23 @@ TEST_CASE("the Fluent band is cleared over Mica, and tinted without it (offscree
         contour::test::QmlMessageCapture warnings;
         auto setup = rowSetup(ChromeStyle::Fluent);
         setup.accessibility.transparency = transparency;
+        setup.appearance.materials = contour::config::MaterialSupport::Supported;
         auto root = loadMainWindow(engine, controller, warnings, setup);
         showWindow(*root);
         CHECK(bandBackgroundOf(*root).alpha() == (reduced ? 255 : 0));
         CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
     }
+    // A host that never said it draws Mica (macOS, Linux, an unreadable Windows build): the tint.
+    QQmlEngine engine;
+    MockMainController controller { MainWindowScene { .tabCount = 3 } };
+    contour::test::QmlMessageCapture warnings;
+    auto root = loadMainWindow(engine, controller, warnings, rowSetup(ChromeStyle::Fluent));
+    showWindow(*root);
+    CHECK(bandBackgroundOf(*root).alpha() == 255);
+    CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
 }
 
-TEST_CASE("the Terminal row's band keeps the palette and one cell (offscreen)",
+TEST_CASE("the Terminal row's band is its scheme's bar and one cell (offscreen)",
           "[contour][gui][qml][mainwindow][band]")
 {
     QQmlEngine engine;
@@ -4057,7 +4242,16 @@ TEST_CASE("the Terminal row's band keeps the palette and one cell (offscreen)",
     auto root = loadMainWindow(engine, controller, warnings, rowSetup(ChromeStyle::Terminal));
     showWindow(*root);
     REQUIRE(controller.titleBandHeight() == 0);
-    CHECK(bandBackgroundOf(*root) == QGuiApplication::palette().color(QPalette::Window));
+    // The bar its inks are chosen against, not the Qt window colour (one palette per appearance).
+    auto* const style = &chromeStyleOf(engine);
+    auto bar = QColor {};
+    REQUIRE(QMetaObject::invokeMethod(style,
+                                      "bandFillColor",
+                                      Q_RETURN_ARG(QColor, bar),
+                                      Q_ARG(int, style->property("restingBandFill").toInt())));
+    CHECK(style->property("restingBandFill").toInt()
+          == static_cast<int>(contour::config::BandFill::SchemeBar));
+    CHECK(bandBackgroundOf(*root) == bar);
     CHECK(named(*root, QStringLiteral("titleBar")).height()
           == chromeStyleOf(engine).property("cellHeight").toReal());
     CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
@@ -4833,6 +5027,38 @@ TEST_CASE("Closing the palette over a dialog gives the dialog its focus back (of
     CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
 }
 
+TEST_CASE("Dismissing a window banner by its button gives the terminal the keyboard back (offscreen)",
+          "[contour][gui][qml][mainwindow][hosting]")
+{
+    QQmlEngine engine;
+    MainWindowPalette scene;
+    MockMainController controller { scene.scene() };
+    contour::test::QmlMessageCapture warnings;
+    auto root = loadMainWindow(engine, controller, warnings);
+    auto& window = activeMainWindow(*root);
+
+    controller.setHostingNotice(hostingNotice());
+    QCoreApplication::processEvents();
+    auto* bar = root->findChild<QQuickItem*>(QStringLiteral("hostingNoticeBar"));
+    auto const* content = root->findChild<QQuickItem*>(QStringLiteral("content"));
+    REQUIRE(bar != nullptr);
+    REQUIRE(content != nullptr);
+    auto* dismiss = bar->findChild<QQuickItem*>(QStringLiteral("bannerDismiss"));
+    REQUIRE(dismiss != nullptr);
+
+    // A click hands the button the keyboard; the banner then hides, taking the button with it.
+    dismiss->forceActiveFocus(Qt::MouseFocusReason);
+    QCoreApplication::processEvents();
+    REQUIRE(window.activeFocusItem() == dismiss);
+    REQUIRE(QMetaObject::invokeMethod(dismiss, "clicked"));
+    QCoreApplication::processEvents();
+
+    CHECK_FALSE(bar->isVisible());
+    CHECK(isWithin(window.activeFocusItem(), content));
+
+    CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
+}
+
 TEST_CASE("A picked command that opens a dialog keeps that dialog focused (offscreen)",
           "[contour][gui][qml][mainwindow][palette]")
 {
@@ -4923,10 +5149,10 @@ namespace
 
 } // namespace
 
-TEST_CASE("Main.qml notices: the toast sits in a band that holds it, else in the content (offscreen)",
+TEST_CASE("Main.qml notices: the toast sits in the content, below the band, never on it (offscreen)",
           "[contour][gui][qml][mainwindow][notices]")
 {
-    SECTION("the macOS row: in the title band")
+    SECTION("the macOS row: below the title band")
     {
         QQmlEngine engine;
         MockMainController controller;
@@ -4946,7 +5172,8 @@ TEST_CASE("Main.qml notices: the toast sits in a band that holds it, else in the
         auto const* toastText = toast->findChild<QQuickItem*>(QStringLiteral("toastText"));
         REQUIRE(toastText != nullptr);
         CHECK(toastText->property("textFormat").toInt() == Qt::PlainText);
-        CHECK(sceneRectOf(*titleBar).contains(sceneRectOf(*toast).center()));
+        CHECK_FALSE(sceneRectOf(*titleBar).intersects(sceneRectOf(*toast)));
+        CHECK(toast->property("host").toString() == "contentTop");
         auto const* style = engine.rootContext()->contextProperty("chromeStyle").value<QObject*>();
         REQUIRE(style != nullptr);
         CHECK(toast->height()
@@ -4975,7 +5202,7 @@ TEST_CASE("Main.qml notices: the toast sits in a band that holds it, else in the
         CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
     }
 
-    SECTION("the Fluent row with the strip hidden: the joined band stays, so in the band")
+    SECTION("the Fluent row with the strip hidden: the joined band stays, and the toast below it")
     {
         QQmlEngine engine;
         MockMainController controller;
@@ -4993,11 +5220,11 @@ TEST_CASE("Main.qml notices: the toast sits in a band that holds it, else in the
         REQUIRE(toast != nullptr);
         REQUIRE(titleBar != nullptr);
         CHECK(toast->property("shown").toBool());
-        CHECK(sceneRectOf(*titleBar).contains(sceneRectOf(*toast).center()));
+        CHECK_FALSE(sceneRectOf(*titleBar).intersects(sceneRectOf(*toast)));
         CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
     }
 
-    SECTION("the Terminal row: the one-row toast sits in the one-row bar")
+    SECTION("the Terminal row: the one-row toast sits below the one-row bar")
     {
         QQmlEngine engine;
         MockMainController controller;
@@ -5012,8 +5239,8 @@ TEST_CASE("Main.qml notices: the toast sits in a band that holds it, else in the
         REQUIRE(toast != nullptr);
         REQUIRE(titleBar != nullptr);
         CHECK(toast->property("shown").toBool());
-        CHECK(toast->property("host").toString() == "titleBand");
-        CHECK(sceneRectOf(*titleBar).contains(sceneRectOf(*toast).center()));
+        CHECK(toast->property("host").toString() == "contentTop");
+        CHECK_FALSE(sceneRectOf(*titleBar).intersects(sceneRectOf(*toast)));
         CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
     }
 

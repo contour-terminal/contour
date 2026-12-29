@@ -51,6 +51,7 @@
 #include <contour/window/TabLabel.hpp>
 #include <contour/window/TitleBandLayout.hpp>
 #include <contour/window/TitleBandSurface.hpp>
+#include <contour/window/TitleText.hpp>
 #include <contour/window/ToastPlacement.hpp>
 #include <contour/window/WindowActivation.hpp>
 #include <contour/window/WindowController.hpp>
@@ -82,6 +83,7 @@
 #include <ranges>
 #include <string_view>
 #include <tuple>
+#include <unordered_map>
 #include <utility>
 
 #include <vtworkspace/Pane.hpp>
@@ -109,6 +111,8 @@ class WindowController::SidebarHost final: public ISidebarHost
     {
         return _window._directorySource;
     }
+
+    [[nodiscard]] WorkspaceDirectory directory() const override { return _window.sidebarDirectory(); }
 
     [[nodiscard]] HostIdentity hostIdentity() const override
     {
@@ -739,8 +743,8 @@ QString WindowController::applicationVersion() const
 
 QString WindowController::windowTitle(QString const& sessionTitle) const
 {
-    return QString::fromStdString(
-        remoteWindowTitle(_manager.chromeLabelOf(_displayed), sessionTitle.toStdString()));
+    return QString::fromStdString(osWindowTitle(
+        remoteWindowTitle(_manager.chromeLabelOf(_displayed), sessionTitle.toStdString()), ThisBuild));
 }
 
 void WindowController::openTitleBarContextMenu()
@@ -1219,6 +1223,33 @@ session::TerminalSession* WindowController::sessionForDirectoryTab(DirectoryTab 
     return nullptr;
 }
 
+WorkspaceDirectory WindowController::sidebarDirectory() const
+{
+    auto directory = _directorySource != nullptr ? _directorySource->directory() : WorkspaceDirectory {};
+    auto const* const win = window();
+    if (win == nullptr)
+        return directory;
+    // One walk of the window's own tabs keys each strip label by the panes it holds, so a directory tab is
+    // named by a lookup of its panes rather than by a search of the window per pane.
+    auto stripTitles = std::unordered_map<uint64_t, std::string> {};
+    for (auto const row: std::views::iota(0, win->tabCount()))
+        if (auto const* const tab = win->tabAt(row); tab != nullptr)
+        {
+            auto const title = titleAtRow(row);
+            for (auto const session: tab->leafSessions())
+                stripTitles.emplace(_manager.paneKeyOf(session).value, title);
+        }
+    for (auto& workspace: directory.workspaces)
+        for (auto& tab: workspace.tabs)
+        {
+            auto const held = std::ranges::find_if(
+                tab.panes, [&](DirectoryPane const& pane) { return stripTitles.contains(pane.key.value); });
+            if (held != tab.panes.end())
+                tab.name = stripTitles.at(held->key.value);
+        }
+    return directory;
+}
+
 int WindowController::rowCount(QModelIndex const& parent) const
 {
     Q_UNUSED(parent);
@@ -1352,29 +1383,24 @@ QString WindowController::resolvedTabLabel(vtworkspace::Tab* tab,
     // title.
     auto const tabName = session != nullptr ? session->name().value_or(windowTitle) : windowTitle;
 
-    // Same precedence as vtworkspace::Tab::title(), templated rather than resolved (the strip expands
-    // {index}/{title} placeholders in the profile's tab label, so it needs the raw template). The "is this
-    // tab named after one of its panes?" decision is Tab's — read it, do not restate it, or the strip and the
-    // status line end up disagreeing about what a zoomed tab is called. A name is not a template: it shows as
-    // it is, as a workspace's does.
-    if (!tab->name().empty())
-        return QString::fromStdString(tab->name());
-    auto templ = std::string_view {};
-    if (tab->usesMultiplePanesLabel())
-        templ = vtworkspace::Tab::MultiplePanesLabel;
-    else if (session != nullptr)
-        templ = session->profile().tabLabel.value();
-    else
-        return QString::fromStdString(windowTitle);
-
-    auto expanded = expandTabLabel(
-        templ, TabLabelContext { .position = row + 1, .windowTitle = windowTitle, .tabName = tabName });
-    // A blank tab names nothing: a label that came out empty falls back to the process's name, else the
-    // shell's (a daemon-hosted pane's program never reaches this client; a saved host's name stands in for
-    // it). Asked only then, since the name costs a query of the process table.
-    if (expanded.empty() && session != nullptr)
-        expanded = blankTabName(*session);
-    return QString::fromStdString(expanded);
+    // What the tab is called is window::chromeTabTitle()'s to say -- the strip, the band's breadcrumb (which
+    // reads this role) and the sidebar's row (sidebarDirectory(), which asks this function) alike. A name
+    // is not a template: it shows as it is, as a workspace's does. A split tab is named after its focused
+    // pane, through the profile's template, as a single-pane tab is. The template is expanded only where no
+    // name wins, and the program asked only where the pane names nothing (a query of the process table; a
+    // daemon-hosted pane's program never reaches this client, and a saved host's name stands in for it).
+    auto const& name = tab->name();
+    auto pane = std::string {};
+    if (name.empty())
+        pane = session != nullptr
+                   ? expandTabLabel(session->profile().tabLabel.value(),
+                                    TabLabelContext {
+                                        .position = row + 1, .windowTitle = windowTitle, .tabName = tabName })
+                   : windowTitle;
+    auto const program =
+        name.empty() && pane.empty() && session != nullptr ? blankTabName(*session) : std::string {};
+    return QString::fromStdString(
+        std::string { chromeTabTitle({ .name = name, .pane = pane, .program = program }) });
 }
 
 // {{{ Tab-strip invokables — structural/session-lifetime ops delegate to the manager, tagged with
@@ -1622,11 +1648,7 @@ void WindowController::dropNodeInGap(int index, QString const& nodePayload)
 
 void WindowController::setTabSpans(QList<QRectF> const& tabs)
 {
-    // The call form: clang with libstdc++ 14 cannot pipe a view into ranges::to.
-    _tabSpans =
-        std::ranges::to<std::vector<TabSpan>>(tabs | std::views::transform([](QRectF const& tab) {
-                                                  return TabSpan { .left = tab.left(), .right = tab.right() };
-                                              }));
+    _tabSpans = tabSpansOf(tabs);
 }
 
 TabBarHitValue WindowController::tabBarHit(qreal x, QString const& nodePayload) const
@@ -2921,17 +2943,10 @@ bool WindowController::dressesTitleBand() const noexcept
            || platform::hostsTitleBandMaterial(framePolicy().shadow);
 }
 
-QString WindowController::toastHost(QString const& band,
-                                    QString const& edge,
-                                    int bandHeight,
-                                    int toastHeight) const
+QString WindowController::toastHost() const
 {
     auto const* const session = activeSession();
     return QString::fromUtf8(placeToastNamed(
-        band.toStdString(),
-        edge.toStdString(),
-        bandHeight,
-        toastHeight,
         session != nullptr ? session->cursorLine() : 0,
         session != nullptr && session->paneFooter() != PaneFooterKind::None ? PaneFooter::Shown
                                                                             : PaneFooter::Hidden));

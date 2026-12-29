@@ -15,6 +15,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 
 using namespace std;
 using namespace vtbackend;
@@ -2057,6 +2058,74 @@ TEST_CASE("InputGenerator.Wheel.ScrollMultiplier.repeats_cursor_keys", "[termina
         input.setMouseWheelScrollMultiplier(0);
         CHECK(input.generateMousePress(Modifiers {}, MouseButton::WheelUp, WheelPos, NoPixel, false));
         CHECK(escape(input.peek()) == "\\e[A");
+    }
+}
+
+// }}}
+
+// {{{ mouse reports
+
+namespace
+{
+/// Presses and releases the left button at row 3, column 4 (1-based), and drags it one column to the
+/// right in between, all at pixel 35;45.
+/// @param transport How the reports are encoded.
+/// @param modifiers The modifiers held during all three events.
+/// @return the three reports, one after another.
+std::string pressDragRelease(MouseTransport transport, Modifiers modifiers = {})
+{
+    constexpr auto Pos = CellLocation { .line = LineOffset(2), .column = ColumnOffset(3) };
+    constexpr auto DragPos = CellLocation { .line = LineOffset(2), .column = ColumnOffset(4) };
+    constexpr auto Pixel = PixelCoordinate { .x = PixelCoordinate::X { 35 }, .y = PixelCoordinate::Y { 45 } };
+
+    auto input = InputGenerator {};
+    input.setMouseProtocol(MouseProtocol::ButtonTracking, true);
+    input.setMouseTransport(transport);
+
+    // A press is reported where the pointer last was, so put it there first.
+    input.generateMouseMove(modifiers, Pos, Pixel, false);
+    input.generateMousePress(modifiers, MouseButton::Left, Pos, Pixel, false);
+    input.generateMouseMove(modifiers, DragPos, Pixel, false);
+    input.generateMouseRelease(modifiers, MouseButton::Left, DragPos, Pixel, false);
+    return escape(input.peek());
+}
+} // namespace
+
+TEST_CASE("InputGenerator.Mouse.SGR.release_names_the_button", "[terminal][input][mouse]")
+{
+    CHECK(pressDragRelease(MouseTransport::SGR) == "\\e[<0;4;3M\\e[<32;5;3M\\e[<0;5;3m");
+}
+
+TEST_CASE("InputGenerator.Mouse.SGRPixels.release_names_the_button", "[terminal][input][mouse]")
+{
+    // SGR-Pixels (1016) differs from SGR (1006) in its coordinates only.
+    CHECK(pressDragRelease(MouseTransport::SGRPixels) == "\\e[<0;35;45M\\e[<32;35;45M\\e[<0;35;45m");
+}
+
+TEST_CASE("InputGenerator.Mouse.URXVT.reports_press_drag_and_release", "[terminal][input][mouse]")
+{
+    // The button value is the one of the default encoding, offset included, written as a decimal number:
+    // 32 + 0 for the press, 32 + 32 for the drag, and 32 + 3 for the release of whichever button.
+    CHECK(pressDragRelease(MouseTransport::URXVT) == "\\e[32;4;3M\\e[64;5;3M\\e[35;5;3M");
+}
+
+TEST_CASE("InputGenerator.Mouse.modifiers", "[terminal][input][mouse]")
+{
+    // 4 is Shift, 8 is Meta (the Alt key) and 16 is Control. There is no bit for Super.
+    auto const expectations = std::array {
+        std::pair { Modifiers { Modifier::None }, 0 },
+        std::pair { Modifiers { Modifier::Shift }, 4 },
+        std::pair { Modifiers { Modifier::Alt }, 8 },
+        std::pair { Modifiers { Modifier::Control }, 16 },
+        std::pair { Modifiers { Modifier::Super }, 0 },
+        std::pair { Modifiers { Modifier::Shift } | Modifier::Alt | Modifier::Control, 28 },
+    };
+
+    for (auto const& [modifiers, bits]: expectations)
+    {
+        CAPTURE(bits);
+        CHECK(pressDragRelease(MouseTransport::SGR, modifiers)
+              == std::format("\\e[<{};4;3M\\e[<{};5;3M\\e[<{};5;3m", bits, 32 + bits, bits));
     }
 }
 

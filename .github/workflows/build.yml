@@ -551,7 +551,7 @@ jobs:
       uses: hendrikmuhs/ccache-action@v1.2
       with:
         key: "ccache-ubuntu2404-no-extensions"
-        max-size: 700M
+        max-size: 1300M
         save: ${{ github.ref == 'refs/heads/master' }}
         evict-old-files: job
     - name: "update APT database"
@@ -1093,6 +1093,7 @@ jobs:
           save: ${{ github.ref == 'refs/heads/master' }}
           evict-old-files: job
       - name: "Build environment"
+        id: build_env
         # Qt, the dependencies, vcpkg, tmux, fish and Rust; the action's own comments say why each.
         timeout-minutes: 45
         uses: ./.github/actions/macos-build-env
@@ -1112,6 +1113,23 @@ jobs:
             sleep 30
             configure
           }
+      # The configure above is where vcpkg installs. As in the `windows` job: saved before the build, only when
+      # they differ from what was restored, and pruned to one generation.
+      - name: "vcpkg: name the packages to keep"
+        id: vcpkg_packages
+        continue-on-error: true
+        shell: bash
+        run: >-
+          python3 scripts/vcpkg-package-cache.py --archives "$HOME/.cache/vcpkg/archives"
+          --installed out/macos-ci/vcpkg_installed --prefix "vcpkg-packages-$RUNNER_OS"
+      - name: "vcpkg: keep the packages"
+        if: ${{ steps.vcpkg_packages.outputs.key != '' && steps.vcpkg_packages.outputs.key != steps.build_env.outputs.vcpkg-packages-key && github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/vcpkg/archives
+          key: ${{ steps.vcpkg_packages.outputs.key }}
       - name: "Build"
         id: build
         run: cmake --build --preset macos-ci
@@ -1590,18 +1608,19 @@ jobs:
     name: "Windows"
     runs-on: windows-latest
     # A cold store -- the first master run, every PACE_VERSION bump, an evicted entry -- compiles all of
-    # the tree: 127.7 minutes on the first run. That plus room, rather than GitHub's 360-minute default.
-    timeout-minutes: 200
+    # the tree: 127.7 minutes on the first run. A new compiler on the runner image empties the cache of
+    # vcpkg's packages at the same time, and building them can take most of an hour more. Those plus room.
+    timeout-minutes: 300
     permissions:
       contents: read
       # vcpkg's binary cache is a NuGet feed on GitHub Packages.
-      packages: write
+      packages: read
     env:
       CMAKE_PRESET: "msvc-ci"
-      # Pull requests only read the cache. An upload that times out takes 100 seconds per package, and vcpkg
-      # waits for all of them, twice per job: over 40 minutes of the limit above when GitHub Packages did not
-      # answer. Master pushes and the merge queue fill the cache.
-      VCPKG_BINARY_SOURCES: "clear;nuget,GitHub,${{ github.event_name == 'pull_request' && 'read' || 'readwrite' }}"
+      # Read only, on master too. An upload that times out takes 100 seconds per package, and vcpkg waits for all
+      # of them: over 40 minutes of a job when GitHub Packages did not answer. This job keeps its packages in the
+      # Actions cache instead ("vcpkg: keep the packages"); `windows_package` still fills the feed.
+      VCPKG_BINARY_SOURCES: "clear;nuget,GitHub,read"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # The pinned lint tools (actionlint, typos) that `check_workflows` and `check_spelling` download from
@@ -1670,11 +1689,29 @@ jobs:
         env:
           REPOSITORY: ${{ github.event.repository.name }}
       - name: "Build environment"
+        id: build_env
         # Embedded dependencies, Qt, vcpkg, CMake, the MSVC environment and Rust; the action's own comments
         # say why each.
         uses: ./.github/actions/windows-build-env
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
+      # Saved before the build, so that a build that fails or runs out of time does not lose them, and only when they
+      # differ from what was restored. The prune job keeps one generation.
+      - name: "vcpkg: name the packages to keep"
+        id: vcpkg_packages
+        continue-on-error: true
+        shell: bash
+        run: >-
+          python scripts/vcpkg-package-cache.py --archives "$RUNNER_TEMP/vcpkg-packages"
+          --installed vcpkg_installed --prefix "vcpkg-packages-$RUNNER_OS"
+      - name: "vcpkg: keep the packages"
+        if: ${{ steps.vcpkg_packages.outputs.key != '' && steps.vcpkg_packages.outputs.key != steps.build_env.outputs.vcpkg-packages-key && github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/vcpkg-packages
+          key: ${{ steps.vcpkg_packages.outputs.key }}
       # cmake/CompileCache.cmake takes pace-cc only when its own two-second probe of the daemon succeeds, and
       # otherwise falls back to the uncached ccache of the runner image. So configure only once a compile has
       # been served (a cold pace-kv can take longer than two seconds to answer its first), and configure
@@ -1732,6 +1769,10 @@ jobs:
         env:
           VCPKG_ROOT: "${{ runner.workspace }}/vcpkg"
       - name: "Build"
+        # Well inside the job's limit: a job that runs out of time is cancelled and saves no compile cache, so the
+        # next one starts as cold and runs out of time too. This step fails instead, and the store of what
+        # was compiled is still saved below.
+        timeout-minutes: 180
         shell: pwsh
         run: |
           cmake --build --preset $env:CMAKE_PRESET
@@ -2831,9 +2872,9 @@ jobs:
         # budgets expire and the failure says nothing about memory. The Linux matrix runs them
         # natively and asserts they ran.
         #
-        # ~[guest]: the extension cases read the spawner guest from the build tree of the job that
-        # built them, which this artifact does not carry, and measure a command's teardown against its
-        # timeout. The Linux matrix runs them natively and asserts they ran.
+        # ~[guest]: the extension cases read their guests (the spawner, the daemon probe) from the build
+        # tree of the job that built them, which this artifact does not carry, and measure a command's
+        # teardown against its timeout. The Linux matrix runs them natively and asserts they ran.
         #
         # ~[vfork]: posix_spawn reports a failed exec through memory shared with its vfork'd child,
         # which valgrind runs as a fork; the spawn then succeeds, and the child exits 127.

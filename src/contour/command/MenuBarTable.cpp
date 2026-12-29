@@ -80,9 +80,10 @@ namespace
         return row.enabledWhen(hasWindow).inScope(ActionScope::Window);
     }
 
-    /// A row running @p action under @p title, acting on the application: it still runs with no window
-    /// focused, as after ⌘M, where a row of the default ActionScope::Window does nothing.
-    [[nodiscard]] Row appCommand(actions::Action const& action, std::string_view title)
+    /// A row running @p action under @p title (its catalogue title when empty), acting on the application: it
+    /// still runs with no window focused, as after ⌘M, where a row of the default ActionScope::Window does
+    /// nothing.
+    [[nodiscard]] Row appCommand(actions::Action const& action, std::string_view title = {})
     {
         return Table::command(action, title).inScope(ActionScope::Application);
     }
@@ -151,9 +152,9 @@ namespace
         static auto const rows = std::array {
             appCommand(ShowAbout {}, "About Contour").withRole(MenuItemRole::About),
             Table::separator(),
-            appCommand(OpenConfiguration {}, "Settings…").withRole(MenuItemRole::Preferences),
-            appCommand(OpenConfiguration { .target = ConfigurationTarget::Editor },
-                       "Open Configuration File"),
+            // Both titled by the catalogue (CommandPresentations), so the palette names them alike.
+            appCommand(OpenConfiguration {}).withRole(MenuItemRole::Preferences),
+            appCommand(OpenConfiguration { .target = ConfigurationTarget::Editor }),
             appCommand(ReloadConfig {}, "Reload Configuration"),
             appCommand(ResetConfig {}, "Reset Configuration"),
             Table::separator(),

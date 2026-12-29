@@ -1003,7 +1003,7 @@ class InputGenerator
     bool mouseTransportSGR(
         MouseEventType type, uint8_t button, uint8_t modifier, int x, int y, bool uiHandled);
 
-    bool mouseTransportURXVT(MouseEventType type, uint8_t button, uint8_t modifier, CellLocation pos);
+    bool mouseTransportURXVT(uint8_t button, uint8_t modifier, CellLocation pos);
 
     bool generateWin32KeyInput(uint32_t virtualKeyCode,
                                char32_t unicodeChar,

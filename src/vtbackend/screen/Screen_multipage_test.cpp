@@ -12,6 +12,7 @@
 
 #include <core/Escape.hpp>
 #include <core/Utils.hpp>
+#include <core/log/LogSink.hpp>
 #include <core/platform/testing/InMemoryFileSystem.hpp>
 
 #include <libunicode/convert.h>
@@ -71,6 +72,20 @@ TEST_CASE("MultiPage.NP_PP_navigation", "[screen]")
     mock.writeToScreen("\033[U"); // NP (default 1)
     CHECK(terminal.cursorPageIndex() == PageIndex(4));
 }
+
+#ifdef LIBTERMINAL_LOG_TRACE
+TEST_CASE("MultiPage.trace_names_the_page", "[screen]")
+{
+    auto mock = MockTerm { PageSize { LineCount(3), ColumnCount(5) } };
+    auto const capture = core::log::ScopedCapture { "vt.trace.sequence" };
+
+    mock.writeToScreen("\033[1U"); // NP 1
+    mock.writeToScreen("World");
+
+    INFO(capture.text());
+    CHECK(capture.contains("[page-2] text: (5 bytes, 5 cells): \"World\""));
+}
+#endif
 
 TEST_CASE("MultiPage.NP_PP_clamping", "[screen]")
 {

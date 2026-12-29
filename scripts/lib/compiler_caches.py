@@ -1,8 +1,8 @@
-"""The families of compiler-cache entries CI saves to the GitHub Actions cache, named once.
+"""The families of build-cache entries (compiler caches, vcpkg's packages) CI saves to the GitHub Actions cache, named once.
 
 Two scripts read this table: `prune-cache-generations.py`, which keeps the newest generation of each
 key and deletes the rest, and `check-workflows.py`, which requires every job that saves such an entry
-to be awaited by the job that prunes them. A new compiler cache is one more row here.
+to be awaited by the job that prunes them. A new cache is one more row here.
 See docs/internals/build-times.md ("The compiler cache").
 """
 
@@ -43,7 +43,16 @@ PACE_STORE = CacheFamily(
     generation=re.compile(r"^(?P<name>pace-store-.+)-\d+-\d+$"),
 )
 
-FAMILIES: tuple[CacheFamily, ...] = (CCACHE, PACE_STORE)
+VCPKG_PACKAGES = CacheFamily(
+    description="vcpkg package archives",
+    # Saved as `vcpkg-packages-<os>-<hash of the packages>`; scripts/vcpkg-package-cache.py makes the whole key, so
+    # the step's `with.key` is that script's output.
+    saver="actions/cache/save",
+    key_prefix="${{ steps.vcpkg_packages.outputs.key }}",
+    generation=re.compile(r"^(?P<name>vcpkg-packages-.+)-[0-9a-f]{64}$"),
+)
+
+FAMILIES: tuple[CacheFamily, ...] = (CCACHE, PACE_STORE, VCPKG_PACKAGES)
 
 
 def generation_name(key: str) -> str | None:

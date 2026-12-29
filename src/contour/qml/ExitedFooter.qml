@@ -154,7 +154,8 @@ Item {
             label: footer.takesReturn ? qsTr("%1 %2").arg(footer.session.footerActionLabel).arg(chromeStyle.restartGlyph)
                                       : (footer.session ? footer.session.footerActionLabel : "")
             accessibleName: footer.session ? footer.session.footerActionLabel : ""
-            fill: chromeStyle.accentColor
+            // The accent, shaded for white to read on it, under the one on-accent ink (config::onAccentPairOf).
+            fill: chromeStyle.paletteRevision < 0 ? "transparent" : chromeStyle.statusFill(chromeStyle.statusRunning)
             ink: chromeStyle.paletteRevision < 0 ? "transparent"
                  : chromeStyle.onStatusColor(chromeStyle.statusRunning)
             onClicked: if (footer.session) footer.session.runFooterAction()
@@ -191,7 +192,7 @@ Item {
     }
 
     // A footer button: its label in the tab type on a control-rounded fill, `size.footerButton` high. Under
-    // the pointer it lays the footer's wash (fill.3) once more over that fill (native rows); pressed, it shows its
+    // the pointer it lays the wash away from its label over that fill (native rows); pressed, it shows its
     // pressedFill instead, without the hover layer. Both resolve on the pane's own background, as the
     // header's actions do, and keep the label at 4.5:1 on every bundled scheme -- which a stronger fill
     // laid OVER Close's wash would not.
@@ -211,6 +212,10 @@ Item {
         property color fill
         /// The button's fill while pressed; its rest fill unless the host names a stronger one.
         property color pressedFill: fill
+        /// What it lays over its fill under the pointer: the wash away from its label (as KitButton's), so
+        /// the white on Run Again's accent keeps its 4.5:1 where the footer's own wash would lighten it.
+        readonly property color hoverWash: chromeStyle.paletteRevision < 0 ? "transparent"
+                                                                          : chromeStyle.contrastWash(button.ink)
 
         /// A left click, or the accessibility press action.
         signal clicked()
@@ -234,7 +239,7 @@ Item {
             radius: button.radius
             // Native rows only: the Terminal row's wash is an opaque bar colour, which would hide a
             // bracketed button's own fill (Restart's accent) and its ink with it.
-            color: buttonHover.hovered && !buttonTap.pressed && !footer.bracketed ? footer.washColor : "transparent"
+            color: buttonHover.hovered && !buttonTap.pressed && !footer.bracketed ? button.hoverWash : "transparent"
         }
 
         Text {

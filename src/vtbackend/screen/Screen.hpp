@@ -2181,7 +2181,7 @@ class Screen final: public SequenceHandler, public capabilities::StaticDatabase
 #endif
 
     /// Not captured: a constant.
-    std::string_view _name;
+    std::string _name; ///< Owned, as the names of most pages are built at run time.
 
     /// Controls whether DECCARA/DECRARA operate on the full rectangle (true) or stream (false).
     bool _rectangularAttributeMode = true;
