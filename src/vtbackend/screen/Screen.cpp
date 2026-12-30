@@ -3246,6 +3246,27 @@ namespace
     }
 
     auto constexpr OneCell = GridSize { .lines = LineCount(1), .columns = ColumnCount(1) };
+
+    /// Whether erasing any cell on this line for a sixel with @p hyperlink would leave it unchanged.
+    [[nodiscard]] bool isSixelErasedLine(Line const& line, HyperlinkId hyperlink) noexcept
+    {
+        if (line.isBlank())
+            return hyperlink == HyperlinkId {} && line.isBlankWithFillAttrs(GraphicsAttributes {});
+        if (hyperlink == HyperlinkId {})
+            return false;
+
+        auto const& cells = line.storage();
+        if (cells.imageFragments || cells.softGlyphs)
+            return false;
+        return std::ranges::all_of(cells.hyperlinks, [hyperlink](auto id) { return id == hyperlink; })
+               && std::ranges::all_of(cells.codepoints, [](auto codepoint) { return codepoint == 0; })
+               && std::ranges::all_of(cells.sgr,
+                                      [](auto const& attrs) { return attrs == GraphicsAttributes {}; })
+               && std::ranges::all_of(cells.widths, [](auto width) { return width == 1; })
+               && std::ranges::all_of(cells.scales, [](auto scale) { return scale == 1; })
+               && std::ranges::all_of(cells.textScaleExtras, [](auto extra) { return extra == 0; })
+               && std::ranges::all_of(cells.clusterSize, [](auto size) { return size == 0; });
+    }
 } // namespace
 
 struct Screen::SixelDrawing
@@ -3349,6 +3370,36 @@ void Screen::eraseSixelLine(SixelDrawing const& drawing, LineOffset imageLine, L
 {
     // The background is the cell's own, so whatever is behind the page shows there and a changed palette
     // applies: covering a cell is erasing it. Behind opaque pixels that would not be seen.
+    auto const& existing = std::as_const(_grid).lineAt(line);
+    auto const defaultBlank = existing.isBlankWithFillAttrs(GraphicsAttributes {});
+    if (existing.isBlank() && (defaultBlank || !drawing.raster))
+    {
+        // Only wholly covered cells change their rendition or receive the link. Partial cells have no image
+        // or text to erase. Drawn pixels get their link in drawSixelLine(). A non-default blank line is only
+        // handled here when there are no pixels, so opaque pixels still leave the rendition below intact.
+        if (defaultBlank && _cursor.hyperlink == HyperlinkId {})
+            return;
+        auto const cellSize = drawing.surface.cellSize;
+        auto const part = drawing.background.within(0, unbox<unsigned>(imageLine), cellSize);
+        if (part.coversCell(cellSize))
+        {
+            auto const count = std::min(unbox<unsigned>(drawing.surface.columns),
+                                        drawing.background.width / unbox<unsigned>(cellSize.width));
+            auto& cells = _grid.changingLineAt(line).materializedStorage();
+            auto const first = unbox<size_t>(drawing.surface.origin.column);
+            if (!defaultBlank)
+                std::ranges::fill(std::span { cells.sgr }.subspan(first, count), GraphicsAttributes {});
+            std::ranges::fill(std::span { cells.hyperlinks }.subspan(first, count), _cursor.hyperlink);
+            degradeShape(cells, LineShape::Mixed);
+            notePlaceholderRowChanged(line);
+        }
+        return;
+    }
+    // Empty bands may revisit the same lines repeatedly. Leave an already-erased line alone, including one
+    // whose cells have already received this image's hyperlink.
+    if (isSixelErasedLine(existing, _cursor.hyperlink))
+        return;
+
     for (auto const column: core::views::iotaAs<ColumnOffset>(*drawing.surface.columns))
     {
         auto const cellSize = drawing.surface.cellSize;

@@ -1052,6 +1052,28 @@ TEST_CASE("SixelParser.takeRows", "[sixel]")
     CHECK(wrong == 0);
 }
 
+TEST_CASE("SixelParser.takeRows clears removed pixels and keeps the remaining band", "[sixel]")
+{
+    auto constexpr Cell = ImageSize { Width(4), Height(8) };
+    auto ib = rawBuilder(ImageSize { Width(4), Height(24) });
+    auto parser = SixelParser { ib };
+    parser.parseFragment("\"1;1#1;2;100;0;0#1~-~-");
+
+    auto const first = ib.takeRows({}, Cell);
+    REQUIRE(first.has_value());
+    CHECK(ib.at({ .line = LineOffset(0), .column = ColumnOffset(0) }).rgb() == RGBColor { 255, 0, 0 });
+    CHECK(ib.at({ .line = LineOffset(4), .column = ColumnOffset(0) }) == Unpainted);
+
+    // Taking the retained rows leaves allocated storage behind. Subsequent empty bands must not expose
+    // pixels from the earlier piece.
+    parser.parseFragment("--");
+    REQUIRE(ib.takeRows({}, Cell).has_value());
+    CHECK(ib.at({ .line = LineOffset(0), .column = ColumnOffset(0) }) == Unpainted);
+    parser.parseFragment("?~");
+    CHECK(ib.at({ .line = LineOffset(0), .column = ColumnOffset(0) }) == Unpainted);
+    CHECK(ib.at({ .line = LineOffset(0), .column = ColumnOffset(1) }).rgb() == RGBColor { 255, 0, 0 });
+}
+
 TEST_CASE("SixelParser.bands_past_the_maximum_height_are_ignored", "[sixel]")
 {
     // With nobody to take what is complete, they once overwrote the last band that fits.

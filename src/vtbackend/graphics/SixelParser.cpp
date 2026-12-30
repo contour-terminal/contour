@@ -864,9 +864,14 @@ std::optional<SixelPiece> SixelImageBuilder::takeRows(SixelBackground const& bac
 
     // The storage stays as it is, so that painting on goes as fast as before.
     auto const rowBytes = static_cast<size_t>(_stride) * 4;
-    auto const moved = std::min(rows, _allocatedHeight);
-    std::ranges::copy(std::span { _buffer }.subspan(moved * rowBytes), _buffer.begin());
-    std::ranges::fill(std::span { _buffer }.last(moved * rowBytes), uint8_t { 0 });
+    // Rows below the painted extent are already clear. In particular, a run of empty bands must not
+    // copy and clear the whole canvas each time the receiver takes a piece.
+    auto const paintedRows = std::min(_paintedBottom, _allocatedHeight);
+    auto const removed = std::min(rows, paintedRows);
+    auto const retained = paintedRows - removed;
+    auto const pixels = std::span { _buffer };
+    std::ranges::copy(pixels.subspan(removed * rowBytes, retained * rowBytes), pixels.begin());
+    std::ranges::fill(pixels.subspan(retained * rowBytes, removed * rowBytes), uint8_t { 0 });
 
     _paintedBottom = less(_paintedBottom, rows);
     _bandTop = LineOffset::cast_from(less(_bandTop.as<unsigned>(), rows));

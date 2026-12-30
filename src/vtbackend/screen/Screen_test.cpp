@@ -21,6 +21,7 @@
 
 #include <array>
 #include <charconv>
+#include <chrono>
 #include <cstddef>
 #include <format>
 #include <ranges>
@@ -35,6 +36,29 @@ using namespace vtbackend;
 using namespace vtbackend::test;
 using namespace std;
 using namespace std::literals::chrono_literals;
+
+TEST_CASE("Sixel.Graphics New Lines after a tall band", "[.][sixel][benchmark]")
+{
+    auto const newlines = GENERATE(0, 100, 1000);
+    auto const withHyperlink = GENERATE(false, true);
+    auto const withBackgroundColor = GENERATE(false, true);
+    auto mock = MockTerm { PageSize { LineCount(108), ColumnCount(384) }, LineCount(1000) };
+    mock.terminal.setCellPixelSize(ImageSize { Width(10), Height(20) });
+    mock.terminal.setImageCanvasCeiling(ImageSize { Width(3840), Height(2160) });
+    if (withHyperlink)
+        mock.writeToScreen("\033]8;;https://example.org\033\\");
+    if (withBackgroundColor)
+        mock.writeToScreen("\033[41m");
+
+    auto const start = std::chrono::steady_clock::now();
+    mock.writeToScreen("\033P0;0;0q\"9999;1#1;2;100;0;0!99999~" + std::string(newlines, '-') + "\033\\");
+    auto const elapsed = std::chrono::steady_clock::now() - start;
+    WARN(std::format("{} newlines, hyperlink {}, colored background {}: {}",
+                     newlines,
+                     withHyperlink,
+                     withBackgroundColor,
+                     std::chrono::duration_cast<std::chrono::milliseconds>(elapsed)));
+}
 
 // NOLINTBEGIN(misc-const-correctness,readability-function-cognitive-complexity)
 
@@ -5533,6 +5557,51 @@ TEST_CASE("Sixel.a_background_erases_in_the_default_rendition", "[screen][sixel]
     mock.terminal.setCellPixelSize(ImageSize { Width(10), Height(20) });
     auto& screen = mock.terminal.primaryScreen();
 
+    SECTION("a blank default line stays unmaterialized")
+    {
+        REQUIRE(
+            std::as_const(screen.grid()).lineAt(LineOffset(0)).isBlankWithFillAttrs(GraphicsAttributes {}));
+        mock.writeToScreen("\033P9;0q\"1;1;20;20?\033\\");
+        CHECK(std::as_const(screen.grid()).lineAt(LineOffset(0)).isBlankWithFillAttrs(GraphicsAttributes {}));
+    }
+    SECTION("a blank line receives the image's hyperlink")
+    {
+        REQUIRE(
+            std::as_const(screen.grid()).lineAt(LineOffset(0)).isBlankWithFillAttrs(GraphicsAttributes {}));
+        mock.writeToScreen("\033]8;;http://example.org\033\\\033P9;0q\"1;1;20;20?\033\\");
+        CHECK(screen.at(LineOffset(0), ColumnOffset(0)).hyperlink() != HyperlinkId {});
+    }
+    SECTION("text with the image's hyperlink is still erased")
+    {
+        mock.writeToScreen("\033]8;;http://example.org\033\\A\033[H\033P9;0q\"1;1;20;20?\033\\");
+        auto const erased = screen.at(LineOffset(0), ColumnOffset(0));
+        CHECK(erased.empty());
+        CHECK(erased.hyperlink() != HyperlinkId {});
+    }
+    SECTION("a hyperlink covers only whole cells of the background")
+    {
+        mock.writeToScreen("\033[1;2H\033]8;;http://example.org\033\\\033P9;0q\"1;1;15;20?\033\\");
+        CHECK(screen.at(LineOffset(0), ColumnOffset(0)).hyperlink() == HyperlinkId {});
+        CHECK(screen.at(LineOffset(0), ColumnOffset(1)).hyperlink() != HyperlinkId {});
+        CHECK(screen.at(LineOffset(0), ColumnOffset(2)).hyperlink() == HyperlinkId {});
+    }
+    SECTION("partial coverage preserves the rendition of the rest of a colored blank line")
+    {
+        mock.writeToScreen("\033[41m\033[2J\033[H\033]8;;http://example.org\033\\"
+                           "\033P9;0q\"1;1;15;20?\033\\");
+        CHECK(screen.at(LineOffset(0), ColumnOffset(0)).graphicsAttributes() == GraphicsAttributes {});
+        CHECK(screen.at(LineOffset(0), ColumnOffset(0)).hyperlink() != HyperlinkId {});
+        CHECK(screen.at(LineOffset(0), ColumnOffset(1)).backgroundColor() == IndexedColor::Red);
+        CHECK(screen.at(LineOffset(0), ColumnOffset(1)).hyperlink() == HyperlinkId {});
+    }
+    SECTION("opaque pixels leave the rendition below a colored blank cell")
+    {
+        mock.writeToScreen("\033[41m\033[2J\033[H"
+                           "\033P9;0q\"1;1;10;20#1;2;100;0;0#1!10~-!10~-!10~-!10~\033\\");
+        auto const cell = screen.at(LineOffset(0), ColumnOffset(0));
+        REQUIRE(cell.imageFragment());
+        CHECK(cell.backgroundColor() == IndexedColor::Red);
+    }
     SECTION("rows scrolled in with a background color")
     {
         mock.writeToScreen("\033[41m\033[3;1H\033P9;0q\"1;1;20;20#1~-~-~-~-?\033\\");
@@ -5553,6 +5622,32 @@ TEST_CASE("Sixel.a_background_erases_in_the_default_rendition", "[screen][sixel]
     {
         mock.writeToScreen("\033[?5hAB\033[H\033P9;0q\"1;1;20;20?\033\\");
         CHECK(screen.at(LineOffset(0), ColumnOffset(0)).graphicsAttributes() == GraphicsAttributes {});
+    }
+}
+
+TEST_CASE("Sixel.scrolled background keeps its hyperlink and rendition in history", "[screen][sixel]")
+{
+    auto mock = MockTerm { PageSize { LineCount(3), ColumnCount(6) }, LineCount(100) };
+    mock.terminal.setCellPixelSize(ImageSize { Width(10), Height(20) });
+    mock.terminal.setImageCanvasCeiling(ImageSize { Width(60), Height(60) });
+    auto& screen = mock.terminal.primaryScreen();
+    mock.writeToScreen("\033[41m\033]8;;http://example.org\033\\");
+    auto const hyperlink = screen.cursor().hyperlink;
+    REQUIRE(hyperlink != HyperlinkId {});
+
+    // Each tall band fills the canvas, so the empty bands are placed in separate pieces. Their background
+    // covers two columns; the remaining columns keep the red rendition of the rows scrolled in.
+    mock.writeToScreen("\033P9;0q\"9999;1;20;20?------\033\\");
+    REQUIRE(screen.historyLineCount() >= LineCount(2));
+    for (auto const line: { LineOffset(-1), LineOffset(-2) })
+    {
+        auto const covered = screen.at(line, ColumnOffset(0));
+        auto const outside = screen.at(line, ColumnOffset(2));
+        CHECK(covered.empty());
+        CHECK(covered.hyperlink() == hyperlink);
+        CHECK(covered.graphicsAttributes() == GraphicsAttributes {});
+        CHECK(outside.hyperlink() == HyperlinkId {});
+        CHECK(outside.backgroundColor() == IndexedColor::Red);
     }
 }
 
