@@ -23,6 +23,7 @@ add_library(contour_config STATIC
     ConfigEnumInfo.hpp
     ConfigEnumReader.hpp
     ConfigReader.hpp
+    ConfigSaveSettler.cpp ConfigSaveSettler.hpp
     ControlsStyle.hpp
     DaemonExtensionConfig.cpp DaemonExtensionConfig.hpp
     DefaultBindings.cpp DefaultBindings.hpp

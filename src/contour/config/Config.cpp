@@ -167,12 +167,13 @@ namespace
                                 vtbackend::ScrollbarMarkSource::Commands,
                                 vtbackend::ScrollbarMarkSource::Running,
                                 vtbackend::ScrollbarMarkSource::UserMarks },
+            .liveConfig = false,
         },
         EditionDefaults {
             .edition = DefaultsEdition::Native2026,
             .fontFamily = Native2026FontFamily,
             .fontSize = Native2026FontSize,
-            .terminalSize = { .lines = vtbackend::LineCount(30), .columns = vtbackend::ColumnCount(100) },
+            .terminalSize = { .lines = vtbackend::LineCount(30), .columns = vtbackend::ColumnCount(120) },
             .margins = { .horizontal = HorizontalMargin { 8u }, .vertical = VerticalMargin { 6u } },
             .statusLine = Native2026IndicatorTemplate,
             .linkDecoration = vtbackend::LinkDecorationMode::Modifier,
@@ -184,7 +185,9 @@ namespace
             .darkColorScheme = "contour-dark",
             .lightColorScheme = "contour-light",
             .tabBarVisibility = TabBarVisibility::Always,
-            .sidebarVisibility = SidebarVisibility::Shown,
+            // Closed at first, although the tabs live in it: a first window with one shell needs no list of
+            // workspaces, and while the sidebar is hidden the title band holds the tabs.
+            .sidebarVisibility = SidebarVisibility::Hidden,
             .tabPlacement = TabPlacement::Sidebar,
             .theme = GuiTheme::Terminal,
             .chromeDensity = ChromeDensity::Comfortable,
@@ -196,6 +199,7 @@ namespace
             .scrollBarMarks = { vtbackend::ScrollbarMarkSource::Failures,
                                 vtbackend::ScrollbarMarkSource::Running,
                                 vtbackend::ScrollbarMarkSource::SearchMatches },
+            .liveConfig = true,
         },
     };
 
