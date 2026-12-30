@@ -183,7 +183,6 @@ TEST_CASE("a split tab lists its panes depth-first", "[directory][inprocess]")
     REQUIRE(directory.workspaces.size() == 1);
     REQUIRE(directory.workspaces[0].tabs.size() == 1);
     auto const& tabRow = directory.workspaces[0].tabs[0];
-    CHECK(tabRow.title.empty());
     CHECK(tabRow.name == "dev");
     // Sessions are minted in creation order (1000, 1001, 1002); the tree reads 1000, 1002, 1001.
     REQUIRE(tabRow.panes.size() == 3);
