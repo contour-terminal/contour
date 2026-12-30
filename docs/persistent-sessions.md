@@ -1,13 +1,16 @@
 # Persistent sessions (daemon mode)
 
-!!! warning "Experimental"
-    Daemon mode is new in 0.7.0 and still settling. It is built into every Contour and covered by
-    the test suite, but its command-line flags and its wire protocol may change between releases.
-
 Contour already gives you tabs and split panes inside one window. Daemon mode is different: it
 moves your sessions into a **background process**, so they survive the window that shows them.
 Close the window, reattach later, or attach from another machine — the shells keep running
 either way.
+
+This is the default since 0.9.0: a plain `contour` shows sessions the daemon hosts, starting one when none
+runs. To keep sessions in the window's own process instead, put this into `contour.yml`:
+
+```yaml
+daemon: { mode: in_process }
+```
 
 **Terms.** The *daemon* is the background process. A *workspace* is what it holds: a set of tabs, each an
 arrangement of panes. A *window* is an operating-system window of the Contour GUI, which shows one
@@ -27,26 +30,31 @@ tmux's own protocol in both directions — so it interoperates with tmux rather 
 ## Quick start
 
 ```sh
-contour client
+contour
 ```
 
-That is the whole thing. `contour client` looks for a daemon, **starts one if none is running**,
+That is the whole thing. `contour` looks for a daemon, **starts one if none is running**,
 and opens a window showing its sessions. Close the window and the shells stay alive; run
-`contour client` again to pick them back up — with their scrollback, so you can scroll back through
-what the session did while nothing was watching.
+`contour` again to pick them back up — with their scrollback, so you can scroll back through
+what the session did while nothing was watching. If no daemon can be had, the window runs its shells
+itself and says so; see [Hosting from a plain `contour`](#hosting-from-a-plain-contour).
+
+[`contour client`](#contour-client-options) attaches whatever `daemon.mode` says, and fails rather than
+falling back. Use it to choose what to attach to: another daemon by name or socket, a remote machine, or a
+tmux server.
 
 To manage the daemon yourself, start it first:
 
 ```sh
 contour daemon &      # runs in the FOREGROUND; background it or use a service manager
-contour client        # attaches to the daemon you started
+contour               # attaches to the daemon you started
 ```
 
 The distinction matters, because the two daemons have different lifetimes:
 
 | How it started | When it exits |
 | --- | --- |
-| Auto-started by `contour client` | **10 seconds after it has no sessions and no clients** — it belongs to the clients that needed it, so nothing is left behind |
+| Auto-started by `contour` or `contour client` | **10 seconds after it has no sessions and no clients** — it belongs to the clients that needed it, so nothing is left behind |
 | Started by you (`contour daemon`) | Never on its own. It keeps serving with zero sessions, ready for the next client |
 | Started by the OS (`contour daemon-service`) | Never on its own, see [Starting the daemon at login](#starting-the-daemon-at-login) |
 
@@ -61,7 +69,7 @@ that started it:
 | --- | --- |
 | `persistent` (default for `contour daemon`) | never on its own |
 | `exit-with-last-session` | once its last hosted session is gone (tmux spells this `exit-empty`) |
-| `exit-when-idle` (what `contour client` starts on demand) | 10 seconds after it has no session and no client |
+| `exit-when-idle` (what `contour` and `contour client` start on demand) | 10 seconds after it has no session and no client |
 
 `--exit-with-last-session` is kept as an alias for `--lifecycle=exit-with-last-session`. Stating
 both is an error only when they differ. A status probe (`contour daemon status`) is not a client and
@@ -69,7 +77,7 @@ never keeps an idle daemon alive.
 
 !!! note "`contour daemon` does not detach by itself"
     It runs in the foreground and logs to standard error, which is what you want under a service
-    manager or in a container. Background it with `&`, or let `contour client` start it for you.
+    manager or in a container. Background it with `&`, or let `contour` start it for you.
 
 ## Detaching versus ending a session
 
@@ -78,7 +86,7 @@ Which one you get depends on *what* you close:
 
 | What you close | What happens to the shell |
 | --- | --- |
-| The window (its close button, or quitting Contour) | **Detach.** It keeps running; the next `contour client` shows it again |
+| The window (its close button, or quitting Contour) | **Detach.** It keeps running; the next `contour` shows it again |
 | A **pane** — *Close Pane* in the right-click menu, or the `ClosePane` action | **Ends.** That session is closed on the daemon and does not come back |
 | A **tab** — its ✕, or the `CloseTab` action | **Ends**, together with every pane in it |
 | Typing `exit` in the shell | **Ends**, as always — the shell decided |
@@ -162,8 +170,7 @@ owned by you, and must not be world-accessible. Group access is permitted, match
 
 ## Hosting from a plain `contour`
 
-The thin client is the default: a plain `contour` shows sessions that a daemon hosts, starting that
-daemon when none runs. `contour client` always attaches; a plain `contour` decides by `daemon.mode` in
+`contour client` always attaches; a plain `contour` decides by `daemon.mode` in
 the configuration, or by `--daemon-mode` on its command line:
 
 | Mode | Where the sessions run |
@@ -561,9 +568,9 @@ you pass `--yes`. `logs` shows the file the daemon reports as its log; if none i
 to the default `SOCKET.log` beside the socket, and says so.
 
 A daemon started from a terminal also stops on `SIGINT` or `SIGTERM` — <kbd>Ctrl</kbd>+<kbd>C</kbd>
-if it is in the foreground, or `kill <pid>`. On Windows, a console-control event does the same. A
-daemon that predates `contour daemon stop` answers that it does not support it; stop it where it
-runs, or end its process.
+if it is in the foreground, or `kill <pid>`. On Windows, a console-control event does the same.
+`contour daemon stop` cannot reach a daemon of 0.8.0 or earlier; see
+[Daemons from before 0.9.0](#daemons-from-before-090).
 
 For a service-managed daemon, prefer `contour daemon-service stop`, which lets the service manager
 know it was stopped on purpose rather than restarting it.
@@ -806,10 +813,12 @@ is Windows' Restart Manager, which closes and reopens a running Contour GUI. It 
 silent install it left a daemon, and its console host, running.
 
 The two **negotiate a protocol version** when they connect: each states the range of
-versions it speaks, and they agree on the newest one both know. Every release speaks the protocols of
-at least the previous two releases, so a client from a newer release attaches to an older daemon —
-and an older client to a newer daemon — as long as the two are within that window. Features the older
-side does not know are simply not used on that connection.
+versions it speaks, and they agree on the newest one both know. This begins with 0.9.0: from there on,
+every release speaks the protocols of at least the previous two releases, counting none before 0.9.0, so a
+client from a newer release attaches to an older daemon — and an older client to a newer daemon — as long
+as the two are within that window. Features the older side does not know are simply not used on that
+connection. A daemon of 0.8.0 or 0.7.0 is outside it: a newer client cannot attach to it, see
+[Daemons from before 0.9.0](#daemons-from-before-090).
 
 When the daemon's release differs from the client's, the window shows a quiet chip, for instance
 `daemon 0.8.1 is older than this client`. For a local daemon that supports it, clicking it offers
@@ -890,24 +899,31 @@ A few things to know:
   your panes are never restarted.
 - The daemon keeps its workspace snapshot current, as always; it is the safety net if everything else fails.
 
-Outside the window, or against a daemon from Contour 0.7.0 or another release before version
-negotiation, the client is refused, and it tells you both sides' versions:
+### Daemons from before 0.9.0
+
+A client and a daemon with no protocol version in common refuse each other. That is the case for a daemon of
+0.8.0 or 0.7.0 still running after you upgrade, and the refusal tells you both sides' versions:
 
 ```text
-the daemon speaks protocol 3, from a release before version negotiation; this client speaks 4-4
+the daemon speaks protocol 2, from a release before version negotiation; this client speaks 5-5
 ```
+
+A plain `contour` then runs the window's shells itself and says so; `contour client` fails.
 
 A wrong token is reported as such instead (`wrong token or insufficient rights`): the refusal names
-the daemon's versions either way, so a probe learns nothing more from it. To move past a version
-refusal, stop the daemon and let it start again:
+the daemon's versions either way, so a probe learns nothing more from it.
+
+`contour daemon stop` of the new release cannot reach such a daemon either. End it where it runs, then start
+Contour again, which starts a matching daemon:
 
 ```sh
-contour daemon stop
-contour client                        # starts a matching daemon
+contour daemon-service stop           # if it runs as your service
+ps ax | grep 'contour daemon'         # otherwise, on Linux, macOS and BSD: find its process id ...
+kill <pid>                            # ... and end that process
 ```
 
-Remember that this ends the sessions it was hosting. An auto-started daemon rarely has the problem,
-since it exits 10 seconds after its last session and client are gone.
+On Windows, end the `contour.exe` process that runs `daemon` in Task Manager. Either way this ends the
+sessions it was hosting.
 
 ## Current limitations
 
