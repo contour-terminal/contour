@@ -154,7 +154,7 @@ contour daemon status         # version, uptime, sessions and clients of the run
 ```
 
 The daemon runs as a managed user service (systemd, launchd or Task Scheduler), survives an
-upgrade, and negotiates its protocol version with each client, so releases can be mixed. If it
+upgrade, and negotiates its protocol version with each client, so releases from 0.9.0 on can be mixed. If it
 cannot be reached, Contour falls back to running the window's shells itself and says so.
 
 Contour also speaks tmux's control-mode protocol in both directions: tmux-aware tooling — and the

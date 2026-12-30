@@ -1305,7 +1305,7 @@ Their wire values start at 5: 0 to 4 named the retired intents of a connection t
 workspaces, whose workspace field was a list, and are never reused, so that no daemon takes one of these for
 one of those. A value no intent names, a retired one among them, is read as `Default`. A daemon that predates
 them still reads each as its old default and the workspace as the list's length, so a `Select` or `Resume`
-naming a workspace ends there in a generic protocol error; daemon mode is experimental.
+naming a workspace ends there in a generic protocol error.
 
 A `ClientHello` may state a `workingDirectory` (`contour working-directory DIR`, the first connection
 only): an absolute directory the session the attach creates starts in, laid over the profile's shell
