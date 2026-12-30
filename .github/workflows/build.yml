@@ -2121,7 +2121,7 @@ jobs:
             # From the latest release (an old versioned folder): the folder becomes Contour, and the daemon task
             # is repaired by `daemon-service start`, with no daemon running (a GUI start repairs it only while
             # one is served).
-            @{ Log = 'msi-from-release'; From = $released[0].FullName; To = $candidate; Extra = @('-ServiceLabel', 'msi-check') }
+            @{ Log = 'msi-from-release'; From = $released[0].FullName; To = $candidate; Extra = @('-ServiceName', 'msi-check') }
             # From a custom folder, kept by the upgrade; a daemon started by hand from the earlier install
             # lives through it, now on its staged copy.
             # (and repaired there: the folder, PATH and recorded InstallRoot stay, and the relocator names the folder)
