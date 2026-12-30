@@ -210,7 +210,6 @@ namespace
             }
         }
 
-      protected:
         bool eventFilter(QObject* watched, QEvent* event) override
         {
             if (event->type() == QEvent::PlatformSurface)

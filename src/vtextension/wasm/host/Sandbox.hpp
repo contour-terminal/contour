@@ -145,6 +145,7 @@ class NullSandbox final: public ISandbox
 /// @param descriptors The handles the host keeps using.
 /// @param code How its engine runs a module's code: whether it still makes memory executable.
 /// @return The sandbox; never null.
-[[nodiscard]] std::unique_ptr<ISandbox> makeSystemSandbox(SandboxDescriptors descriptors, GuestCode code);
+[[nodiscard]] std::unique_ptr<ISandbox> makeSystemSandbox(SandboxDescriptors const& descriptors,
+                                                          GuestCode code);
 
 } // namespace vtextension::wasm::host

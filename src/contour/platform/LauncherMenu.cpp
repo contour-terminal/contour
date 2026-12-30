@@ -6,8 +6,6 @@ namespace contour::platform
 
 #ifdef __APPLE__
 [[nodiscard]] std::unique_ptr<LauncherMenu> makeDockMenu(LauncherRun const& run);
-#elifdef _WIN32
-[[nodiscard]] std::unique_ptr<LauncherMenu> makeJumpList(std::string const& programPath);
 #endif
 
 std::unique_ptr<LauncherMenu> makeLauncherMenu([[maybe_unused]] std::string const& programPath,

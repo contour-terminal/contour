@@ -106,7 +106,7 @@ namespace
     /// Not constexpr: where Wasmtime is a DLL (a system Wasmtime on Windows), its functions are
     /// `__declspec(dllimport)`, and the address of one is not a constant expression. The table is
     /// initialized before main() all the same, and featureSettersMatchTheTable() checks it at run time.
-    auto const featureSetters = std::to_array<FeatureSetterRow>({
+    std::array<FeatureSetterRow, 22> const featureSetters { {
         { .feature = EngineFeature::BulkMemory, .setter = &wasmtime_config_wasm_bulk_memory_set },
         { .feature = EngineFeature::MultiValue, .setter = &wasmtime_config_wasm_multi_value_set },
         { .feature = EngineFeature::ReferenceTypes, .setter = &wasmtime_config_wasm_reference_types_set },
@@ -135,7 +135,7 @@ namespace
           .setter = &wasmtime_config_wasm_component_model_async_stackful_set },
         { .feature = EngineFeature::ComponentModelMap,
           .setter = &wasmtime_config_wasm_component_model_map_set },
-    });
+    } };
 
     /// @return Whether featureSetters holds exactly the configurable features of EngineFeatures, each
     ///         once, in the table's order, each with a switch.

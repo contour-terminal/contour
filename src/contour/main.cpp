@@ -47,8 +47,6 @@
     #include <algorithm>
     #include <array>
     #include <iostream>
-    #include <span>
-    #include <vector>
 
     #include <Windows.h>
     #include <fcntl.h>
@@ -61,16 +59,16 @@ using namespace std;
 namespace
 {
 #ifdef _WIN32
-bool is_a_console(HANDLE h)
+bool isAConsole(HANDLE h)
 {
     auto modeDummy = DWORD { 0 };
     return GetConsoleMode(h, &modeDummy);
 }
 
-void reopen_console_handle(DWORD std, int fd, FILE* stream)
+void reopenConsoleHandle(DWORD std, int fd, FILE* stream)
 {
     HANDLE handle = GetStdHandle(std);
-    if (!is_a_console(handle))
+    if (!isAConsole(handle))
         return;
     // A stream that cannot be reopened stays as it was: the console it would have named is not reachable.
     auto* reopened = static_cast<FILE*>(nullptr);
@@ -79,25 +77,25 @@ void reopen_console_handle(DWORD std, int fd, FILE* stream)
     else
         (void) freopen_s(&reopened, "CONOUT$", "wt", stream);
 
-    setvbuf(stream, NULL, _IONBF, 0);
+    setvbuf(stream, nullptr, _IONBF, 0);
 
     // Set the low-level FD to the new handle value, since mp_subprocess2
     // callers might rely on low-level FDs being set. Note, with this
     // method, fileno(stdin) != STDIN_FILENO, but that shouldn't matter.
-    int unbound_fd = -1;
+    int unboundFd = -1;
     if (fd == 0)
-        unbound_fd = _open_osfhandle((intptr_t) handle, _O_RDONLY);
+        unboundFd = _open_osfhandle((intptr_t) handle, _O_RDONLY);
     else
-        unbound_fd = _open_osfhandle((intptr_t) handle, _O_WRONLY);
+        unboundFd = _open_osfhandle((intptr_t) handle, _O_WRONLY);
 
-    // dup2 will duplicate the underlying handle. Don't close unbound_fd,
+    // dup2 will duplicate the underlying handle. Don't close unboundFd,
     // since that will close the original handle.
-    if (unbound_fd != -1)
-        (void) _dup2(unbound_fd, fd);
+    if (unboundFd != -1)
+        (void) _dup2(unboundFd, fd);
 }
 
 template <typename... Ts>
-void clearAll(Ts&&... streams)
+void clearAll(Ts&... streams)
 {
     (streams.clear(), ...);
 }
@@ -143,7 +141,7 @@ void clearAll(Ts&&... streams)
     if (handle == nullptr || handle == INVALID_HANDLE_VALUE)
         return classifyStdHandle(HandleValidity::Invalid, ConsoleMode::Unavailable, StdFileType::Unknown);
     return classifyStdHandle(HandleValidity::Valid,
-                             is_a_console(handle) ? ConsoleMode::Available : ConsoleMode::Unavailable,
+                             isAConsole(handle) ? ConsoleMode::Available : ConsoleMode::Unavailable,
                              fileTypeOf(handle));
 }
 
@@ -180,9 +178,9 @@ void tryAttachConsole()
 
     // We have a console window. Redirect input/output streams to that console's
     // low-level handles, so things that use stdio work later on.
-    reopen_console_handle(STD_INPUT_HANDLE, 0, stdin);
-    reopen_console_handle(STD_OUTPUT_HANDLE, 1, stdout);
-    reopen_console_handle(STD_ERROR_HANDLE, 2, stderr);
+    reopenConsoleHandle(STD_INPUT_HANDLE, 0, stdin);
+    reopenConsoleHandle(STD_OUTPUT_HANDLE, 1, stdout);
+    reopenConsoleHandle(STD_ERROR_HANDLE, 2, stderr);
 
     clearAll(cin, cout, cerr, clog, wcin, wcout, wcerr, wclog);
 }

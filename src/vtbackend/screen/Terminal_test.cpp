@@ -3626,11 +3626,10 @@ TEST_CASE("Terminal.hint_mode_acts_on_the_printed_text_and_on_a_paths_resolved_f
                                                   .regex = R"(\bJ-\d+\b)",
                                                   .activation = vtbackend::LinkActivation::Clickable,
                                                   .urlTemplate = "https://jira.example/{0}" } };
+    auto const patterns =
+        std::make_shared<vtbackend::LinkPatterns const>(vtbackend::LinkPatterns::compile(specs));
     mock.terminal.activateHintMode(vtbackend::HintModeRequest {
-        .patterns = vtbackend::HintPatternSet { .table = std::make_shared<vtbackend::LinkPatterns const>(
-                                                    vtbackend::LinkPatterns::compile(specs)),
-                                                .names = {},
-                                                .resolve = {} },
+        .patterns = vtbackend::HintPatternSet { .table = patterns, .names = {}, .resolve = {} },
         .action = vtbackend::HintAction::Copy });
     auto const& matches = mock.terminal.hintMatches();
     auto const at = [&](int column) -> vtbackend::HintMatch const& {
@@ -6170,11 +6169,10 @@ void activateHints(MockTerm<vtpty::MockPty>& mock,
                    std::span<vtbackend::LinkPatternSpec const> userPatterns = {})
 {
     mock.terminal.flushInput();
+    auto const patterns =
+        std::make_shared<vtbackend::LinkPatterns const>(vtbackend::LinkPatterns::compile(userPatterns));
     mock.terminal.activateHintMode(
-        vtbackend::HintModeRequest { .patterns = { .table = std::make_shared<vtbackend::LinkPatterns const>(
-                                                       vtbackend::LinkPatterns::compile(userPatterns)),
-                                                   .names = {},
-                                                   .resolve = {} },
+        vtbackend::HintModeRequest { .patterns = { .table = patterns, .names = {}, .resolve = {} },
                                      .action = vtbackend::HintAction::Copy });
 }
 

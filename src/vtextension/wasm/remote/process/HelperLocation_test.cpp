@@ -10,7 +10,9 @@
 #include <vtextension/wasm/remote/process/HelperLocation.hpp>
 
 using std::filesystem::path;
+#ifndef _WIN32
 using vtextension::wasm::remote::process::ExtensionHostName;
+#endif
 using vtextension::wasm::remote::process::HelperLocationError;
 using vtextension::wasm::remote::process::locateExtensionHost;
 
@@ -31,13 +33,13 @@ struct LocationCase
 {
     auto const none = std::unexpected(HelperLocationError::NotFound);
 #ifdef _WIN32
-    auto const installed = path { "C:\\Contour\\bin\\contour-extension-host.exe" };
+    auto const installed = path { R"(C:\Contour\bin\contour-extension-host.exe)" };
     return {
         { .name = "beside",
-          .self = "C:\\Contour\\bin\\contour.exe",
+          .self = R"(C:\Contour\bin\contour.exe)",
           .executables = { installed },
           .found = installed },
-        { .name = "none", .self = "C:\\Contour\\bin\\contour.exe", .executables = {}, .found = none },
+        { .name = "none", .self = R"(C:\Contour\bin\contour.exe)", .executables = {}, .found = none },
     };
 #elifdef __APPLE__
     auto const helpers = path { "/Applications/Contour.app/Contents/Helpers" } / ExtensionHostName;

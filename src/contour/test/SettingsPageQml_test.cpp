@@ -1989,7 +1989,8 @@ TEST_CASE("a switch or a segmented control is put back when the page cannot save
     // once the debounce writes it: the settings.yml draft goes back to what is in effect, and the row with
     // it.
     contour::test::QmlMessageCapture const warnings;
-    auto fx = PageFixture(OneProfile, std::make_shared<UnwritableStore>());
+    auto const store = std::make_shared<UnwritableStore>();
+    auto fx = PageFixture(OneProfile, store);
     auto window = fx.activeWindow(QSize(1000, 800));
     fx.settle();
 

@@ -127,7 +127,7 @@ DescriptorLimit limitOf([[maybe_unused]] HeldDescriptor descriptor)
     return DescriptorLimit::Unlimited;
 }
 
-std::unique_ptr<ISandbox> makeSystemSandbox([[maybe_unused]] SandboxDescriptors descriptors,
+std::unique_ptr<ISandbox> makeSystemSandbox(SandboxDescriptors const& /*descriptors*/,
                                             [[maybe_unused]] GuestCode code)
 {
     // The container names no handle: it leaves the inherited ones as they are, and refuses the host any new

@@ -105,8 +105,8 @@ class ExtensionRegistry
     struct Entry
     {
         RegistryKey key;
-        Engine const* engine; ///< Compared only: the entry's module keeps it alive.
-        uint64_t serial;      ///< Tells the entry apart from a later one of the same key.
+        Engine const* engine = nullptr; ///< Compared only: the entry's module keeps it alive.
+        uint64_t serial = 0;            ///< Tells the entry apart from a later one of the same key.
         /// What callers wait for while it loads; then what the panes hold.
         std::variant<std::shared_future<LoadResult>, std::weak_ptr<CompiledExtension>> state;
     };

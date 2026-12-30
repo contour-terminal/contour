@@ -257,6 +257,8 @@ TEST_CASE("StickyHeader.terminal.theChipNamesTheOutcome", "[stickyheader]")
     {
         auto const header = renderOf(mc.terminal).stickyHeader;
         REQUIRE(header.has_value());
+        if (!header)
+            return;
         REQUIRE(cellText(header->chip).starts_with("running "));
         CHECK(header->chip.front().attributes.foregroundColor
               == legibleTintOn(
@@ -268,6 +270,8 @@ TEST_CASE("StickyHeader.terminal.theChipNamesTheOutcome", "[stickyheader]")
         mc.writeToScreen(commandEnd(2));
         auto const header = renderOf(mc.terminal).stickyHeader;
         REQUIRE(header.has_value());
+        if (!header)
+            return;
         REQUIRE(cellText(header->chip).starts_with("✗ 2"));
         CHECK(header->chip.front().attributes.foregroundColor
               == legibleTintOn(
@@ -285,6 +289,8 @@ TEST_CASE("StickyHeader.terminal.theHeaderKeepsTheRowsColoursOnItsOwnBand", "[st
     auto const& palette = mc.terminal.colorPalette();
     auto const header = renderOf(mc.terminal).stickyHeader;
     REQUIRE(header.has_value());
+    if (!header)
+        return;
     // Only what shows: the blanks after `$ make` would paint nothing the opaque band does not.
     REQUIRE(header->cells.size() == 6);
 
@@ -352,6 +358,8 @@ TEST_CASE("StickyHeader.terminal.reverseVideoCopiesTheRowAsItShows", "[stickyhea
     auto const& palette = mc.terminal.colorPalette();
     auto const header = renderOf(mc.terminal).stickyHeader;
     REQUIRE(header.has_value());
+    if (!header)
+        return;
     REQUIRE(cellText(header->cells) == "$ make");
     CHECK(header->cells[1].attributes.foregroundColor
           == legibleTintOn(palette, palette.defaultBackground, header->background));

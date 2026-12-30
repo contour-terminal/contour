@@ -2093,7 +2093,8 @@ TEST_CASE("Grid.stableId.rowMoveSaysWhereEachIdsContentWent", "[grid][stable-id]
             }
             auto const offset = grid.lineOffsetOf(*destination);
             REQUIRE(offset.has_value());
-            CHECK(grid.lineTextTrimmed(*offset) == text);
+            if (offset)
+                CHECK(grid.lineTextTrimmed(*offset) == text);
         }
     }
 }

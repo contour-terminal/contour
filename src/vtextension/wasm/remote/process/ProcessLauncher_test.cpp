@@ -61,7 +61,9 @@
 using namespace vtextension::wasm::remote;
 using process::ExitKind;
 using process::ExitStatus;
+#if defined(__linux__) || defined(__FreeBSD__)
 using process::IProcessHandle;
+#endif
 using process::IProcessLauncher;
 using process::LaunchError;
 using process::LaunchSpec;

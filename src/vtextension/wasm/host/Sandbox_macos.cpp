@@ -96,10 +96,11 @@ DescriptorLimit limitOf([[maybe_unused]] HeldDescriptor descriptor)
     return DescriptorLimit::Unlimited;
 }
 
-std::unique_ptr<ISandbox> makeSystemSandbox(SandboxDescriptors descriptors, [[maybe_unused]] GuestCode code)
+std::unique_ptr<ISandbox> makeSystemSandbox(SandboxDescriptors const& descriptors,
+                                            [[maybe_unused]] GuestCode code)
 {
     // How the engine runs code changes nothing here (above).
-    return std::make_unique<MacSandbox>(std::move(descriptors));
+    return std::make_unique<MacSandbox>(descriptors);
 }
 
 } // namespace vtextension::wasm::host

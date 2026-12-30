@@ -534,7 +534,7 @@ ContourGuiApp::ContourGuiApp(core::Environment const& env,
                                 : vthost::makeGitStatusProbe(_gitFileSystem, *_gitCommands)),
     _linkProbeExecutor(cli::makeBackgroundExecutor(LinkProbeThreads)),
     _workspaceGitExecutor(cli::makeBackgroundExecutor(GitProbeThreads)),
-    _injectedLinkServices { std::move(linkServices) },
+    _injectedLinkServices { linkServices },
     _kittyMediumSource { vtbackend::kitty_graphics::makePlatformMediumSource() },
     _sessionFactory(sessionFactory ? std::move(sessionFactory)
                                    : std::make_unique<session::AppSessionFactory>(
@@ -1543,6 +1543,7 @@ std::expected<ContourGuiApp::OpenedHost, std::string> ContourGuiApp::transportOf
 {
     // A saved host by its name, an ad-hoc one by its URL, canonically spelled.
     auto label = nameOrUrl.contains("://") ? config::toString(host.url) : nameOrUrl;
+    auto const pinPrompt = pinPromptFor(route, prompting);
     return cli::makeHostTransport(
                std::move(label),
                host,
@@ -1555,7 +1556,7 @@ std::expected<ContourGuiApp::OpenedHost, std::string> ContourGuiApp::transportOf
                                  : nullptr,
                    .probe = _sshVersionProbe },
                cli::TlsTrust { .knownDaemons = &_knownDaemons,
-                               .pinPrompt = pinPromptFor(route, prompting),
+                               .pinPrompt = pinPrompt,
                                .daemonFingerprint = std::move(daemonFingerprint),
                                .sshAgentEndpoint = core::net::defaultSshAgentEndpoint(processEnvironment()) })
         .transform([&](cli::HostTransport transport) {
@@ -1974,13 +1975,12 @@ std::expected<void, std::string> ContourGuiApp::startNativeAttach()
         // disturb the installed binary, and that copy held leased until the daemon serves. Runs on the
         // transport's worker thread, one call at a time, so the attach's reactor goes on serving -- and
         // stop() does not wait -- while a spawned daemon comes up; nothing else uses what it captures.
-        auto ensureDaemon = [start = std::make_shared<LocalDaemonStart>(
-                                 processEnvironment(), fileSystem(), programPath(), _daemonEnvironment),
-                             placement = _processPlacement,
-                             repairOnce = std::make_shared<std::once_flag>(),
-                             label,
-                             controlPath,
-                             daemonOptions]() -> std::expected<void, vthost::TransportError> {
+        auto const start = std::make_shared<LocalDaemonStart>(
+            processEnvironment(), fileSystem(), programPath(), _daemonEnvironment);
+        auto const repairOnce = std::make_shared<std::once_flag>();
+        auto ensureDaemon =
+            [start, placement = _processPlacement, repairOnce, label, controlPath, daemonOptions]()
+            -> std::expected<void, vthost::TransportError> {
             if (start->spawner->probe(controlPath) == vthost::DaemonPresence::Serving)
             {
                 // Once per start, here on the transport's worker and not on the GUI thread: an upgrade that
@@ -4640,11 +4640,9 @@ window::SwitcherServices ContourGuiApp::switcherServices()
                     .profileName = {},
                     .sizePolicy = _config.daemon.value().sizePolicy,
                 };
-                return [start = std::make_shared<LocalDaemonStart>(
-                            processEnvironment(), fileSystem(), programPath(), _daemonEnvironment),
-                        placement = _processPlacement,
-                        socket,
-                        options = std::move(options)] {
+                auto const start = std::make_shared<LocalDaemonStart>(
+                    processEnvironment(), fileSystem(), programPath(), _daemonEnvironment);
+                return [start, placement = _processPlacement, socket, options = std::move(options)] {
                     return cli::startNamedDaemon(socket,
                                                  { .spawner = *start->spawner,
                                                    .binary = *start->binary,

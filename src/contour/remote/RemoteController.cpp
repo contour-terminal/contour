@@ -300,14 +300,15 @@ std::optional<core::platform::SteadyTimePoint> RemoteController::attachDeadline(
 
 std::optional<std::chrono::milliseconds> RemoteController::untilAttachDeadline(vthost::AttachBudget budget)
 {
-    auto const deadline = attachDeadline(budget);
+    auto const deadline = attachDeadline(std::move(budget));
     if (!deadline)
         return std::nullopt;
     return std::max(std::chrono::milliseconds::zero(),
                     std::chrono::ceil<std::chrono::milliseconds>(*deadline - _clock.now()));
 }
 
-std::optional<std::expected<void, std::string>> RemoteController::pollConnected(vthost::AttachBudget budget)
+std::optional<std::expected<void, std::string>> RemoteController::pollConnected(
+    vthost::AttachBudget const& budget)
 {
     bindPromptPause(budget.pause);
     startConnecting();
@@ -327,7 +328,7 @@ std::optional<std::expected<void, std::string>> RemoteController::pollConnected(
     return std::nullopt;
 }
 
-std::expected<void, std::string> RemoteController::connectAndWait(vthost::AttachBudget timeout)
+std::expected<void, std::string> RemoteController::connectAndWait(vthost::AttachBudget const& timeout)
 {
     bindPromptPause(timeout.pause);
     startConnecting();

@@ -64,7 +64,7 @@ struct AppContainerApi
 /// The extension host's AppContainer, as a launch into it needs it.
 struct PreparedContainer
 {
-    PSID sid;                 ///< Its SID, owned by the provision that prepared it.
+    PSID sid {};              ///< Its SID, owned by the provision that prepared it.
     ContainerFolders folders; ///< Its own folder (AppContainerApi::folderPath), and the profile's it lies in.
 
     bool operator==(PreparedContainer const&) const = default;

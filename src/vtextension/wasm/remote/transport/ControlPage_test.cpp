@@ -29,8 +29,12 @@
 #endif
 
 using vtextension::wasm::remote::transport::ControlPage;
+#if !defined(_WIN32) && !defined(__APPLE__)
 using vtextension::wasm::remote::transport::ControlPageBytes;
+#endif
+#ifndef _WIN32
 using vtextension::wasm::remote::transport::SharedObjectError;
+#endif
 using vtextension::wasm::remote::transport::testing::duplicate;
 
 TEST_CASE("ControlPage.raiseIsSeenThroughASecondMapping", "[vtextension]")

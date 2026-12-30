@@ -986,9 +986,10 @@ void SettingsController::refresh()
     auto const& cfg = _config();
     _gpus = _services.gpuInventory ? _services.gpuInventory->list() : std::vector<display::GpuCandidate> {};
     _fontFamilies.clear();
-    for (auto const& family: (_services.fontFamilies ? _services.fontFamilies
-                                                     : std::make_shared<platform::NullFontFamilySource>())
-                                 ->monospaceFamilies())
+    auto const fallback = platform::NullFontFamilySource {};
+    platform::IFontFamilySource const* fontSource =
+        _services.fontFamilies ? _services.fontFamilies.get() : &fallback;
+    for (auto const& family: fontSource->monospaceFamilies())
         _fontFamilies.push_back(QString::fromStdString(family));
     _linkGesture = QString::fromStdString(
         command::describeLinkGesture(cfg, command::shortcutStyleFor(cfg.keyboardPlatformKind)));

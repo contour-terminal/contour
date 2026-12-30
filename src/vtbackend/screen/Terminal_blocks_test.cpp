@@ -1725,6 +1725,8 @@ void checkHeadIs(MockTerm<>& mc, CommandBlockId id, LineFlag mark, std::string_v
     CHECK(record->headIdGeneration == grid.stableIdGeneration());
     auto const head = grid.lineOffsetOf(record->headStableId);
     REQUIRE(head.has_value());
+    if (!head)
+        return;
     CHECK(grid.lineAt(*head).isFlagEnabled(mark));
     CHECK(grid.lineTextTrimmed(*head) == text);
 }
@@ -1740,6 +1742,8 @@ void checkHeadRowIs(MockTerm<>& mc, CommandBlockId id, std::string_view text)
     CHECK(record->headIdGeneration == grid.stableIdGeneration());
     auto const head = grid.lineOffsetOf(record->headStableId);
     REQUIRE(head.has_value());
+    if (!head)
+        return;
     CHECK(grid.lineAt(*head).blockId() == id);
     CHECK(grid.lineTextTrimmed(*head) == text);
 }

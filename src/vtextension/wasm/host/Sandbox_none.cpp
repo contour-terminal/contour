@@ -14,7 +14,7 @@ DescriptorLimit limitOf([[maybe_unused]] HeldDescriptor descriptor)
     return DescriptorLimit::Unlimited;
 }
 
-std::unique_ptr<ISandbox> makeSystemSandbox([[maybe_unused]] SandboxDescriptors descriptors,
+std::unique_ptr<ISandbox> makeSystemSandbox([[maybe_unused]] SandboxDescriptors const& descriptors,
                                             [[maybe_unused]] GuestCode code)
 {
     return std::make_unique<NullSandbox>();

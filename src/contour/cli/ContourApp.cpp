@@ -2126,7 +2126,7 @@ namespace
                 [](std::string_view nameOrUrl) { return config::resolveHost(std::string {}, nameOrUrl); },
                 fileSystem,
                 spawner,
-                SshPrompting { .broker = nullptr, .probe = std::make_shared<vthost::SshVersionProbe>() },
+                SshPrompting { .broker = nullptr, .probe = sshVersionProbe },
                 TlsTrust { .knownDaemons = &knownDaemons,
                            .pinPrompt = pinPrompt,
                            .daemonFingerprint = {},
@@ -2145,6 +2145,8 @@ namespace
         std::shared_ptr<vthost::IPinPrompt> pinPrompt; ///< Null where nobody can be asked.
         std::string sshAgentEndpoint;
         std::shared_ptr<vthost::IStdioSpawner> spawner;
+        std::shared_ptr<vthost::SshVersionProbe> sshVersionProbe =
+            std::make_shared<vthost::SshVersionProbe>();
     };
 } // namespace
 

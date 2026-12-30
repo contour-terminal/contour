@@ -46,4 +46,10 @@ class LauncherMenu
 [[nodiscard]] std::unique_ptr<LauncherMenu> makeLauncherMenu(std::string const& programPath,
                                                              LauncherRun const& run);
 
+#ifdef _WIN32
+/// @param programPath The executable a jump-list task runs.
+/// @return The Windows jump list implementation.
+[[nodiscard]] std::unique_ptr<LauncherMenu> makeJumpList(std::string const& programPath);
+#endif
+
 } // namespace contour::platform

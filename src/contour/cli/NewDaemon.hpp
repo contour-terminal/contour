@@ -33,7 +33,7 @@ struct NamedDaemonSpawn
     vthost::DaemonBinarySource& binary; ///< What the daemon is started from.
     vtpty::ProcessPlacement& placement; ///< Places the spawned daemon. POSIX only.
     vthost::DaemonSpawnOptions options; ///< Forwarded to the daemon's command line.
-    std::chrono::seconds timeout;       ///< How long to wait for it to serve.
+    std::chrono::seconds timeout {};    ///< How long to wait for it to serve.
 };
 
 /// Starts a persistent daemon (vthost::DaemonLifecycle::Persistent) at @p socket, unless one serves there.

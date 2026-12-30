@@ -350,7 +350,7 @@ Terminal::Terminal(Events& eventListener,
                                    [](std::filesystem::path const& home) { return core::pathToUtf8(home); })
                                .value_or(std::string {}) },
     _fileSystem { fileSystem },
-    _linkServices { std::move(linkServices) },
+    _linkServices { linkServices },
     _kittyMedia { std::move(kittyMedia) },
     // Read here rather than per reply: what it names is how this terminal was launched, and a
     // configuration value re-read on every DA/DSR/CPR is a lookup on a path that answers thousands

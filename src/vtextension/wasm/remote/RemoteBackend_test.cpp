@@ -1172,11 +1172,12 @@ TEST_CASE("RemoteBackend.overCapPduKillsTheHelper", "[vtextension][remote]")
 
 TEST_CASE("RemoteBackend.describedMoreThanDeclaredKillsTheHelper", "[vtextension][remote]")
 {
-    auto rig = ScriptedRig { .connector = scriptedConnector(HelperScript { .loaded = [](uint32_t moduleId) {
-                                 auto loaded = peekDescription(moduleId);
-                                 loaded.imports.push_back(loaded.imports.front());
-                                 return frameOf(loaded);
-                             } }) };
+    auto connector = scriptedConnector(HelperScript { .loaded = [](uint32_t moduleId) {
+        auto loaded = peekDescription(moduleId);
+        loaded.imports.push_back(loaded.imports.front());
+        return frameOf(loaded);
+    } });
+    auto rig = ScriptedRig { .connector = connector };
     auto const loaded = rig.runtime->load(ModuleIdentity {}, toModule(PeekModule));
     REQUIRE_FALSE(loaded.has_value());
     CHECK(loaded.error() == ExtensionError::HostUnavailable);
@@ -1187,7 +1188,8 @@ TEST_CASE("RemoteBackend.moduleOverItsCapIsNotSent", "[vtextension][remote]")
 {
     // One byte past the largest module, with no artifact beside it: the Load's frame has room for it, the
     // module's own cap does not. The extension's fault, so the host lives.
-    auto rig = ScriptedRig { .connector = scriptedConnector(HelperScript {}) };
+    auto connector = scriptedConnector(HelperScript {});
+    auto rig = ScriptedRig { .connector = connector };
     auto const tooLarge = std::vector<std::byte>(proto::PduLimits {}.maxModuleBytes + 1);
     auto const loaded = rig.runtime->load(ModuleIdentity {}, tooLarge);
     REQUIRE_FALSE(loaded.has_value());
@@ -1199,12 +1201,12 @@ TEST_CASE("RemoteBackend.overCapReplyIsTheHostsFault", "[vtextension][remote]")
 {
     // A Loaded larger than any description of a module, and its artifact, may be: the host broke the
     // protocol, the module did not.
-    auto rig =
-        ScriptedRig { .connector = scriptedConnector(HelperScript { .loaded = [](uint32_t /*moduleId*/) {
-                          return headerOf(proto::PduKind::Loaded,
-                                          (4 * proto::PduLimits {}.maxModuleBytes)
-                                              + proto::PduLimits {}.maxArtifactBytes + 64 + 1);
-                      } }) };
+    auto connector = scriptedConnector(HelperScript { .loaded = [](uint32_t /*moduleId*/) {
+        return headerOf(proto::PduKind::Loaded,
+                        (4 * proto::PduLimits {}.maxModuleBytes) + proto::PduLimits {}.maxArtifactBytes + 64
+                            + 1);
+    } });
+    auto rig = ScriptedRig { .connector = connector };
     auto const loaded = rig.runtime->load(ModuleIdentity {}, toModule(PeekModule));
     REQUIRE_FALSE(loaded.has_value());
     CHECK(loaded.error() == ExtensionError::HostUnavailable);
@@ -1243,16 +1245,16 @@ TEST_CASE("RemoteBackend.honestRefusalsPassThrough", "[vtextension][remote]")
     {
         INFO(static_cast<int>(error));
         {
-            auto rig = ScriptedRig { .connector =
-                                         scriptedConnector(HelperScript { .loaded = loadedFailing(error) }) };
+            auto connector = scriptedConnector(HelperScript { .loaded = loadedFailing(error) });
+            auto rig = ScriptedRig { .connector = connector };
             auto const loaded = rig.runtime->load(ModuleIdentity {}, toModule(PeekModule));
             REQUIRE_FALSE(loaded.has_value());
             CHECK(loaded.error() == error);
             CHECK(rig.connector->terminations() == 0);
         }
         {
-            auto rig = ScriptedRig { .connector = scriptedConnector(
-                                         HelperScript { .instantiated = instantiatedFailing(error) }) };
+            auto connector = scriptedConnector(HelperScript { .instantiated = instantiatedFailing(error) });
+            auto rig = ScriptedRig { .connector = connector };
             auto const module = contract::load(*rig.runtime, PeekModule);
             auto context = contract::RecordingHostContext {};
             auto const instance = module->instantiate(context);
@@ -1306,7 +1308,8 @@ TEST_CASE("RemoteBackend.wrongRepliesKillTheHelper", "[vtextension][remote]")
     for (auto const& [what, script]: cases)
     {
         INFO(what);
-        auto rig = ScriptedRig { .connector = scriptedConnector(script) };
+        auto connector = scriptedConnector(script);
+        auto rig = ScriptedRig { .connector = connector };
         auto const module = rig.runtime->load(ModuleIdentity {}, toModule(PeekModule));
         auto context = contract::RecordingHostContext {};
         auto const failure =
@@ -1406,15 +1409,13 @@ TEST_CASE("RemoteBackend.deferredHostCallsStopOnceInterrupted", "[vtextension][r
     // The first deferred call interrupts the instance: the second is not run, as no host call of an
     // interrupted instance is served. While the parent runs it, the backstop sees the lane serving a host
     // call: the parent's time, which no grace counts against the host.
-    auto rig = ScriptedRig {
-        .connector = scriptedConnector(HelperScript {
-            .laneBytes = frameOf(proto::CallResult {
-                .failure = std::nullopt,
-                .argv = { 9 },
-                .deferred = { proto::CallHost { .functionIndex = 0, .arguments = { 1 } },
-                              proto::CallHost { .functionIndex = 0, .arguments = { 2 } } } }) }),
-        .functions = DeferredPing
-    };
+    auto connector = scriptedConnector(
+        HelperScript { .laneBytes = frameOf(proto::CallResult {
+                           .failure = std::nullopt,
+                           .argv = { 9 },
+                           .deferred = { proto::CallHost { .functionIndex = 0, .arguments = { 1 } },
+                                         proto::CallHost { .functionIndex = 0, .arguments = { 2 } } } }) });
+    auto rig = ScriptedRig { .connector = connector, .functions = DeferredPing };
     auto const guard = contract::enterThread(*rig.backend);
     auto const module = contract::load(*rig.runtime, PeekModule);
     auto context = InterruptingHostContext {};

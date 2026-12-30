@@ -2595,7 +2595,7 @@ TEST_CASE("TerminalSession: an abandoned block raises no finish notice",
 {
     // Under `always`, with no floor: a command that ended would be notified. One whose shell went away
     // ended unseen -- nothing is raised, and nothing withdrawn.
-    FinishNoticeHarness h { { .when = NotifyWhen::Always, .minDuration = 0s } };
+    FinishNoticeHarness const h { { .when = NotifyWhen::Always, .minDuration = 0s } };
     h.write(vtbackend::test::commandStarted("sleep 100"));
 
     SECTION("the shell exits")

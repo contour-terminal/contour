@@ -1362,7 +1362,7 @@ TEST_CASE("display: a font zoom in one window leaves another window's font alone
     REQUIRE_DISPLAY_OR_SKIP();
     DisplayHarness a;
     a.bindController();
-    contour::test::SecondWindow b { a };
+    contour::test::SecondWindow const b { a };
 
     SECTION("zoom in B")
     {

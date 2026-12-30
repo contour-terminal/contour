@@ -46,6 +46,8 @@ void enterNormalModeAtTop(MockTerm<>& mc)
     auto const& grid = terminal.primaryScreen().grid();
     auto const line = grid.lineOffsetOf(stableId);
     REQUIRE(line.has_value());
+    if (!line)
+        return {};
     return grid.lineTextTrimmed(*line);
 }
 
@@ -863,7 +865,10 @@ TEST_CASE("ScrollbarMarks.reveal.putsTheLineOnTopAndOpensItsFold", "[scrollbar-m
         auto const file2 = head + 2; // under the prompt row and "file1"
         REQUIRE(lineTextOf(terminal, file2).starts_with("file2"));
         terminal.foldState().collapse(head);
-        REQUIRE(terminal.isLineHiddenByFold(*grid.lineOffsetOf(file2)));
+        auto const offset = grid.lineOffsetOf(file2);
+        REQUIRE(offset.has_value());
+        if (offset)
+            REQUIRE(terminal.isLineHiddenByFold(*offset));
 
         CHECK(terminal.revealStableLineAtTop(file2, grid.stableIdGeneration()).has_value());
         CHECK_FALSE(terminal.foldState().isCollapsed(head));

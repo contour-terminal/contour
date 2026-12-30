@@ -58,8 +58,10 @@ TEST_CASE("the resource table round-trips every enumerator", "[ModifyKeys]")
     for (auto const& row: vtbackend::ModifyKeysResources)
     {
         CHECK(toModifyKeysResourceNum(row.resource) == row.number);
-        REQUIRE(fromModifyKeysResourceNum(row.number).has_value());
-        CHECK(*fromModifyKeysResourceNum(row.number) == row.resource);
+        auto const resource = fromModifyKeysResourceNum(row.number);
+        REQUIRE(resource.has_value());
+        if (resource)
+            CHECK(*resource == row.resource);
     }
     CHECK(toModifyKeysResourceNum(ModifyKeysResource::OtherKeys) == 4);
 }

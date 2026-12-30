@@ -12,21 +12,19 @@ namespace vtbackend
 // pattern before it is compiled. Shared by the link patterns (links/) and the search (screen/), so both
 // refuse the same patterns for the same reasons and run them on the same executor.
 
-#ifdef __GLIBCXX__
 /// libstdc++'s default (depth-first) executor recursed once per matched character until libstdc++ 16, at
 /// 150-350 bytes of stack each: a long run overflowed even an 8 MiB stack. Its breadth-first executor, an
 /// extension, keeps the stack to the pattern's size and has no back-references. Chosen on every
-/// libstdc++, so that the engine tested here is the one every Linux build runs.
-inline constexpr auto RegexExecutorFlags = std::regex_constants::__polynomial;
-#else
-/// libc++ matches iteratively, and MSVC gives up with `error_stack`: the default engine is fine there.
-inline constexpr auto RegexExecutorFlags = std::regex_constants::syntax_option_type {};
-#endif
-
-/// The flags every user-supplied pattern is compiled with: ECMAScript, optimized for matching many times,
-/// on the executor @ref RegexExecutorFlags picks.
+/// libstdc++, so that the engine tested here is the one every Linux build runs. libc++ matches iteratively,
+/// and MSVC gives up with `error_stack`, so their default executors are fine.
+/// The flags every user-supplied pattern is compiled with: ECMAScript, optimized for matching many times.
+#ifdef __GLIBCXX__
 inline constexpr std::regex_constants::syntax_option_type RegexEngineFlags =
-    std::regex_constants::ECMAScript | std::regex_constants::optimize | RegexExecutorFlags;
+    std::regex_constants::ECMAScript | std::regex_constants::optimize | std::regex_constants::__polynomial;
+#else
+inline constexpr std::regex_constants::syntax_option_type RegexEngineFlags =
+    std::regex_constants::ECMAScript | std::regex_constants::optimize;
+#endif
 
 /// What a character of a pattern's source is to the regex grammar.
 enum class RegexSourceRole : uint8_t

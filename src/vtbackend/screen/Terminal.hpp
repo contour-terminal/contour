@@ -377,14 +377,14 @@ class Modes
         _decFrozen.reset();
         for (auto const number: state.dec)
         {
-            auto const mode = *fromDECModeNum(number);
+            auto const mode = fromDECModeNum(number).value();
             _dec[wordOf(mode)].fetch_or(bitOf(mode), std::memory_order_relaxed);
         }
         for (auto const number: state.frozen)
-            _decFrozen.set(static_cast<size_t>(*fromDECModeNum(number)), true);
+            _decFrozen.set(static_cast<size_t>(fromDECModeNum(number).value()), true);
         _savedModes.clear();
         for (auto const& [number, stack]: state.saved)
-            _savedModes[*fromDECModeNum(number)] = std::vector<bool>(stack.begin(), stack.end());
+            _savedModes[fromDECModeNum(number).value()] = std::vector<bool>(stack.begin(), stack.end());
         return {};
     }
 

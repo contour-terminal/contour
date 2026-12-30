@@ -239,7 +239,8 @@ class RemoteController
     /// On expiry it stops, as awaitConnected() does.
     /// @param budget How long the attach may take (@see vthost::AttachBudget).
     /// @return Nothing while the attach is still going; else what awaitConnected() would return.
-    [[nodiscard]] std::optional<std::expected<void, std::string>> pollConnected(vthost::AttachBudget budget);
+    [[nodiscard]] std::optional<std::expected<void, std::string>> pollConnected(
+        vthost::AttachBudget const& budget);
 
     /// @param budget As for pollConnected().
     /// @return How long from now until pollConnected() would give the attach up, or none while that is not
@@ -255,7 +256,7 @@ class RemoteController
     /// startConnecting(), then awaitConnected(): for a caller with nothing to do meanwhile.
     /// @param timeout How long to wait before giving up.
     /// @return Nothing on success; a human-readable reason on failure.
-    [[nodiscard]] std::expected<void, std::string> connectAndWait(vthost::AttachBudget timeout);
+    [[nodiscard]] std::expected<void, std::string> connectAndWait(vthost::AttachBudget const& timeout);
 
     /// @return What the attach of the current attempt is waiting for now. Safe from any thread.
     [[nodiscard]] AttachPhase attachPhase() const;

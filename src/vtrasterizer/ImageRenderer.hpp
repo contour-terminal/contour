@@ -30,7 +30,7 @@ namespace vtrasterizer
 /// @return The texture's size in bytes.
 [[nodiscard]] constexpr size_t imageTextureBytes(vtbackend::ImageSize size) noexcept
 {
-    return static_cast<size_t>(size.area()) * 4 * 4 / 3;
+    return size.area() * 4 * 4 / 3;
 }
 
 /// Image Rendering API.
