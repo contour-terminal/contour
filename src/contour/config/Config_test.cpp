@@ -905,7 +905,7 @@ layouts:
 )"sv);
     // The tab opens as before, without a name.
     auto const& tab = config.layouts.value().at("work").tabs.at(0);
-    CHECK(tab.name.empty());
+    CHECK_FALSE(tab.name.has_value());
     CHECK(tab.root.command == "nvim");
     INFO("captured error log:\n" << capture.text());
     CHECK(capture.count("write name: instead") == 1);
