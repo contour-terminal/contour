@@ -299,10 +299,16 @@ TEST_CASE("ProcessLauncher.exitIsSeenWithoutPolling", "[vtextension]")
     REQUIRE(set.has_value());
     REQUIRE((*set)->watch(7, *probe->process).has_value());
     REQUIRE(readReport(probe->control).has_value());
+    // While it runs, it is not reported.
+    CHECK((*set)->wait(clock.now()) == std::vector<uint64_t> {});
 
     probe->closeControl();
     CHECK((*set)->wait(std::nullopt) == std::vector<uint64_t> { 7 });
-    CHECK(probe->process->tryReap() == ExitStatus { .kind = ExitKind::Exited, .value = 0 });
+    // Reported for as long as it is watched: macOS reports an exit shortly before the process can be reaped,
+    // and whoever could not reap it yet must be told again.
+    CHECK((*set)->wait(clock.now() + ChildPatience) == std::vector<uint64_t> { 7 });
+    CHECK(awaitReap(*probe->launcher, *probe->process)
+          == ExitStatus { .kind = ExitKind::Exited, .value = 0 });
     (*set)->unwatch(7);
 }
 
@@ -325,7 +331,8 @@ TEST_CASE("ProcessLauncher.killThenReap", "[vtextension]")
 #else
     auto const killed = ExitStatus { .kind = ExitKind::Signalled, .value = SIGKILL };
 #endif
-    CHECK(probe->process->tryReap() == killed);
+    // Awaited: macOS reports an exit shortly before the process can be reaped.
+    CHECK(awaitReap(*probe->launcher, *probe->process) == killed);
 }
 
 TEST_CASE("ProcessLauncher.cpuTimeIsWhatTheProcessSpent", "[vtextension]")
