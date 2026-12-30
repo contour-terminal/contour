@@ -330,7 +330,8 @@ ChromeInputs chromeInputsFor(config::ChromeStyle row, QFont const& font)
                           .density = config::ChromeDensity::Comfortable,
                           .secureInput = platform::SecureInputSupport::None,
                           .tabStyle = {},
-                          .tabSeparators = config::TabSeparators::Classic };
+                          .tabSeparators = config::TabSeparators::Classic,
+                          .rendering = config::RenderingDevice::Hardware };
 }
 
 UiStyleProvider::UiStyleProvider(ChromeInputs inputs, QObject* parent):
@@ -357,7 +358,7 @@ UiStyleProvider::UiStyleProvider(ChromeInputs inputs, QObject* parent):
             _inputs.font,
             _tokens.unit == config::LengthUnit::Cell ? _inputs.font : _inputs.fixedFont,
             this },
-    _motion { _groups.motion, _units, this },
+    _motion { _groups.motion, _units, _inputs.rendering, this },
     _elevation { _groups.elevation, _units, this },
     _material { _groups.material, this },
     _contrast { _groups.contrast, this },

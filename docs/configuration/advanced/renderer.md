@@ -17,6 +17,10 @@ Selects which Qt RHI graphics API drives the terminal display. Supported values:
 A backend that the running platform cannot provide (e.g. `metal` on Windows) falls back to `auto`
 with a warning. `OpenGL` remains the safe fallback if a native backend misbehaves on your hardware.
 
+Without a GPU, whether by `software` or because `auto` found none (Mesa's llvmpipe, Direct3D's WARP), the
+tab's Working ring and indeterminate progress bar are shown still, as under Reduce Motion: each of their
+frames would redraw the whole window on the CPU.
+
 `default` is accepted as a legacy alias of `auto`.
 
 ```yml

@@ -545,7 +545,7 @@ Item {
             radius: progressTrack.radius
 
             SequentialAnimation on opacity {
-                running: root.tabProgressState === 3 && chromeStyle.motion.animates
+                running: root.tabProgressState === 3 && chromeStyle.motion.animatesEndlessly
                 loops: Animation.Infinite
                 // Restores full opacity when the state leaves Indeterminate mid-cycle; without it the
                 // bar would keep whatever opacity the animation was stopped at. Addressed by id: an

@@ -1252,6 +1252,20 @@ TEST_CASE("ContourGuiApp: the chrome's inputs ignore a scroller-style flip", "[c
     CHECK_FALSE(testApp->app().chromeInputs() == before);
 }
 
+TEST_CASE("ContourGuiApp: the chrome follows what really draws the windows", "[contour][chromehost]")
+{
+    // `renderer.backend: auto` may end on llvmpipe or WARP, which only the first frame tells.
+    using contour::config::RenderingDevice;
+    auto accessibility = contour::test::AccessibilitySwitch {};
+    auto appearance = contour::test::AppearanceSwitch {};
+    auto const testApp = makeMotionTestApp(accessibility, appearance);
+    CHECK(testApp->app().chromeInputs().rendering == RenderingDevice::Hardware);
+
+    testApp->app().onRenderingDeviceReported(RenderingDevice::Software);
+    CHECK(testApp->app().chromeInputs().rendering == RenderingDevice::Software);
+    CHECK(testApp->app().quickTerminalChromeInputs().rendering == RenderingDevice::Software);
+}
+
 TEST_CASE("TerminalSession: a session born under Reduce Motion has no glide and no transition",
           "[contour][session][motion]")
 {

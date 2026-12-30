@@ -1537,6 +1537,36 @@ TEST_CASE("UiStyleProvider: the shape and motion flags QML reads follow the toke
     CHECK_FALSE(reduced.motion()->property("animates").toBool());
 }
 
+TEST_CASE("UiStyleProvider: endless animations need full motion and a GPU", "[contour][uistyle]")
+{
+    using contour::config::MotionPreference;
+    using contour::config::RenderingDevice;
+    struct Row
+    {
+        MotionPreference motion;
+        RenderingDevice rendering;
+        bool animates;          ///< Slides and other transitions that end.
+        bool animatesEndlessly; ///< Spinners and pulses.
+    };
+    for (auto const& row: { Row { MotionPreference::Full, RenderingDevice::Hardware, true, true },
+                            Row { MotionPreference::Full, RenderingDevice::Software, true, false },
+                            Row { MotionPreference::Reduced, RenderingDevice::Hardware, false, false },
+                            Row { MotionPreference::Reduced, RenderingDevice::Software, false, false } })
+    {
+        CAPTURE(static_cast<int>(row.motion), static_cast<int>(row.rendering));
+        auto inputs =
+            contour::window::chromeInputsFor(contour::config::ChromeStyle::MacOS, QGuiApplication::font());
+        inputs.accessibility.motion = row.motion;
+        inputs.rendering = row.rendering;
+        auto const provider = contour::window::UiStyleProvider(inputs);
+        CHECK(tokenOf(provider, "motion", "animates").toBool() == row.animates);
+        CHECK(tokenOf(provider, "motion", "animatesEndlessly").toBool() == row.animatesEndlessly);
+        // The transitions keep their durations: only what never ends is stopped.
+        CHECK(tokenOf(provider, "motion", "standard").toInt()
+              == (row.motion == MotionPreference::Full ? 160 : 100));
+    }
+}
+
 TEST_CASE("UiStyleProvider publishes the band's tokens", "[contour][uistyle]")
 {
     using contour::config::ChromeStyle;

@@ -922,6 +922,11 @@ class ContourGuiApp:
     ///         current values, and the scheme of the terminal palette in effect.
     [[nodiscard]] window::ChromeInputs chromeInputs() const;
 
+    /// Takes over what is really drawing the windows, once a frame has told, and rebuilds the chrome when
+    /// that is not what `renderer.backend` let expect: `auto` may have ended on a software renderer.
+    /// @param device What draws the windows, for the rest of this process.
+    void onRenderingDeviceReported(config::RenderingDevice device);
+
     /// The inputs of the quick terminal's own `chromeStyle`: chromeInputs() at the density its role takes.
     [[nodiscard]] window::ChromeInputs quickTerminalChromeInputs() const;
 
@@ -1699,9 +1704,10 @@ class ContourGuiApp:
     /// Like the GPU selection, it is the environment of this process only, which shells do not inherit.
     void keepMultimediaOffTheGpus();
 
-    /// Logs the GPU the first window's first frame was drawn on.
+    /// Logs the GPU the first window's first frame was drawn on, and passes on whether it is one
+    /// (onRenderingDeviceReported).
     /// @param window The window, before it is first exposed.
-    void logGpuInUse(QQuickWindow& window);
+    void reportGpuInUse(QQuickWindow& window);
 
     /// Watches @p window's first frame, unless a window is already watched.
     /// @param window The window, before it is first exposed.
@@ -1759,7 +1765,9 @@ class ContourGuiApp:
 
     std::shared_ptr<display::IGpuInventory const> _gpuInventory;
     std::vector<std::string> _selfOnlyEnvironment;
-    QMetaObject::Connection _gpuInUseLog; ///< Set once the first window's GPU report is wired.
+    QMetaObject::Connection _gpuInUseReport; ///< Set once the first window's GPU report is wired.
+    /// What draws the windows, as the first frame told; until then `renderer.backend` says what to expect.
+    std::optional<config::RenderingDevice> _renderingDevice;
     /// The OpenGL GPU renderer.gpu chose explicitly (Linux); unset when the driver decides.
     std::optional<std::string> _openGlGpuTitle;
     /// The GPU that could not render, when this process is Contour's restart without it.

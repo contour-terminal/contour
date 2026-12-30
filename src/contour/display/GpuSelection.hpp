@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <contour/config/ConfigFwd.hpp>
 #include <contour/config/GpuSelector.hpp>
 
 #include <algorithm>
@@ -144,6 +145,48 @@ namespace detail
     if (id == config::PciId {})
         return std::format("GPU: '{}' via {} (requested: {})", deviceName, backend, requested);
     return std::format("GPU: '{}' {} via {} (requested: {})", deviceName, id, backend, requested);
+}
+
+namespace detail
+{
+    /// What the graphics APIs call the software rasterizers, as a part of the device's name. OpenGL reports
+    /// no device type and Direct3D 11 and 12 none for WARP, so there the name is all there is to go by.
+    inline constexpr auto SoftwareRasterizerNames = std::array<std::string_view, 7> {
+        "llvmpipe",                      // Mesa, also behind Vulkan (lavapipe) and Qt's opengl32sw.dll
+        "softpipe",                      // Mesa without LLVM
+        "Software Rasterizer",           // Mesa's older swrast
+        "SwiftShader",                   // ANGLE's and Chromium's
+        "GDI Generic",                   // Windows' own OpenGL 1.1
+        "Microsoft Basic Render Driver", // WARP
+        "Apple Software Renderer",       // macOS' OpenGL
+    };
+} // namespace detail
+
+/// What the device a graphics API reports is, judged by what is really drawing.
+/// @param deviceName What the graphics API calls the device (QRhiDriverInfo::deviceName).
+/// @param kind The kind the API gives it; Other when it gives none.
+/// @return The device, or nullopt when the API says nothing about it.
+[[nodiscard]] constexpr std::optional<config::RenderingDevice> reportedRenderingDevice(
+    std::string_view deviceName, GpuKind kind) noexcept
+{
+    if (kind == GpuKind::Cpu)
+        return config::RenderingDevice::Software;
+    if (deviceName.empty())
+        return std::nullopt;
+    return std::ranges::any_of(detail::SoftwareRasterizerNames,
+                               [&](std::string_view name) { return deviceName.contains(name); })
+               ? config::RenderingDevice::Software
+               : config::RenderingDevice::Hardware;
+}
+
+/// What `renderer.backend` lets expect to draw, for as long as no frame has told (reportedRenderingDevice).
+/// @param backend The configured backend.
+/// @return Software for the software backend, else Hardware.
+[[nodiscard]] constexpr config::RenderingDevice expectedRenderingDevice(
+    config::RenderingBackend backend) noexcept
+{
+    return backend == config::RenderingBackend::Software ? config::RenderingDevice::Software
+                                                         : config::RenderingDevice::Hardware;
 }
 
 /// Chooses the GPU to render with.

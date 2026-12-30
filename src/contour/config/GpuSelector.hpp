@@ -19,6 +19,13 @@ struct PciId
     [[nodiscard]] constexpr bool operator==(PciId const&) const noexcept = default;
 };
 
+/// What draws the windows: a GPU, or the CPU standing in for one, for which every frame is expensive.
+enum class RenderingDevice : std::uint8_t
+{
+    Hardware = 0, ///< A GPU, or a device not known to be the CPU.
+    Software,     ///< A software rasterizer, such as Mesa's llvmpipe or Direct3D's WARP.
+};
+
 /// How `renderer.gpu` asks for a GPU.
 enum class GpuPreference : std::uint8_t
 {

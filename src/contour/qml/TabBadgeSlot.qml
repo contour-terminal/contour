@@ -38,8 +38,9 @@ Item {
     readonly property bool working: root.known && root.look.mark === "ring"
     readonly property bool spinning: root.working && root.progress < 0
     readonly property real progressAngle: root.working && root.progress >= 0 ? 360 * root.progress / 100.0 : 0
-    // Whether the window holding the slot is on screen, and whether the chrome animates at all: a program
-    // may work for hours in a minimized window, and under Reduce Motion nothing spins.
+    // Whether the window holding the slot is on screen: a program may work for hours in a minimized one. The
+    // spinner also asks motion.animatesEndlessly: nothing spins under Reduce Motion, nor on a software
+    // renderer, where every step of the ring repaints the whole window on the CPU.
     readonly property bool windowShown: Window.visibility !== Window.Hidden
                                         && Window.visibility !== Window.Minimized
 
@@ -56,7 +57,7 @@ Item {
 
         RotationAnimation on rotation {
             objectName: "tabBadgeSpinner"   // findChild() handle for the GUI test
-            running: root.spinning && root.windowShown && chromeStyle.motion.animates
+            running: root.spinning && root.windowShown && chromeStyle.motion.animatesEndlessly
             loops: Animation.Infinite
             from: 0
             to: 360

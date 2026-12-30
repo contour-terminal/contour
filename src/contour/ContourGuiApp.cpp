@@ -774,7 +774,7 @@ void ContourGuiApp::releaseRetiredExtensionsSoon()
 
 void ContourGuiApp::applyGraphicsDevice(QQuickWindow& window)
 {
-    logGpuInUse(window);
+    reportGpuInUse(window);
 #ifdef CONTOUR_WITH_GPU_SELECTION
     if (_graphicsDeviceSelector)
     {
@@ -902,25 +902,39 @@ int ContourGuiApp::writeLatencyProbeReport()
     return exitCode;
 }
 
-void ContourGuiApp::logGpuInUse(QQuickWindow& window)
+void ContourGuiApp::reportGpuInUse(QQuickWindow& window)
 {
     // The first window names the GPU its first frame was really drawn on, for every backend -- `auto`
     // chooses nothing itself, so this is the only place it shows. The first frame, not
     // sceneGraphInitialized: Qt emits that once per window even when it re-creates a lost device over and
     // over, so it would name a GPU that never drew. Runs on the render thread, which owns the QRhi.
-    if (_gpuInUseLog)
+    if (_gpuInUseReport)
         return;
-    _gpuInUseLog = connect(
+    _gpuInUseReport = connect(
         &window,
         &QQuickWindow::frameSwapped,
         &window,
         [this, &window, requested = _config.renderer.value().gpu] {
             _startupTimeline.mark(vthost::latency::StartupMark::FirstFrameSwapped);
             startupLog()("startup timeline:\n{}", _startupTimeline.describe());
+            // To the GUI thread, which the chrome belongs to.
+            auto const report = [this](config::RenderingDevice device) {
+                platform::postToObject(this, [this, device] { onRenderingDeviceReported(device); });
+            };
             auto const* const rhi = window.rhi();
             if (!rhi)
+            {
+                // Qt Quick's own rasterizer (QT_QUICK_BACKEND=software) draws without a QRhi.
+                if (window.rendererInterface()->graphicsApi() == QSGRendererInterface::Software)
+                    report(config::RenderingDevice::Software);
                 return;
+            }
             auto const info = rhi->driverInfo();
+            if (auto const device = display::reportedRenderingDevice(
+                    info.deviceName.toStdString(),
+                    info.deviceType == QRhiDriverInfo::CpuDevice ? display::GpuKind::Cpu
+                                                                 : display::GpuKind::Other))
+                report(*device);
             // Vulkan and Direct3D report the PCI ids; OpenGL reports none, and a software device's
             // Khronos vendor id (0x10005 for Mesa) is no PCI id either.
             auto const isPciId = info.vendorId <= 0xFFFF && info.deviceId <= 0xFFFF;
@@ -2734,6 +2748,8 @@ window::ChromeInputs ContourGuiApp::chromeInputs() const
         .secureInput = _secureInput->support(),
         .tabStyle = config::withTabPreset(_config.tabStyle.value()),
         .tabSeparators = config::editionDefaults(_config.defaultsEdition).tabSeparators,
+        .rendering = _renderingDevice.value_or(
+            display::expectedRenderingDevice(_config.renderer.value().renderingBackend)),
     };
 }
 
@@ -2921,6 +2937,12 @@ void ContourGuiApp::onAccessibilityPreferencesChanged(config::AccessibilityPrefe
     refreshChromeStyle();
     // The terminal's own animations follow the motion preference too, in every running session.
     sessionsManager().updateMotionPreference(preferences.motion);
+}
+
+void ContourGuiApp::onRenderingDeviceReported(config::RenderingDevice device)
+{
+    _renderingDevice = device;
+    refreshChromeStyle();
 }
 
 void ContourGuiApp::onPlatformAppearanceChanged(platform::PlatformAppearance const& appearance)

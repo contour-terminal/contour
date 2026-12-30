@@ -4,6 +4,7 @@
 #include <contour/config/AccessibilityPreferences.hpp>
 #include <contour/config/ChromeDensity.hpp>
 #include <contour/config/ChromeTokenGroups.hpp>
+#include <contour/config/GpuSelector.hpp>
 #include <contour/config/HighlightPair.hpp>
 #include <contour/config/TabStyle.hpp>
 #include <contour/config/UiStyle.hpp>
@@ -148,6 +149,8 @@ struct ChromeInputs
     config::TabStyleConfig tabStyle {}; ///< The configured `tab_style:`, laid over the row's tab look.
     /// Where the line between two joined tabs is drawn: the defaults edition's choice.
     config::TabSeparators tabSeparators = config::TabSeparators::Classic;
+    /// What draws the windows: on a software renderer nothing in the chrome animates without an end.
+    config::RenderingDevice rendering = config::RenderingDevice::Hardware;
 
     [[nodiscard]] bool operator==(ChromeInputs const&) const = default;
 };
