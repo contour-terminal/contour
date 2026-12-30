@@ -105,14 +105,16 @@ enum class SelectionAction : uint8_t
 
 /// Where a named profile or color scheme was defined, so the GUI can decide whether it may edit it.
 ///
-/// contour.yml-defined and built-in entities are shown but read-only in the settings page (editing
-/// them would mean the GUI silently shadowing the hand-maintained file); only @ref SideFile entities,
-/// which the GUI itself created, are editable.
+/// Hand-maintained and built-in entities are shown but read-only in the settings page (editing them would
+/// mean the GUI silently shadowing the hand-maintained file). Editable are @ref SideFile entities, which the
+/// GUI itself wrote, and @ref Generated profiles, which nobody wrote by hand: the first edit of one writes
+/// its side file.
 enum class SettingsOrigin : uint8_t
 {
     Builtin,    //!< A built-in default (e.g. the "default" color palette shipped with Contour).
     MainConfig, //!< Defined inline in the hand-maintained contour.yml.
     SideFile,   //!< Stored in a GUI-managed side file (profiles/, colorschemes/ or hosts/<name>.yml).
+    Generated,  //!< A profile Contour generated: unchanged in contour.yml, or not defined there at all.
 };
 
 /// Whether the loader could use the `settings.yml` beside `contour.yml`.

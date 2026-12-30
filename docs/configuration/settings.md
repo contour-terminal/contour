@@ -33,11 +33,33 @@ replaces the whole file at once, so a crash never leaves half of one.
 - **A file you edited meanwhile is never overwritten.** If an editor saves a profile while Settings has it
   open, Settings writes nothing, shows the version on disk, and says which file changed. That includes a file
   saved in a state that does not parse: it stays as you left it until you fix it.
-- **Profiles and color schemes defined in `contour.yml` are read-only.** The page says "Defined in contour.yml"
-  and offers **Duplicate to Edit**, which makes a copy Settings can change.
+- **The default profile can be edited as long as you have not changed it in `contour.yml`.** The `main` profile
+  Contour generated there belongs to Settings: the first edit saves the whole profile to `profiles/main.yml`,
+  which is used from then on. The same goes for a `contour.yml` that defines no `main` at all.
+- **A profile you changed or wrote yourself in `contour.yml` is read-only.** The page says "Defined in
+  contour.yml" and offers two ways on. **Duplicate to Edit** makes a copy under another name. **Edit in
+  Settings** saves the profile as it is to `profiles/<name>.yml` and edits that.
+- **Color schemes defined in `contour.yml` are read-only**, and offer **Duplicate to Edit**.
 - **With `gui_config_locked: true`** every control is disabled and nothing is written; a banner says why.
 - **A change that cannot be applied** (a value the loader would reject, or a folder you cannot write to) is refused
   with the reason, and the control goes on showing the value in effect.
+
+### When both files define a profile
+
+`profiles/<name>.yml` is used instead of the profile of that name in `contour.yml`, by every window, the daemon
+and the command line alike. If you change such a profile in `contour.yml`, the change has no effect while the
+other file is there; the profile's page says so. **Delete** removes what Settings saved, and the profile is then
+again what `contour.yml` defines. Such a profile cannot be renamed, because it would still exist under its old
+name: duplicate it instead.
+
+A profile that states only some settings takes the others from the default profile as `contour.yml` defines it,
+not as Settings changed it. A profile saved by Settings states them all.
+
+A profile counts as changed when it states any value that no release of Contour since 0.5.0 generated, or a
+setting that Contour does not generate. Comments and layout do not count. If in doubt, Contour takes a profile
+for yours: for example after you changed your login shell, or copied the file from another operating system.
+If `profiles/<name>.yml` is there but cannot be read, it is left alone, and the profile is read-only until you
+fix or remove that file.
 
 Names for new profiles and color schemes follow the rules of every system the configuration may travel to, so
 they cannot contain path separators or `..` and, because a configuration directory may be copied to Windows, may

@@ -30,6 +30,7 @@ add_library(contour_config STATIC
     DesktopButtonLayout.cpp DesktopButtonLayout.hpp
     FileOpenerTemplate.cpp FileOpenerTemplate.hpp
     FinishNotificationConfig.hpp
+    GeneratedProfile.cpp GeneratedProfile.hpp
     GlobalOverrides.cpp GlobalOverrides.hpp
     GpuSelector.cpp GpuSelector.hpp
     GuiConfigStore.cpp GuiConfigStore.hpp

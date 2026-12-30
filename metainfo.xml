@@ -131,6 +131,10 @@
           <li>Fixes the status line at the top (<code>status_line.position: top</code>) having the page's first row drawn over it, and a row moving a row down while it was selected</li>
           <li>Fixes the sidebar's tab rows of a window without a daemon showing "Terminal" instead of the title the shell set, until something else changed</li>
           <li>Shows a working directory beneath your home as <code>~/…</code> in the sidebar, as the pane header does, for a directory on this machine only: a path an ssh session or another machine's daemon reports is shown in full</li>
+          <li>Makes the default profile editable in Settings as long as it is unchanged in contour.yml: the first edit saves it to <code>profiles/main.yml</code>, which is used from then on</li>
+          <li>Adds "Edit in Settings" for a profile you changed in contour.yml yourself: it saves the profile as it is to <code>profiles/&lt;name&gt;.yml</code> and edits that; contour.yml is not changed</li>
+          <li>Fixes copies of a profile made in Settings losing its <code>wm_class</code>, <code>tab_label</code> and <code>frozen_dec_modes</code></li>
+          <li>Fixes <code>frozen_dec_modes</code> not freezing the modes it names: a mode number was taken for another mode, or for none</li>
           <li>Fixes new daemon sessions starting the old shell after you change a profile in Settings</li>
           <li>Fixes mouse reports: Alt is reported as a modifier (Super was, in its place), SGR-Pixels mode (1016) names the button that was released, and urxvt mode (1015) encodes the button as urxvt does and reports drags and releases</li>
           <li>Fixes programs being able to address the cursor outside the scrolling region in origin mode, DECFI scrolling the region while the cursor is above or below it, SGR colors out of range selecting another color, and the reply to a DECRQSS request for the columns per page (DECSCPP)</li>
