@@ -1321,16 +1321,12 @@ optional<LineOffset> Screen::findMarkerDownwards(LineOffset startLine) const
 
 void Screen::moveCursorTo(LineOffset line, ColumnOffset column)
 {
-    auto const [originAppliedLine, originAppliedColumn] = [&]() {
-        if (!_cursor.originMode)
-            return pair { line, column };
-        else
-            return pair { line + margin().vertical.from, column + margin().horizontal.from };
-    }();
+    // In origin mode the position is relative to the margins, and the margins are its bounds too: the
+    // cursor cannot be addressed out of the scrolling region, as in xterm's CursorSet().
+    auto const position = toRealCoordinate(CellLocation { .line = line, .column = column });
 
     _cursor.wrapPending = false;
-    _cursor.position =
-        clampToScreen(CellLocation { .line = originAppliedLine, .column = originAppliedColumn });
+    _cursor.position = _cursor.originMode ? clampToMargin(position) : clampToScreen(position);
     updateCursorIterator();
 }
 
@@ -1462,8 +1458,8 @@ void Screen::unscroll(LineCount n)
 
 void Screen::setCurrentColumn(ColumnOffset n)
 {
-    auto const col = _cursor.originMode ? margin().horizontal.from + n : n;
-    setCurrentAbsoluteColumn(col);
+    auto const column = applyOriginMode(n);
+    setCurrentAbsoluteColumn(_cursor.originMode ? margin().horizontal.clamp(column) : column);
 }
 
 void Screen::setCurrentAbsoluteColumn(ColumnOffset column)
@@ -2711,7 +2707,8 @@ void Screen::moveCursorToBeginOfLine()
 
 void Screen::moveCursorToLine(LineOffset n)
 {
-    moveCursorTo(n, _cursor.position.column);
+    // The column stays where it is. moveCursorTo() applies origin mode to it, so it takes the logical one.
+    moveCursorTo(n, logicalCursorPosition().column);
 }
 
 void Screen::moveCursorToNextTab()
@@ -2879,8 +2876,13 @@ void Screen::backIndex()
 
 void Screen::forwardIndex()
 {
-    if (*realCursorPosition().column == *margin().horizontal.to)
-        _grid.scrollLeft(GraphicsAttributes {}, margin());
+    // DECFI, the mirror image of DECBI (@see backIndex): sitting on the right margin it scrolls the
+    // margined region left by one column, but only while the cursor also lies within the vertical margins.
+    if (realCursorPosition().column == margin().horizontal.to)
+    {
+        if (margin().vertical.contains(realCursorPosition().line))
+            scrollLeft(ColumnCount(1));
+    }
     else
         moveCursorForward(ColumnCount(1));
 }
@@ -3531,7 +3533,7 @@ void Screen::requestStatusString(RequestStatusString value)
                 return std::format("{};{}s", 1 + *margin().horizontal.from, 1 + *margin().horizontal.to);
             case RequestStatusString::DECSCPP:
                 // EXTENSION: Usually DECSCPP only knows about 80 and 132, but we take any.
-                return std::format("{}|$", pageSize().columns);
+                return std::format("{}$|", pageSize().columns);
             case RequestStatusString::DECSNLS: return std::format("{}*|", pageSize().lines);
             case RequestStatusString::SGR: {
                 // Through the one shared encoder (vtbackend/SgrWriter.h), which `capture-pane -e`
@@ -3933,7 +3935,11 @@ namespace impl
             return ApplyResult::Invalid;
         }
 
-        Color parseColor(Sequence const& seq, size_t* pi)
+        /// Parses the color an SGR 38, 48 or 58 names.
+        /// @param seq The SGR sequence.
+        /// @param pi Index of the 38, 48 or 58; advanced to the last parameter belonging to the color.
+        /// @return the color, or std::nullopt if the parameters do not name one.
+        optional<Color> parseColor(Sequence const& seq, size_t* pi)
         {
             // We are at parameter index `i`.
             //
@@ -3969,19 +3975,23 @@ namespace impl
                     }
                     case 3: // ":3:F:C:M:Y" (TODO)
                     case 4: // ":4:F:C:M:Y:K" (TODO)
-                        *pi += len;
                         break;
                     case 5: // ":5:P"
-                        if (auto const p = seq.subparam(i, 2); p <= 255)
+                        if (len >= 2 && seq.subparam(i, 2) <= 255)
                         {
                             *pi += len;
-                            return static_cast<IndexedColor>(p);
+                            return static_cast<IndexedColor>(seq.subparam(i, 2));
                         }
                         break;
                     default:
                         // XXX invalid sub parameter
                         break;
                 }
+
+                // Not a color. The sub-parameters are part of this one parameter, so none of them is an
+                // attribute of its own.
+                *pi += len;
+                return std::nullopt;
             }
 
             // Compatibility mode, colors using ';' instead of ':'.
@@ -3995,7 +4005,7 @@ namespace impl
                     {
                         ++i;
                         auto const value = seq.param(i);
-                        if (i <= 255)
+                        if (value <= 255)
                         {
                             *pi = i;
                             return static_cast<IndexedColor>(value);
@@ -4039,9 +4049,9 @@ namespace impl
             {
             } // TODO: seq.logInvalidCSI("Invalid color indexing.");
 
-            // failure case, skip this argument
-            *pi = i + 1;
-            return Color {};
+            // failure case, skip what was read of the color
+            *pi = i;
+            return std::nullopt;
         }
 
         ApplyResult applySGR(auto& target, Sequence const& seq, size_t parameterStart, size_t parameterEnd)
@@ -4107,7 +4117,10 @@ namespace impl
                     case 35: target.setForegroundColor(IndexedColor::Magenta); break;
                     case 36: target.setForegroundColor(IndexedColor::Cyan); break;
                     case 37: target.setForegroundColor(IndexedColor::White); break;
-                    case 38: target.setForegroundColor(parseColor(seq, &i)); break;
+                    case 38:
+                        if (auto const color = parseColor(seq, &i))
+                            target.setForegroundColor(*color);
+                        break;
                     case 39: target.setForegroundColor(defaultColor()); break;
                     case 40: target.setBackgroundColor(IndexedColor::Black); break;
                     case 41: target.setBackgroundColor(IndexedColor::Red); break;
@@ -4117,7 +4130,10 @@ namespace impl
                     case 45: target.setBackgroundColor(IndexedColor::Magenta); break;
                     case 46: target.setBackgroundColor(IndexedColor::Cyan); break;
                     case 47: target.setBackgroundColor(IndexedColor::White); break;
-                    case 48: target.setBackgroundColor(parseColor(seq, &i)); break;
+                    case 48:
+                        if (auto const color = parseColor(seq, &i))
+                            target.setBackgroundColor(*color);
+                        break;
                     case 49: target.setBackgroundColor(defaultColor()); break;
                     case 51: target.setGraphicsRendition(GraphicsRendition::Framed); break;
                     case 53: target.setGraphicsRendition(GraphicsRendition::Overline); break;
@@ -4125,7 +4141,10 @@ namespace impl
                     case 55: target.setGraphicsRendition(GraphicsRendition::NoOverline); break;
                     // 58 is reserved, but used for setting underline/decoration colors by some other VTEs
                     // (such as mintty, kitty, libvte)
-                    case 58: target.setUnderlineColor(parseColor(seq, &i)); break;
+                    case 58:
+                        if (auto const color = parseColor(seq, &i))
+                            target.setUnderlineColor(*color);
+                        break;
                     case 90: target.setForegroundColor(BrightColor::Black); break;
                     case 91: target.setForegroundColor(BrightColor::Red); break;
                     case 92: target.setForegroundColor(BrightColor::Green); break;

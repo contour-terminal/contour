@@ -132,6 +132,7 @@
           <li>Shows a working directory beneath your home as <code>~/…</code> in the sidebar, as the pane header does, for a directory on this machine only: a path an ssh session or another machine's daemon reports is shown in full</li>
           <li>Fixes new daemon sessions starting the old shell after you change a profile in Settings</li>
           <li>Fixes mouse reports: Alt is reported as a modifier (Super was, in its place), SGR-Pixels mode (1016) names the button that was released, and urxvt mode (1015) encodes the button as urxvt does and reports drags and releases</li>
+          <li>Fixes programs being able to address the cursor outside the scrolling region in origin mode, DECFI scrolling the region while the cursor is above or below it, SGR colors out of range selecting another color, and the reply to a DECRQSS request for the columns per page (DECSCPP)</li>
           <li>Fixes Contour on Windows ending when a terminal is resized just as its program exits</li>
           <li>Fixes an image in one tab sometimes being drawn with another tab's picture, stretched to its size, such as a frame of a GIF played earlier in another tab flashing in place of the current one</li>
           <li>Fixes inline images drawn smaller than they were sent, such as the Mermaid diagrams Claude Code renders at twice their size, looking jagged: each pixel now averages the image pixels it covers instead of picking one of them, so text and thin lines in a picture stay smooth, and transparent edges keep their colour</li>

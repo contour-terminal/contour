@@ -236,6 +236,14 @@ TEST_CASE("DECRQSS reports the scroll-region margins", "[screen]")
     }
 }
 
+TEST_CASE("DECRQSS reports the columns per page (DECSCPP)", "[screen]")
+{
+    // The report is the sequence that would set it again: DECSCPP is CSI Pn $ |.
+    auto mock = MockTerm { PageSize { LineCount(10), ColumnCount(80) } };
+    mock.writeToScreen("\033P$q$|\033\\"); // DECRQSS "$|"
+    CHECK("\033P1$r80$|\033\\" == mock.terminal.peekInput());
+}
+
 TEST_CASE("DECRQSS reports the current SGR", "[screen]")
 {
     // The SGR report leads with a 0 (reset) and then lists only the attributes that differ from the
