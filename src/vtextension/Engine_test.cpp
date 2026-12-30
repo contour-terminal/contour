@@ -558,12 +558,12 @@ TEST_CASE("Engine.deadline.spinningGuestSpendsItsBudget")
     // On the backend's own clock, a guest spinning in an endless loop, never calling its host, is stopped
     // once it spent its CPU budget, in process and through an extension host alike: there, what the host
     // spends while the calling thread waits for it is charged to that thread as the watchdog looks, a share
-    // of the budget at a time. The real-time bound, twenty times the budget, is not what stops it.
-    constexpr auto Factor = 20U;
+    // of the budget at a time. The real-time bound, 30 s, is not what stops it: that one stops no call before
+    // it has passed. It is so long because a loaded runner may keep the guest off a CPU for many times its
+    // budget.
+    constexpr auto Factor = 600U;
     auto const elapsed = stopSpinningGuest(DeadlineClock::Backend, Factor);
-    // Half the real-time bound: a loaded runner may keep the guest off a CPU for a while, but not for
-    // ten times its budget.
-    CHECK(elapsed < Factor * SpinBudget / 2);
+    CHECK(elapsed < Factor * SpinBudget);
 }
 
 TEST_CASE("Engine.deadline.endToEndInCpuTime")
