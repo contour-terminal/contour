@@ -160,7 +160,7 @@ namespace
         [[nodiscard]] std::expected<QString, std::string> listen(QString const& name)
         {
 #ifdef Q_OS_WIN
-            auto const listenName = name;
+            auto const& listenName = name;
 #else
             auto directory = _config.socketDirectory;
             if (directory.isEmpty())

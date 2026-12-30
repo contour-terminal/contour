@@ -236,6 +236,22 @@ TEST_CASE("TextClusterGrouper.renderLine")
     CHECK(clusterGroup2.color == RGBColor { 0xF0, 0x80, 0x40 });
 }
 
+TEST_CASE("TextClusterGrouper routes unassigned legacy computing codepoints to font shaping",
+          "[legacy-computing]")
+{
+    auto recorder = EventRecorder {};
+    auto grouper = TextClusterGrouper(recorder);
+
+    grouper.beginFrame();
+    grouper.renderLine(
+        U"\U0001CCFD", LineOffset(0), RGBColor { 0xF0, 0x80, 0x40 }, TextStyle::Regular, LineFlag::None);
+    grouper.endFrame();
+
+    REQUIRE(recorder.events.size() == 1);
+    REQUIRE(std::holds_alternative<TextClusterGroup>(recorder.events.front()));
+    CHECK(std::get<TextClusterGroup>(recorder.events.front()).codepoints == U"\U0001CCFD");
+}
+
 TEST_CASE("TextClusterGrouper.renderLine.DoubleWhitespace")
 {
     // Here, we want to make sure that the text grouping does not
