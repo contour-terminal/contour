@@ -8,6 +8,7 @@
 
 #include <gsl/pointers>
 
+#include <functional>
 #include <list>
 #include <optional>
 
@@ -101,6 +102,15 @@ class ViCommands: public ViInputHandler::Executor
 
     [[nodiscard]] CellLocation globalCharUp(CellLocation location, char ch, unsigned count) const noexcept;
     [[nodiscard]] CellLocation globalCharDown(CellLocation location, char ch, unsigned count) const noexcept;
+
+    /// The start of the @p count-th visible line below @p line that @p matches accepts.
+    /// @param line The line to start below.
+    /// @param count How many matches to go down.
+    /// @param matches Whether a line is one looked for.
+    /// @return It, or the start of the page's last line when there are not that many.
+    [[nodiscard]] CellLocation lineStartBelow(LineOffset line,
+                                              unsigned count,
+                                              std::function<bool(LineOffset)> const& matches) const noexcept;
     [[nodiscard]] std::optional<CellLocation> toCharRight(CellLocation startPosition) const noexcept;
     [[nodiscard]] std::optional<CellLocation> toCharLeft(CellLocation startPosition) const noexcept;
     [[nodiscard]] std::optional<CellLocation> toCharRight(unsigned count) const noexcept;

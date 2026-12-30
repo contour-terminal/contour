@@ -881,12 +881,19 @@ CellLocation ViCommands::revealOrSnap(CellLocation position)
 
 CellLocation ViCommands::globalCharUp(CellLocation location, char ch, unsigned count) const noexcept
 {
+    enum class FirstRow : uint8_t
+    {
+        Counts,     ///< The row's start is above the cursor: a match right there is one.
+        SteppedOff, ///< The search is at the row's start already, and goes on above it.
+    };
     auto const pageTop = -viewedPage().historyLineCount().as<LineOffset>();
     auto result = CellLocation { .line = location.line, .column = ColumnOffset(0) };
+    auto firstRow = location.column == ColumnOffset(0) ? FirstRow::SteppedOff : FirstRow::Counts;
     while (count > 0)
     {
-        if (location.column == ColumnOffset(0) && result.line > pageTop)
+        if (firstRow == FirstRow::SteppedOff && result.line > pageTop)
             result.line = stepVisible(result.line, VerticalDirection::Up);
+        firstRow = FirstRow::SteppedOff;
         while (result.line > pageTop)
         {
             auto const& line = viewedPage().lineTextAt(result.line, false, true);
@@ -905,23 +912,27 @@ CellLocation ViCommands::globalCharUp(CellLocation location, char ch, unsigned c
 
 CellLocation ViCommands::globalCharDown(CellLocation location, char ch, unsigned count) const noexcept
 {
+    return lineStartBelow(location.line, count, [&](LineOffset candidate) {
+        auto const& line = viewedPage().lineTextAt(candidate, false, true);
+        return line.size() == 1 && line[0] == ch;
+    });
+}
+
+CellLocation ViCommands::lineStartBelow(LineOffset line,
+                                        unsigned count,
+                                        std::function<bool(LineOffset)> const& matches) const noexcept
+{
     auto const pageBottom = _terminal->pageSize().lines.as<LineOffset>() - 1;
-    auto result = CellLocation { .line = location.line, .column = ColumnOffset(0) };
-    while (count > 0)
+    for ([[maybe_unused]] auto const found: std::views::iota(0U, count))
     {
-        if (location.column == ColumnOffset(0) && result.line < pageBottom)
-            result.line = stepVisible(result.line, VerticalDirection::Down);
-        while (result.line < pageBottom)
-        {
-            auto const& line = viewedPage().lineTextAt(result.line, false, true);
-            if (line.size() == 1 && line[0] == ch)
+        // Off the line it is on first, whatever the column: its start is never below.
+        while (line < pageBottom && tryStepVisible(line, VerticalDirection::Down))
+            if (matches(line))
                 break;
-            if (!tryStepVisible(result.line, VerticalDirection::Down))
-                break;
-        }
-        --count;
+        if (line >= pageBottom)
+            break;
     }
-    return result;
+    return { .line = line, .column = ColumnOffset(0) };
 }
 
 // NOLINTNEXTLINE(readability-function-cognitive-complexity)
@@ -1062,24 +1073,9 @@ CellLocation ViCommands::translateToCellLocationAndRecord(ViMotion motion, unsig
             return addJumpHistory(result);
         }
         case ViMotion::LineMarkDown: // ]m
-        {
-            auto const pageBottom = _terminal->pageSize().lines.as<LineOffset>() - 1;
-            auto result = CellLocation { .line = cursorPosition.line, .column = ColumnOffset(0) };
-            while (count > 0)
-            {
-                if (cursorPosition.column == ColumnOffset(0) && result.line < pageBottom)
-                    result.line = stepVisible(result.line, VerticalDirection::Down);
-                while (result.line < pageBottom)
-                {
-                    if (viewedPage().isLineFlagEnabledAt(result.line, NavigationMarkFlags))
-                        break;
-                    if (!tryStepVisible(result.line, VerticalDirection::Down))
-                        break;
-                }
-                --count;
-            }
-            return addJumpHistory(result);
-        }
+            return addJumpHistory(lineStartBelow(cursorPosition.line, count, [&](LineOffset line) {
+                return viewedPage().isLineFlagEnabledAt(line, NavigationMarkFlags);
+            }));
         case ViMotion::ParenthesisMatching: // % TODO
             return findMatchingPairFrom(cursorPosition);
         case ViMotion::SearchResultBackward: // N TODO
@@ -1249,16 +1245,16 @@ optional<CellLocation> ViCommands::toCharRight(CellLocation startPosition) const
 
 optional<CellLocation> ViCommands::toCharLeft(CellLocation startPosition) const noexcept
 {
-    auto result = prev(startPosition);
-
-    while (true)
+    // By column, not by prev(): that one stays put at the top left of the oldest row, where a search for a
+    // character that is not there would never end.
+    auto result = startPosition;
+    while (result.column > ColumnOffset(0))
     {
-        if (result.line != startPosition.line)
-            return std::nullopt;
+        --result.column;
         if (viewedPage().compareCellTextAt(result, _lastChar))
             return result;
-        result = prev(result);
     }
+    return std::nullopt;
 }
 
 optional<CellLocation> ViCommands::toCharRight(unsigned count) const noexcept

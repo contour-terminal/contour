@@ -211,10 +211,9 @@ namespace
 std::expected<void, StateDecodeError> ExtendedKeyboardInputGenerator::validateExtendedState(
     ExtendedKeyboardState const& state)
 {
-    // The flags the protocol defines: 1, 2, 4, 8 and 16.
-    constexpr auto DefinedFlagBits = uint8_t { 0b1'1111 };
-    if (state.currentStackTop >= MaxStackDepth
-        || std::ranges::any_of(state.flags, [](uint8_t bits) { return (bits & ~DefinedFlagBits) != 0; }))
+    if (state.currentStackTop >= MaxStackDepth || std::ranges::any_of(state.flags, [](uint8_t bits) {
+            return (bits & ~DefinedKeyboardEventFlagBits) != 0;
+        }))
         return StateFailure { StateDecodeError::InvalidValue };
     return {};
 }

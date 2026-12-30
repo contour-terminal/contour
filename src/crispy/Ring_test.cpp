@@ -3,9 +3,13 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <format>
 #include <iostream>
+#include <type_traits>
+#include <utility>
+#include <vector>
 
 using crispy::FixedSizeRing;
 using crispy::Ring;
@@ -161,4 +165,22 @@ TEST_CASE("Ring.offset_negative")
     REQUIRE(r[-1] == 'c');
     REQUIRE(r[-2] == 'b');
     REQUIRE(r[-3] == 'a');
+}
+
+TEST_CASE("Ring.const_reverse_iterator")
+{
+    // The iterator points at the ring it was made from, which a cast to a ring of const elements is not.
+    static_assert(std::is_same_v<decltype(std::declval<Ring<int> const&>().rbegin().ring),
+                                 crispy::BasicRing<int> const*>);
+
+    Ring<int> ring;
+    for (auto const value: { 1, 2, 3 })
+        ring.push_back(value);
+    ring.rotate(1);
+
+    auto const values = std::vector<int> { std::as_const(ring).rbegin(), std::as_const(ring).rend() };
+
+    auto expected = std::vector<int> { ring.begin(), ring.end() };
+    std::ranges::reverse(expected);
+    CHECK(values == expected);
 }

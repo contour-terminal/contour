@@ -952,6 +952,22 @@ TEST_CASE("Terminal.typing reads the keyboard action and local echo modes withou
     CHECK(mc.replyData() == std::string(keys, 'a'));
 }
 
+TEST_CASE("Terminal.a focus change does not race the thread that renders", "[terminal][threading]")
+{
+    // The window tells of the focus on the GUI thread, without the state lock, while the render thread asks
+    // for it to draw the cursor. The case to run under ThreadSanitizer.
+    auto mc = MockTerm { PageSize { LineCount(10), ColumnCount(40) } };
+    mc.terminal.setStatusDisplay(vtbackend::StatusDisplayType::Indicator); // whose colors tell the focus
+
+    std::ignore = runWhileWriting([&] { mc.terminal.refreshRenderBuffer(); },
+                                  [&] {
+                                      std::ignore = mc.terminal.sendFocusOutEvent();
+                                      std::ignore = mc.terminal.sendFocusInEvent();
+                                  });
+
+    CHECK(mc.terminal.focused());
+}
+
 TEST_CASE("Terminal.a function key reads its user-defined string without racing the parser thread",
           "[terminal][threading]")
 {

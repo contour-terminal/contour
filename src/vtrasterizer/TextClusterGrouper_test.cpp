@@ -203,6 +203,31 @@ static ostream& operator<<(std::ostream& os, TextClusterGroup const& group)
 } // namespace std
 // }}}
 
+TEST_CASE("TextClusterGrouper.forceGroupStart: closes the group that is still open")
+{
+    // What TextRenderer does for the first cell of scaled text (OSC 66) that follows ordinary text.
+    auto recorder = EventRecorder {};
+    auto grouper = TextClusterGrouper { recorder };
+    auto constexpr Color = 0x102030_rgb;
+    auto const cellAt = [](int column) {
+        return CellLocation { .line = LineOffset(0), .column = ColumnOffset(column) };
+    };
+
+    grouper.beginFrame();
+    grouper.renderCell(cellAt(0), U"a", 1, Color, TextStyle::Regular, {});
+    grouper.forceGroupStart();
+    grouper.renderCell(cellAt(1), U"H", 1, Color, TextStyle::Regular, {});
+    grouper.endFrame();
+
+    REQUIRE(recorder.events.size() == 2);
+    auto const& before = std::get<TextClusterGroup>(recorder.events[0]);
+    auto const& after = std::get<TextClusterGroup>(recorder.events[1]);
+    CHECK(before.codepoints == U"a");
+    CHECK(before.initialPenPosition == cellAt(0));
+    CHECK(after.codepoints == U"H");
+    CHECK(after.initialPenPosition == cellAt(1));
+}
+
 TEST_CASE("TextClusterGrouper.renderLine")
 {
     // Here, we want to make sure that the text grouping does not

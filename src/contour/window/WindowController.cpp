@@ -4672,8 +4672,6 @@ void WindowController::rebuildActiveTabPaneProxies()
                 proxy->setChildren(nullptr, nullptr);
             else
                 proxy->setChildren(getProxy(p->first()->id()), getProxy(p->second()->id()));
-            proxy->notifyChanged();
-            proxy->notifyActiveChanged();
         }
     }
 
@@ -4687,6 +4685,18 @@ void WindowController::rebuildActiveTabPaneProxies()
         }
         else
             ++it;
+    }
+
+    // Told last: a binding that re-evaluates here reads other proxies as well, and one not updated yet still
+    // points at a pane the tree has freed.
+    for (auto const idValue: live | std::views::keys)
+    {
+        auto const it = _paneProxies.find(idValue);
+        if (it == _paneProxies.end())
+            continue;
+        auto* const proxy = it->second;
+        proxy->notifyChanged();
+        proxy->notifyActiveChanged();
     }
 
     refreshActiveTabLayoutRoot();

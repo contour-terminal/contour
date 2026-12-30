@@ -22,6 +22,7 @@
 #include <core/platform/NativeFileSystem.hpp>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <array>
@@ -2225,6 +2226,82 @@ TEST_CASE("a mirror keeping less history than the server numbers its lines as th
     CHECK(pageTopLineNumber(grid) == 10);
 }
 
+TEST_CASE("rows that scrolled off unseen reach the mirror's scrollback", "[vthost][mirror]")
+{
+    // The host sends a snapshot in place of an update when its rows have moved on too far, or when the page
+    // it shows is another one. The mirror kept its scrollback and repainted its page, and the rows that had
+    // scrolled off in between, which the snapshot carries, were left out without a trace.
+    struct Case
+    {
+        std::string_view name;
+        std::string before; ///< Written, and shown by the mirror, first.
+        std::string during; ///< Written in one go, its rows never on the mirror's page.
+        std::string after;  ///< What brings the mirror back to the primary page; empty if it never left.
+    };
+    auto const testCase = GENERATE(Case { .name = "more output than the host keeps",
+                                          .before = {},
+                                          .during = numberedRows(300),
+                                          .after = {} },
+                                   Case { .name = "output, then the alternate screen",
+                                          .before = {},
+                                          .during = numberedRows(60) + "\033[?1049h",
+                                          .after = "\033[?1049l" },
+                                   Case { .name = "the alternate screen left together with output",
+                                          .before = "\033[?1049h",
+                                          .during = "\033[?1049l" + numberedRows(3),
+                                          .after = {} });
+    CAPTURE(testCase.name);
+
+    auto h = MirrorHarness {};
+    auto const session = newSession(h.host);
+
+    auto scenario = [](MirrorHarness* h, vtworkspace::SessionId session, Case testCase) -> Task<void> {
+        auto const settled = [&](bool alternate) {
+            return waitUntil(&h->loop, [h, session, alternate] {
+                auto const& mirrored = h->mirror->currentScreen();
+                return h->mirror->isAlternateScreen() == alternate
+                       && mirrored.grid().renderMainPageText()
+                              == h->serverTerminal(session)->currentScreen().grid().renderMainPageText();
+            });
+        };
+        // Some scrollback on both sides, seen by the mirror as it grew.
+        serverWrites(h, session, "first\r\n" + numberedRows(40));
+        co_await settled(false);
+        auto const known = h->mirror->primaryScreen().grid().historyLineCount();
+        REQUIRE(known > vtbackend::LineCount(0));
+
+        if (!testCase.before.empty())
+        {
+            serverWrites(h, session, testCase.before);
+            co_await settled(true);
+        }
+        serverWrites(h, session, testCase.during);
+        co_await settled(!testCase.after.empty());
+        if (!testCase.after.empty())
+        {
+            serverWrites(h, session, testCase.after);
+            co_await settled(false);
+        }
+
+        // Every row the host still holds is there, and what the mirror held before stays above them.
+        auto const& serverGrid = h->serverTerminal(session)->primaryScreen().grid();
+        auto const& mirrorGrid = h->mirror->primaryScreen().grid();
+        auto const mirrored = unbox<int>(mirrorGrid.historyLineCount());
+        REQUIRE(mirrored >= unbox<int>(serverGrid.historyLineCount()));
+        for (auto const offset: std::views::iota(1, unbox<int>(serverGrid.historyLineCount()) + 1))
+        {
+            CAPTURE(offset);
+            CHECK(mirrorGrid.lineText(vtbackend::LineOffset(-offset))
+                  == serverGrid.lineText(vtbackend::LineOffset(-offset)));
+        }
+        CHECK(mirrorGrid.lineText(vtbackend::LineOffset(-mirrored)).starts_with("first"));
+
+        h->client->detach();
+    }(&h, session, testCase);
+
+    h.loop.blockOn(drive(&h, std::move(scenario)));
+}
+
 TEST_CASE("a client that attached on the alternate screen gets the primary's scrollback", "[vthost][mirror]")
 {
     // Attaching does not always find a session on the primary page. The daemon snapshots the
@@ -2392,6 +2469,38 @@ TEST_CASE("a fractionally scaled wire cell takes its mirrored line off the batch
     vtbackend::CellProxy(written, 1).write(vtbackend::GraphicsAttributes {}, U'x', 1);
     vtbackend::CellProxy(written, 1).setTextScale(fraction);
     CHECK(mirrored.shape == written.shape);
+}
+
+TEST_CASE("a color this client does not know comes off the wire as the default one", "[vthost][mirror]")
+{
+    // A newer daemon's color type, or a damaged one, would reach the renderer's switch over the types it
+    // knows, which has no answer to another. So would a bright color past the eighth.
+    auto const raw = GENERATE(0x05'00'00'01U, 0xFF'12'34'56U, 0x02'00'00'08U, 0x02'00'00'FFU);
+    CAPTURE(raw);
+    CHECK(vthost::colorFromRaw(raw) == vtbackend::Color::Default());
+
+    auto line = rowAt(0, "abcde");
+    line.fillForeground = line.fillBackground = line.fillUnderlineColor = raw;
+    for (auto& cell: line.cells)
+        cell.foreground = cell.background = cell.underlineColor = raw;
+    auto bare = BareMirror { BareMirrorShape {} };
+    auto screen = vthost::client::RemoteScreen {};
+    screen.columns = 5;
+    screen.lines = 1;
+    screen.rows.emplace(0, line);
+    bare.mirror->fullReplay(screen, vthost::client::LocalHistory::Discard);
+    bare.terminal->refreshRenderBuffer();
+}
+
+TEST_CASE("a color this client knows comes off the wire as it was sent", "[vthost][mirror]")
+{
+    using vtbackend::Color;
+    for (auto const color: { Color::Undefined(),
+                             Color::Default(),
+                             Color::Bright(7),
+                             Color::Indexed(uint8_t { 255 }),
+                             Color { vtbackend::RGBColor { 0x12, 0x34, 0x56 } } })
+        CHECK(vthost::colorFromRaw(vthost::rawColor(color)) == color);
 }
 
 TEST_CASE("a render-only cell flag never comes off the wire", "[vthost][mirror]")
@@ -3562,6 +3671,23 @@ TEST_CASE("PARITY an inline image", "[vthost][parity]")
                                             "\033[5;1H"
                                             "below-image",
                                             core::base64::encode(pixels)),
+                                mirrorShows(&h, "below-image"));
+    REQUIRE(serverHasImage(&h, session));
+    checkParity(gaps);
+}
+
+TEST_CASE("PARITY a ReGIS picture and a Sixel one over its corner", "[vthost][parity][image]")
+{
+    // Both in one update, so the client asks for both at once. The first alone is over the bound of the
+    // daemon's send queue, and the second then ended the connection as if the client had stopped reading.
+    auto h = MirrorHarness {};
+    auto const session = newSession(h.host);
+    auto const gaps = gapsAfter(&h,
+                                session,
+                                "\033P0pS(E)P[100,100]V[700,400]\033\\"
+                                "\033[H\033P0;1q\"1;1;20;20#1;2;100;0;0#1!20~-!20~-!20~\033\\"
+                                "\033[6;1H"
+                                "below-image",
                                 mirrorShows(&h, "below-image"));
     REQUIRE(serverHasImage(&h, session));
     checkParity(gaps);

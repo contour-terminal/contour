@@ -13,10 +13,11 @@ XTSMTITLE opcode — a genuine collision, which XTSMTITLE now owns.
 
 `Pl` is  `1` if the lines are to be counted logically and `0` if the lines are to be counted visually.
 
-A logical line is may be a wrapped line that spans more than one visual line, whereas a visual line
+A logical line may be a wrapped line that spans more than one visual line, and comes back as one line, whereas a visual line
 always maps to exactly one line on the screen.
 
-The parameter `Pr` is the number of lines to be captured.
+The parameter `Pr` is the number of lines to be captured, counted from the bottom of the page. If it is
+omitted or `0`, the page's line count is used.
 
 ## Response Syntax
 

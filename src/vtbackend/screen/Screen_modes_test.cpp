@@ -10,6 +10,7 @@
 
 #include <core/Escape.hpp>
 #include <core/Utils.hpp>
+#include <core/log/LogStore.hpp>
 
 #include <libunicode/convert.h>
 
@@ -19,6 +20,7 @@
 #include <cstddef>
 #include <ranges>
 #include <set>
+#include <string>
 #include <string_view>
 using core::escape;
 using namespace vtbackend;
@@ -1818,6 +1820,77 @@ TEST_CASE("DECCKSR carries back the id it was asked with", "[screen]")
     mock.writeToScreen("\033[?63;123n");
     INFO(mock.terminal.peekInput());
     REQUIRE(e(mock.terminal.peekInput()) == e("\033P123!~0000\033\\"));
+}
+
+TEST_CASE("DECOM homes the cursor", "[screen]")
+{
+    // Both ways, as xterm does: left where it was, it could stand outside the region origin mode confines
+    // it to, and a position report would name a row or column below 1.
+    auto mock = MockTerm { PageSize { LineCount(6), ColumnCount(10) } };
+    auto const& screen = mock.terminal.primaryScreen();
+
+    mock.writeToScreen("\033[?69h\033[3;5r\033[4;8s\033[6;10H");
+
+    mock.writeToScreen("\033[?6h");
+    CHECK(screen.realCursorPosition() == CellLocation { LineOffset(2), ColumnOffset(3) });
+    mock.writeToScreen("\033[6n");
+    CHECK(mock.terminal.peekInput() == "\033[1;1R");
+
+    mock.writeToScreen("\033[2;2H\033[?6l");
+    CHECK(screen.realCursorPosition() == CellLocation { LineOffset(0), ColumnOffset(0) });
+}
+
+TEST_CASE("DECSTR and DECRC change origin mode without homing the cursor", "[screen]")
+{
+    auto mock = MockTerm { PageSize { LineCount(6), ColumnCount(10) } };
+    auto const& screen = mock.terminal.primaryScreen();
+    mock.writeToScreen("\033[3;5r\033[?6h\033[2;2H");
+    auto const position = CellLocation { LineOffset(3), ColumnOffset(1) };
+    REQUIRE(screen.realCursorPosition() == position);
+
+    SECTION("DECSTR")
+    {
+        mock.writeToScreen("\033[!p");
+        CHECK(screen.realCursorPosition() == position);
+    }
+
+    SECTION("DECRC")
+    {
+        mock.writeToScreen("\0337\033[?6l\0338");
+        CHECK(screen.realCursorPosition() == position);
+    }
+    CHECK(screen.cursor().originMode == mock.terminal.isModeEnabled(DECMode::Origin));
+}
+
+TEST_CASE("DECSET 46 does not touch the logging", "[screen]")
+{
+    // xterm's logging mode. Any output could have switched on the whole process's logging with it, and with
+    // that the log of the characters typed; and, resetting it, have silenced the errors.
+    auto const enabledCategories = [] {
+        auto names = std::set<std::string> {};
+        for (auto const& category: core::log::get())
+            if (category.get().isEnabled())
+                names.emplace(category.get().name());
+        return names;
+    };
+    auto const before = enabledCategories();
+    // Leaves the logging as it was should the test fail.
+    auto const restore = core::Finally { [&] {
+        for (auto& category: core::log::get())
+            category.get().enable(before.contains(std::string(category.get().name())));
+    } };
+
+    auto mock = MockTerm { PageSize { LineCount(2), ColumnCount(5) } };
+    for (auto const* const sequence: { "\033[?46h", "\033[?46l" })
+    {
+        CAPTURE(core::escape(sequence));
+        mock.writeToScreen(sequence);
+        CHECK(enabledCategories() == before);
+    }
+
+    // Known, and never set.
+    mock.writeToScreen("\033[?46h\033[?46$p");
+    CHECK(mock.terminal.peekInput() == "\033[?46;2$y");
 }
 
 // NOLINTEND(misc-const-correctness,readability-function-cognitive-complexity)

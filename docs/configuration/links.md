@@ -112,6 +112,10 @@ names: a directory in your file manager, and a file with `file_opener`, or with
 the application your system associates with it. That application is the
 system's choice: on Windows and macOS, a program it is handed may run.
 
+A link that names a program on this machine opens a new window that runs it. The
+link is the output of some program, so Contour shows the path and asks first,
+every time.
+
 ## `file_opener`
 
 `file_opener` says how a detected file opens. The string form is the command

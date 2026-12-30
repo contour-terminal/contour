@@ -2515,6 +2515,23 @@ TEST_CASE("display: blur-behind and programmatic resize route through the live d
     h.pump();
 }
 
+TEST_CASE("display: a display outside any window takes its blur and its diagnostics", "[display][window]")
+{
+    // A profile change or a focus event reaches a display its window has let go of, as a closing pane's.
+    REQUIRE_DISPLAY_OR_SKIP();
+    DisplayHarness h;
+    auto* const parent = h.display->parentItem();
+    h.display->setParentItem(nullptr);
+    REQUIRE(h.display->window() == nullptr);
+
+    CHECK_NOTHROW(h.display->setBlurBehind(true));
+    CHECK_NOTHROW(h.display->setBlurBehind(false));
+    CHECK_NOTHROW(h.display->logDisplayInfo());
+
+    h.display->setParentItem(parent);
+    h.pump();
+}
+
 TEST_CASE("display: display-coupled session actions run against a live display", "[display][actions]")
 {
     REQUIRE_DISPLAY_OR_SKIP();

@@ -90,8 +90,8 @@ void TextClusterGrouper::renderCell(vtbackend::CellLocation position,
 {
     if (_forceUpdateInitialPenPosition)
     {
-        if (!SoftRequire(_codepoints.empty()))
-            flushTextClusterGroup();
+        // forceGroupStart() asks for this between two cells, with the group before it still open.
+        flushTextClusterGroup();
         _forceUpdateInitialPenPosition = false;
     }
 

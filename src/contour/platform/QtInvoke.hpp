@@ -137,8 +137,17 @@ class PostTarget
         _target = nullptr;
     }
 
+    /// Whether the target is gone. The answer keeps only on the target's own thread, which is where it is
+    /// withdrawn: for a call on its way there by another queue than the target's, asked as it arrives.
+    /// @return Whether withdraw() was called.
+    [[nodiscard]] bool isWithdrawn() const
+    {
+        auto const lock = std::scoped_lock { _mutex };
+        return _target == nullptr;
+    }
+
   private:
-    std::mutex _mutex;
+    mutable std::mutex _mutex;
     QObject* _target; ///< Guarded by _mutex; null once withdrawn.
 };
 

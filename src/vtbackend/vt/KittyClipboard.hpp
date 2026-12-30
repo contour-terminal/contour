@@ -66,6 +66,7 @@ enum class Error : uint8_t
 {
     MalformedMetadata, ///< The metadata was not a colon-separated list of key=value pairs.
     UnknownType,       ///< `type=` named something this terminal does not implement.
+    Reply,             ///< It carries a `status=`: a terminal's reply, such as our own echoed back to us.
 };
 
 /// Decodes one OSC 5522 packet.

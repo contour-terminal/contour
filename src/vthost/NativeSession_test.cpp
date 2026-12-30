@@ -1177,7 +1177,8 @@ struct NativeSessionFlushTester
         return releasedAfter(
                    [&] { return session.flushAt(session.claimFlush(), session._loop.clock().now()); })
                && releasedAfter([&] { return session.streamSnapshots(session.claimStreamer(streamed)); })
-               && releasedAfter([&] { return session.requeueOnSendRoom(session.claimRoomWaiter()); });
+               && releasedAfter([&] { return session.requeueOnSendRoom(session.claimRoomWaiter()); })
+               && releasedAfter([&] { return session.sendImages(session.claimImageSender()); });
     }
 
     /// @return Whether @p id's snapshot is queued or streaming.

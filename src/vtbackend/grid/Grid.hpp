@@ -643,7 +643,10 @@ class Grid
                                           ColumnOffset begin,
                                           std::optional<ColumnOffset> end) const;
 
-    [[nodiscard]] int computeLogicalLineNumberFromBottom(LineCount n) const noexcept;
+    /// @param n How many logical lines, counted from the bottom of the page upwards.
+    /// @return The row the topmost of them starts on: the oldest row if there are not that many, and the row
+    ///         below the page for none.
+    [[nodiscard]] LineOffset logicalLineFromBottom(LineCount n) const noexcept;
 
     [[nodiscard]] size_t zeroIndex() const noexcept { return _lines.zeroIndex(); }
     // }}}

@@ -25,6 +25,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <vector>
 using namespace vtbackend;
 using namespace vtbackend::test;
 using namespace std;
@@ -1129,6 +1130,87 @@ TEST_CASE("OSC.code_past_16_bits_names_no_function", "[OSC]")
     // Nor may a code past int overflow on the way.
     mock.writeToScreen("\033]99999999999;evil\033\\");
     CHECK(mock.windowTitle == "good");
+}
+
+TEST_CASE("captureBuffer: logical lines", "[screen]")
+{
+    auto mock = MockTerm { PageSize { LineCount(3), ColumnCount(10) }, LineCount { 5 } };
+    auto const captured = [&](LineCount count) {
+        mock.terminal.primaryScreen().captureBuffer(count, CaptureLineMode::Logical);
+        return e(mock.terminal.peekInput());
+    };
+
+    SECTION("the rows of a wrapped line come back as one line")
+    {
+        mock.writeToScreen("first\r\n0123456789abcdef");
+        CHECK(captured(LineCount(1)) == e("\033^314;0123456789abcdef\n\033\\\033^314;\033\\"));
+    }
+
+    SECTION("a line wrapped into the scrollback is one line, and counts as one")
+    {
+        mock.writeToScreen("first\r\n0123456789abcdefghijklmno\r\nx\r\ny");
+        CHECK(captured(LineCount(3)) == e("\033^314;0123456789abcdefghijklmno\nx\ny\n\033\\\033^314;\033\\"));
+    }
+
+    SECTION("blanks at the end of a wrapped row are part of the line")
+    {
+        mock.writeToScreen("01234567  abcdef");
+        // The two rows below hold nothing, and count.
+        CHECK(captured(LineCount(3)) == e("\033^314;01234567  abcdef\n\033\\\033^314;\033\\"));
+    }
+
+    SECTION("more lines than there are")
+    {
+        mock.writeToScreen("first\r\n0123456789abcdef");
+        CHECK(captured(LineCount(9)) == e("\033^314;first\n0123456789abcdef\n\033\\\033^314;\033\\"));
+    }
+}
+
+TEST_CASE("XTCAPTURE: a count of 0 is the page's line count", "[screen]")
+{
+    auto const* const sequence = GENERATE("\033[>0;0,t", "\033[>0,t", "\033[>,t");
+    CAPTURE(e(sequence));
+    auto mock = MockTerm { PageSize { LineCount(2), ColumnCount(5) }, LineCount { 5 } };
+    mock.writeToScreen("12345\r\n67890\r\nABCDE");
+
+    mock.writeToScreen(sequence);
+
+    CHECK(e(mock.terminal.peekInput()) == e("\033^314;67890\nABCDE\n\033\\\033^314;\033\\"));
+}
+
+TEST_CASE("OSC 5522: the terminal does not answer its own echoed replies", "[screen]")
+{
+    // With local echo on, what the terminal sends is parsed as output too. A reply names its request's
+    // type, so taking it for a request answered it again, several times over, without end.
+    auto mock = MockTerm { PageSize { LineCount(3), ColumnCount(20) } };
+    mock.writeToScreen("\033[12l");
+    mock.writeToScreen("\033]5522;type=read\033\\");
+
+    // Each round parses what the one before sent.
+    for ([[maybe_unused]] auto const round: std::views::iota(0, 5))
+        mock.terminal.flushInput();
+
+    CHECK(e(mock.replyData())
+          == e("\033]5522;type=read:status=OK\033\\\033]5522;type=read:status=DONE\033\\"));
+}
+
+TEST_CASE("OSC 60: a font size too large for a number is no size", "[screen]")
+{
+    struct FontRecordingTerm final: MockTerm<>
+    {
+        using MockTerm<>::MockTerm;
+        void setFontDef(FontDef const& fontSpec) override { fonts.push_back(fontSpec); }
+        std::vector<FontDef> fonts;
+    };
+    auto mock = FontRecordingTerm { PageSize { LineCount(2), ColumnCount(5) } };
+
+    mock.writeToScreen("\033]60;99999999999999999999;Mono\033\\");
+    mock.writeToScreen("\033]60;1250;Mono\033\\");
+
+    REQUIRE(mock.fonts.size() == 2);
+    CHECK(mock.fonts[0].size == 0.0);
+    CHECK(mock.fonts[0].regular == "Mono");
+    CHECK(mock.fonts[1].size == 12.5);
 }
 
 // NOLINTEND(misc-const-correctness,readability-function-cognitive-complexity)

@@ -54,6 +54,17 @@ inline constexpr char PathListSeparator =
                                                 std::string_view searchPath,
                                                 core::platform::FileSystem const& fileSystem);
 
+/// Finds the library file @p name on the absolute entries of @p searchPath. A loader handed a bare name also
+/// searches the working directory, and an empty or a relative entry names that directory or one beneath it:
+/// a library planted in a folder the user merely works in would be loaded. Here it never is.
+/// @param name The library's file name.
+/// @param searchPath The PATH value to search, @ref PathListSeparator separated.
+/// @param fileSystem Where the candidates are looked for.
+/// @return The library's absolute path, or std::nullopt where no entry has it.
+[[nodiscard]] std::optional<std::string> findLibraryOnPath(std::string_view name,
+                                                           std::string_view searchPath,
+                                                           core::platform::FileSystem const& fileSystem);
+
 /// The PATH an exec of a bare name searches, as the C library's execvp() picks it: the environment's, or
 /// where the environment has none, that library's own default -- confstr(_CS_PATH) on glibc, whose
 /// execvpe() searches CS_PATH ("/bin:/usr/bin" upstream, "/usr/bin" on Fedora); <paths.h>'s _PATH_DEFPATH
