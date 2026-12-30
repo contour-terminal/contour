@@ -1254,6 +1254,82 @@ TEST_CASE("BoxDrawingStyle: git arcs keep their own style only on thin branches"
     }
 }
 
+TEST_CASE("BoxDrawingRenderer renders every legacy computing block octant", "[boxdrawing][legacy-computing]")
+{
+    auto constexpr Size = ImageSize { Width(16), Height(32) };
+    auto const first =
+        BoxDrawingRendererTest::buildElements(BoxDrawingStyle {}, char32_t { 0x1CD00 }, Size, 1);
+    REQUIRE(first);
+    CHECK(first->size() == Size.area());
+    CHECK(countLitPixels(*first) == 64);
+    CHECK((*first)[(23 * 16) + 0] == 255);
+    CHECK((*first)[(23 * 16) + 8] == 0);
+    CHECK((*first)[0] == 0);
+    auto const second =
+        BoxDrawingRendererTest::buildElements(BoxDrawingStyle {}, char32_t { 0x1CD01 }, Size, 1);
+    REQUIRE(second);
+    CHECK(countLitPixels(*second) == 128);
+    CHECK((*second)[(31 * 16) + 8] == 255);
+    CHECK((*second)[(23 * 16) + 0] == 255);
+    CHECK_FALSE(BoxDrawingRenderer::renderable(char32_t { 0x1FBFB }));
+    CHECK_FALSE(BoxDrawingRenderer::renderable(char32_t { 0x1CCFF }));
+    CHECK_FALSE(BoxDrawingRenderer::renderable(char32_t { 0x1FB93 }));
+}
+
+namespace
+{
+
+/// Whether a codepoint of the two legacy computing blocks is assigned in Unicode 17.0.
+bool isAssignedLegacyComputing(char32_t codepoint)
+{
+    auto const within = [codepoint](char32_t first, char32_t last) {
+        return first <= codepoint && codepoint <= last;
+    };
+    return (within(0x1FB00, 0x1FBFA) && codepoint != 0x1FB93) || within(0x1CC00, 0x1CCFC)
+           || within(0x1CD00, 0x1CEB3) || within(0x1CEBA, 0x1CEBF);
+}
+
+/// Requires every assigned codepoint in [first, last) to be drawn natively, and every unassigned
+/// one to be left to the font; returns how many were drawn.
+int requireNativeLegacyComputing(char32_t first, char32_t last)
+{
+    auto constexpr Size = ImageSize { Width(32), Height(64) };
+    auto native = 0;
+    for (auto const codepoint: std::views::iota(first, last))
+    {
+        CAPTURE(static_cast<unsigned>(codepoint));
+        if (!isAssignedLegacyComputing(codepoint))
+        {
+            CHECK_FALSE(BoxDrawingRenderer::renderable(codepoint));
+            CHECK_FALSE(BoxDrawingRendererTest::buildElements(BoxDrawingStyle {}, codepoint, Size, 1));
+            continue;
+        }
+        REQUIRE(BoxDrawingRenderer::renderable(codepoint));
+        auto const tile = BoxDrawingRendererTest::buildElements(BoxDrawingStyle {}, codepoint, Size, 1);
+        REQUIRE(tile);
+        CHECK(tile->size() == Size.area());
+        CHECK(countLitPixels(*tile) > 0);
+        ++native;
+    }
+    return native;
+}
+
+} // namespace
+
+TEST_CASE("BoxDrawingRenderer natively renders every legacy computing glyph",
+          "[boxdrawing][legacy-computing]")
+{
+    // Unicode 17.0 leaves U+1FB93 and U+1FBFB..U+1FBFF unassigned.
+    CHECK(requireNativeLegacyComputing(0x1FB00, 0x1FC00) == 250);
+}
+
+TEST_CASE("BoxDrawingRenderer natively renders every legacy computing supplement glyph",
+          "[boxdrawing][legacy-computing]")
+{
+    // Unicode 17.0 leaves U+1CCFD..U+1CCFF and U+1CEB4..U+1CEB9 unassigned.
+    CHECK(requireNativeLegacyComputing(0x1CC00, 0x1CEC0) == 695);
+}
+
 TEST_CASE("BoxDrawingRenderer: renderers of different styles coexist", "[boxdrawing]")
 {
     // Nothing about the style is process-wide: building one renderer leaves another's glyphs alone. Both

@@ -616,6 +616,16 @@ enum class KeyboardEventFlag : uint8_t
 
 using KeyboardEventFlags = core::Flags<KeyboardEventFlag>;
 
+/// The bits of every flag the kitty keyboard protocol defines.
+inline constexpr auto DefinedKeyboardEventFlagBits = uint8_t { 0b1'1111 };
+
+/// @param bits The flags as a program sent them.
+/// @return Those the protocol defines: a later version's are dropped, as a query would else claim them.
+[[nodiscard]] constexpr KeyboardEventFlags definedKeyboardEventFlags(unsigned bits) noexcept
+{
+    return KeyboardEventFlags::fromValue(static_cast<uint8_t>(bits & DefinedKeyboardEventFlagBits));
+}
+
 /// How deep the kitty keyboard flag stack goes.
 inline constexpr size_t KittyKeyboardStackDepth = 32;
 

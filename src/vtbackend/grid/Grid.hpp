@@ -643,7 +643,10 @@ class Grid
                                           ColumnOffset begin,
                                           std::optional<ColumnOffset> end) const;
 
-    [[nodiscard]] int computeLogicalLineNumberFromBottom(LineCount n) const noexcept;
+    /// @param n How many logical lines, counted from the bottom of the page upwards.
+    /// @return The row the topmost of them starts on: the oldest row if there are not that many, and the row
+    ///         below the page for none.
+    [[nodiscard]] LineOffset logicalLineFromBottom(LineCount n) const noexcept;
 
     [[nodiscard]] size_t zeroIndex() const noexcept { return _lines.zeroIndex(); }
     // }}}
@@ -709,7 +712,6 @@ class Grid
     LineCount scrollUp(LineCount linesCountToScrollUp, GraphicsAttributes defaultAttributes = {}) noexcept;
     void scrollDown(LineCount n, GraphicsAttributes const& defaultAttributes, Margin const& margin);
     void unscroll(LineCount n, GraphicsAttributes const& defaultAttributes);
-    void scrollLeft(GraphicsAttributes defaultAttributes, Margin margin) noexcept;
 
     /// What scrollUp(@p n, ..., @p margin) is about to do to the contents the stable ids name.
     ///

@@ -3,11 +3,14 @@
 
 #include <vtpty/ChunkedWrite.hpp>
 #include <vtpty/OverlappedPipe.hpp>
+#include <vtpty/ProgramLookup.hpp>
 #include <vtpty/Win32Handle.hpp>
 
 #include <crispy/BufferObject.hpp>
 
+#include <core/Environment.hpp>
 #include <core/WideString.hpp>
+#include <core/platform/NativeFileSystem.hpp>
 
 #include <algorithm>
 #include <array>
@@ -66,6 +69,19 @@ namespace
         path.resize(directory + 1);
         return path + L"conpty.dll";
     }
+
+    /// @return The absolute path of the first conpty.dll on the PATH; empty where there is none. Looked up
+    /// here
+    ///         rather than by LoadLibraryW(), which searches the working directory for a bare name too.
+    [[nodiscard]] std::wstring conptyOnPath()
+    {
+        auto const searchPath = core::defaultEnvironment().get("PATH");
+        if (!searchPath)
+            return {};
+        auto const found =
+            findLibraryOnPath("conpty.dll", *searchPath, core::platform::NativeFileSystem::instance());
+        return found ? core::toUtf16(*found).value_or(std::wstring {}) : std::wstring {};
+    }
 } // namespace
 
 // Implementation of the ConPTY API
@@ -97,9 +113,10 @@ class ConPty::ConptyApiImpl
             ptyLog()("Using the conpty.dll in the executable's directory: {}", core::toUtf8(bundled));
             return;
         }
-        if (load(LoadLibraryW(L"conpty.dll"), ConsoleHost::OnPath))
+        auto const onPath = conptyOnPath();
+        if (!onPath.empty() && load(LoadLibraryW(onPath.c_str()), ConsoleHost::OnPath))
         {
-            ptyLog()("Using the conpty.dll found on the PATH");
+            ptyLog()("Using the conpty.dll found on the PATH: {}", core::toUtf8(onPath));
             return;
         }
 

@@ -1492,6 +1492,39 @@ TEST_CASE("TerminalSessionManager swap/move/toggle/resize route through the acti
     window->closeTabAtIndex(0);
 }
 
+TEST_CASE("WindowController: closing a pane tells no proxy while another still points at the closed one",
+          "[contour][multiwindow][split]")
+{
+    TestApp app(std::make_unique<contour::test::MockPtySessionFactory>());
+    auto& manager = app.manager();
+    ScopedController window { manager };
+    window->createNewTab();
+    manager.splitActivePane(/*vertical*/ true, window->activeSession());
+    manager.splitActivePane(/*vertical*/ false, window->activeSession());
+
+    // What a QML binding does as one proxy changes: read the others.
+    auto const readAll = [&window] {
+        for (auto const* proxy: window->findChildren<contour::session::PaneProxy*>())
+        {
+            std::ignore = proxy->isLeaf();
+            std::ignore = proxy->paneId();
+            std::ignore = proxy->session();
+        }
+    };
+    auto told = 0;
+    for (auto const* proxy: window->findChildren<contour::session::PaneProxy*>())
+        QObject::connect(proxy, &contour::session::PaneProxy::changed, [&] {
+            ++told;
+            readAll();
+        });
+
+    while (manager.model().workspace(window.id)->activeTab()->paneCount() > 1)
+        manager.closeActivePane(window->activeSession(), contour::session::SessionEnd::Destroy);
+    CHECK(told > 0);
+
+    window->closeTabAtIndex(0);
+}
+
 TEST_CASE("TerminalSessionManager zooming re-roots the rendered pane tree at the active leaf",
           "[contour][multiwindow][split][zoom]")
 {

@@ -583,7 +583,7 @@ void ScreenMirror::apply(RemoteScreen const& screen, proto::Delta const& delta)
             applyStatusLines(screen);
         if (delta.kittyKeyboardChanged != 0)
             _terminal->changeKeyboardProtocol([&](auto& protocol) {
-                protocol.flags() = vtbackend::KeyboardEventFlags::fromValue(delta.kittyKeyboardFlags);
+                protocol.flags() = vtbackend::definedKeyboardEventFlags(delta.kittyKeyboardFlags);
             });
         if (delta.modifyOtherKeysChanged != 0)
             _terminal->setModifyOtherKeys(delta.modifyOtherKeys);
@@ -719,14 +719,20 @@ void ScreenMirror::replay(RemoteScreen const& screen, LocalHistory history, Repl
         }
         else
         {
+            // A history rebuilt from the host's, which holds none, continues nothing this one held.
+            if (auto const oldTop =
+                    rebuildHistory || wantAlternate ? std::nullopt : continuedPrimaryTop(screen))
+                scrollInMissedRows(page, screen, *oldTop);
+            else
+                // Whatever local history sits above the page was NOT re-streamed
+                // and may no longer line up with the server's ids — a resize is the ordinary case, and
+                // there this terminal reflowed its own history into a different set of rows entirely,
+                // for which the server's ids have no counterpart. So nothing above the new base is
+                // addressable by id; rows scrolling in from here on are, and they all sit below it.
+                _alignedFloor = top;
+            // Whichever rows it shows, the page is rewritten.
             for (auto const row: std::views::iota(int64_t { 0 }, lines))
                 writeRow(page, screen, top + row, row);
-            // Only the page was rewritten. Whatever local history sits above it was NOT re-streamed
-            // and may no longer line up with the server's ids — a resize is the ordinary case, and
-            // there this terminal reflowed its own history into a different set of rows entirely,
-            // for which the server's ids have no counterpart. So nothing above the new base is
-            // addressable by id; rows scrolling in from here on are, and they all sit below it.
-            _alignedFloor = top;
         }
         placeHeads();
 
@@ -764,6 +770,45 @@ std::optional<proto::RowAddress> ScreenMirror::hostRowOf(int64_t stableId, uint6
     return proto::RowAddress { .stableId = hostRow, .generation = _primaryAnchor->hostIdGeneration };
 }
 
+std::optional<int64_t> ScreenMirror::continuedPrimaryTop(RemoteScreen const& screen) const
+{
+    auto const& grid = _terminal->primaryScreen().grid();
+    if (!_primaryAnchor || _primaryAnchor->mirrorIdGeneration != grid.stableIdGeneration()
+        || _primaryAnchor->hostIdGeneration != screen.stableIdGeneration || _primaryAnchor->origin != _origin)
+        return std::nullopt;
+    // A status line turned on or off moved the page's first line, and not what the lines hold.
+    auto const moved = grid.stableLineIdOf(vtbackend::LineOffset(0)) - _primaryAnchor->mirrorBase;
+    auto const oldTop = _primaryAnchor->hostTop + moved;
+    return oldTop <= pageTop() ? std::optional { oldTop } : std::nullopt;
+}
+
+void ScreenMirror::scrollInMissedRows(vtbackend::Screen& page, RemoteScreen const& screen, int64_t oldTop)
+{
+    auto const lines = unbox<int64_t>(page.pageSize().lines);
+    auto const top = pageTop();
+    auto const advanceTop = oldTop + lines;
+    _alignedFloor = _primaryAnchor->alignedFloor;
+
+    // The rows on this page may have changed before they scrolled off. One the host no longer names keeps
+    // what the mirror last saw.
+    for (auto const id:
+         std::views::iota(std::max(oldTop, _alignedFloor), std::max(advanceTop, _alignedFloor)))
+        if (rowOrNull(screen, id) != nullptr)
+            writeRow(page, screen, id, id - oldTop);
+
+    // From the first row the host still names: those before it are lost to both, and blank rows would only
+    // stand in their place. Nor from before the deepest row this terminal still holds in the end, which
+    // bounds the work a peer's far-away base can ask for.
+    auto const named = screen.rows.lower_bound(advanceTop);
+    auto const oldestNamed = named != screen.rows.end() ? named->first : top;
+    auto const retainable = top - unbox<int64_t>(page.grid().maxHistoryLineCount());
+    auto const scrollFrom = std::max(advanceTop, std::min(top, std::max(oldestNamed, retainable)));
+    if (scrollFrom > advanceTop)
+        _alignedFloor = scrollFrom;
+    for (auto const id: std::views::iota(scrollFrom, top + lines))
+        scrollInRow(page, screen, id);
+}
+
 void ScreenMirror::anchorPrimaryPage(RemoteScreen const& screen) noexcept
 {
     if (_screenType != 0)
@@ -771,7 +816,10 @@ void ScreenMirror::anchorPrimaryPage(RemoteScreen const& screen) noexcept
     auto const& grid = _terminal->primaryScreen().grid();
     _primaryAnchor = PageAnchor { .mirrorBase = grid.stableLineIdOf(vtbackend::LineOffset(0)),
                                   .mirrorIdGeneration = grid.stableIdGeneration(),
-                                  .hostIdGeneration = screen.stableIdGeneration };
+                                  .hostIdGeneration = screen.stableIdGeneration,
+                                  .hostTop = pageTop(),
+                                  .alignedFloor = _alignedFloor,
+                                  .origin = _origin };
 }
 
 void ScreenMirror::applySessionState(RemoteScreen const& screen)
@@ -798,7 +846,7 @@ void ScreenMirror::applySessionState(RemoteScreen const& screen)
     applyDefaultColors(screen.defaultForeground, screen.defaultBackground);
     applyStatusDisplay(screen.statusDisplayType, screen.activeStatusDisplay);
     _terminal->changeKeyboardProtocol([&](auto& protocol) {
-        protocol.flags() = vtbackend::KeyboardEventFlags::fromValue(screen.kittyKeyboardFlags);
+        protocol.flags() = vtbackend::definedKeyboardEventFlags(screen.kittyKeyboardFlags);
     });
     if (_terminal->modifyOtherKeys() != screen.modifyOtherKeys)
         _terminal->setModifyOtherKeys(screen.modifyOtherKeys);

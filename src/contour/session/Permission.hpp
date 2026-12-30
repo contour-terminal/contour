@@ -80,6 +80,9 @@ enum class GuardedRole : uint8_t
     /// A program asks, through the control API, to switch the window to another daemon or workspace
     /// (`workspace.switch`). The switches the user drives from the GUI itself are not guarded.
     SwitchWindow,
+    /// The user follows a link whose target, chosen by the program that printed it, is a program on this
+    /// machine (TerminalSession::followHyperlink()).
+    RunLinkedProgram,
 };
 
 /// The answers the user asked to stand for the rest of the session, per guarded role.
@@ -108,6 +111,7 @@ struct std::formatter<contour::session::GuardedRole>: std::formatter<std::string
             case contour::session::GuardedRole::BigPaste:  output = "paste large number of characters"; break;
             case contour::session::GuardedRole::RerunCommand: output = "run a command again"; break;
             case contour::session::GuardedRole::SwitchWindow: output = "switch the window"; break;
+            case contour::session::GuardedRole::RunLinkedProgram: output = "run a linked program"; break;
         }
         // clang-format on
         return formatter<string_view>::format(output, ctx);

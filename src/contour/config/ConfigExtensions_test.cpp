@@ -126,6 +126,7 @@ struct ExpectedEditionDefaults
     contour::config::SecureInputMode secureInput;
     contour::config::ConfirmClose confirmClose;
     contour::config::ConfirmPaste confirmPaste;
+    bool liveConfig; ///< `live_config`, a YAML boolean.
 };
 
 /// Every value the releases before the 2026 redesign shipped.
@@ -165,6 +166,7 @@ constexpr auto ClassicExpectation = ExpectedEditionDefaults {
     .secureInput = contour::config::SecureInputMode::Off,
     .confirmClose = contour::config::ConfirmClose::Sidebar,
     .confirmPaste = contour::config::ConfirmPaste::Large,
+    .liveConfig = false,
 };
 
 /// Every first-launch value of the 2026 redesign.
@@ -181,7 +183,7 @@ constexpr auto Native2026Expectation = ExpectedEditionDefaults {
     .fontSize = 12.0,
 #endif
     .lines = 30,
-    .columns = 100,
+    .columns = 120,
     .horizontalMargin = 8,
     .verticalMargin = 6,
     .statusLineLeft =
@@ -210,6 +212,7 @@ constexpr auto Native2026Expectation = ExpectedEditionDefaults {
     .secureInput = contour::config::SecureInputMode::Auto,
     .confirmClose = contour::config::ConfirmClose::Running,
     .confirmPaste = contour::config::ConfirmPaste::Risky,
+    .liveConfig = true,
 };
 
 /// The palette a built-in scheme name resolves to.
@@ -288,6 +291,7 @@ void checkEditionDefaults(contour::config::Config const& config, ExpectedEdition
     CHECK(config.secureInput.value() == expected.secureInput);
     CHECK(config.confirmClose.value() == expected.confirmClose);
     CHECK(config.confirmPaste.value() == expected.confirmPaste);
+    CHECK(config.live.value() == expected.liveConfig);
 
     auto const& mice = config.inputMappings.value().mouseMappings;
     auto const follow = std::ranges::find_if(mice, [](auto const& mapping) {
@@ -2276,13 +2280,33 @@ TEST_CASE("Classic edition hides the sidebar and keeps tabs on top", "[config][s
     CHECK(config.tabPlacement.value() == TabPlacement::Top);
 }
 
-TEST_CASE("Native2026 shows the sidebar with sidebar placement", "[config][sidebar]")
+TEST_CASE("Native2026 starts with the sidebar hidden, and places the tabs in it", "[config][sidebar]")
 {
     using contour::config::SidebarVisibility;
     using contour::config::TabPlacement;
     auto const config = contour::config::Config {};
-    CHECK(config.sidebar.value().visibility == SidebarVisibility::Shown);
+    CHECK(config.sidebar.value().visibility == SidebarVisibility::Hidden);
     CHECK(config.tabPlacement.value() == TabPlacement::Sidebar);
+}
+
+TEST_CASE("Native2026 keeps the sidebar, the size and live_config a file states", "[config][sidebar]")
+{
+    using contour::config::SidebarVisibility;
+    QTemporaryDir dir;
+    // What a build of master wrote before these three defaults changed.
+    auto const config = loadFromYaml(dir, R"(
+defaults_edition: native2026
+live_config: false
+default_profile: main
+sidebar:
+    visible: true
+profiles:
+    main:
+        terminal_size: { columns: 100, lines: 30 }
+)"sv);
+    CHECK(config.sidebar.value().visibility == SidebarVisibility::Shown);
+    CHECK_FALSE(config.live.value());
+    CHECK(config.profile().terminalSize.value().columns == vtbackend::ColumnCount(100));
 }
 
 TEST_CASE("the sidebar and the tab placement are read from the file", "[config][sidebar]")
@@ -2319,7 +2343,7 @@ profiles:
     main:
         shell: /bin/sh
 )"sv);
-        CHECK(config.sidebar.value().visibility == SidebarVisibility::Shown);
+        CHECK(config.sidebar.value().visibility == SidebarVisibility::Hidden);
         CHECK(config.sidebar.value().width == 260);
     }
 
@@ -2738,10 +2762,10 @@ profiles:
     REQUIRE(profile != nullptr);
     auto const& frozen = profile->frozenDecModes.value();
     // 25 (cursor visibility) and 2004 (bracketed paste) are valid DEC modes.
-    CHECK(frozen.at(static_cast<vtbackend::DECMode>(25)) == true);
-    CHECK(frozen.at(static_cast<vtbackend::DECMode>(2004)) == false);
+    CHECK(frozen.at(vtbackend::DECMode::VisibleCursor) == true);
+    CHECK(frozen.at(vtbackend::DECMode::BracketedPaste) == false);
     // 999999 is not a valid DEC mode: skipped, so never stored.
-    CHECK(!frozen.contains(static_cast<vtbackend::DECMode>(999999)));
+    CHECK(frozen.size() == 2);
 }
 
 TEST_CASE("Config: input_mapping match modes parse every flag arm", "[config]")

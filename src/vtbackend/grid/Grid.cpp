@@ -1317,29 +1317,17 @@ bool Grid::isLogicalLineBlank(LineOffset first,
 /**
  * Computes the relative line number for the bottom-most @p n logical lines.
  */
-int Grid::computeLogicalLineNumberFromBottom(LineCount n) const noexcept
+LineOffset Grid::logicalLineFromBottom(LineCount n) const noexcept
 {
-    int logicalLineCount = 0;
-    auto outputRelativePhysicalLine = *_pageSize.lines - 1;
-
-    auto i = _lines.rbegin();
-    while (i != _lines.rend())
+    auto const top = -boxed_cast<LineOffset>(historyLineCount());
+    auto line = boxed_cast<LineOffset>(_pageSize.lines);
+    for ([[maybe_unused]] auto const counted: std::views::iota(0, std::max(*n, 0)))
     {
-        if (!i->wrapped())
-            logicalLineCount++;
-        outputRelativePhysicalLine--;
-        ++i;
-        if (logicalLineCount == *n)
+        if (line <= top)
             break;
+        line = logicalLineHead(line - 1);
     }
-
-    while (i != _lines.rend() && i->wrapped())
-    {
-        outputRelativePhysicalLine--;
-        ++i;
-    }
-
-    return outputRelativePhysicalLine;
+    return line;
 }
 // }}}
 // {{{ Grid impl: scrolling
@@ -1698,26 +1686,6 @@ std::optional<RowMove> Grid::rowMoveOfUnscroll(LineCount n) const noexcept
     return RowMove { .changed = { .first = bottom - count + 1, .last = bottom },
                      .moved = { .first = bottom + 1, .last = bottom },
                      .by = 0 };
-}
-
-void Grid::scrollLeft(GraphicsAttributes defaultAttributes, Margin margin) noexcept
-{
-    for (LineOffset lineNo = margin.vertical.from; lineNo <= margin.vertical.to; ++lineNo)
-    {
-        auto& line = lineAt(lineNo);
-        auto const from = unbox<size_t>(margin.horizontal.from);
-        auto const to = unbox<size_t>(margin.horizontal.to) + 1;
-        auto const count = to - from;
-        if (count > 1)
-        {
-            // Blank line with matching fillAttrs is invariant under this rotation.
-            if (line.isBlankWithFillAttrs(defaultAttributes))
-                continue;
-            auto& storage = line.materializedStorage();
-            moveColumns(storage, from + 1, from, count - 1);
-            clearRange(storage, from + count - 1, 1, defaultAttributes);
-        }
-    }
 }
 
 // }}}

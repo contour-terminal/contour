@@ -5,6 +5,8 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <format>
+#include <string>
 #include <string_view>
 
 using namespace vtbackend;
@@ -237,4 +239,29 @@ TEST_CASE("XtSmGraphics.SixelGeometry.Read reports the given cell", "[screen][xt
     mock.writeToScreen("\033[?2;1S");
 
     CHECK(mock.terminal.peekInput() == "\033[?2;0;110;100S"sv);
+}
+
+TEST_CASE("XtSmGraphics.NumberOfColorRegisters.SetToValue answers what it applied", "[screen][xtsmgraphics]")
+{
+    auto mock = MockTerm { PageSize { LineCount(5), ColumnCount(11) } };
+    auto const ceiling = mock.terminal.sixelColorPalette()->maxSize();
+    auto const ask = [&](std::string_view sequence) {
+        mock.discardPendingReplies();
+        mock.writeToScreen(sequence);
+        mock.terminal.flushInput();
+        return std::string { mock.replyData() };
+    };
+
+    SECTION("a number below the ceiling")
+    {
+        CHECK(ask("\033[?1;3;16S") == "\033[?1;0;16S");
+        CHECK(ask("\033[?1;1S") == "\033[?1;0;16S");
+    }
+
+    SECTION("a number above it")
+    {
+        auto const answer = std::format("\033[?1;0;{}S", ceiling);
+        CHECK(ask("\033[?1;3;99999S") == answer);
+        CHECK(ask("\033[?1;1S") == answer);
+    }
 }

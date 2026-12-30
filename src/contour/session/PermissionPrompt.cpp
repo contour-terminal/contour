@@ -67,7 +67,9 @@ namespace
                                   .lines = std::move(lines),
                                   .denyText = std::string { row.denyText },
                                   .allowText = std::string { row.allowText },
-                                  .rememberText = std::string { SessionRememberText },
+                                  .rememberText = row.remembered == RememberedIn::Nowhere
+                                                      ? std::string {}
+                                                      : std::string { SessionRememberText },
                                   .rememberScope = PermissionMemory::Session,
                                   .initialMemory = PermissionMemory::Once,
                                   .defaultDecision = row.defaultDecision,
@@ -192,6 +194,15 @@ PermissionPrompt rerunPrompt(std::string_view displayedCommandLine)
         GuardedRole::RerunCommand,
         "Run this command again?",
         { verbatim(std::string { displayedCommandLine }), prose("It is typed at the prompt and entered.") });
+}
+
+PermissionPrompt runLinkedProgramPrompt(std::string_view path)
+{
+    return guardedPrompt(
+        GuardedRole::RunLinkedProgram,
+        "Run the program this link names?",
+        { verbatim(vtbackend::sanitizeCommandLine(path, vtbackend::SanitizePurpose::Display)),
+          prose("The link was printed by a program in this terminal. It opens in a new window.") });
 }
 
 PermissionPrompt switchWindowPrompt(SwitchTarget const& target,

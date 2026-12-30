@@ -434,6 +434,8 @@ TEST_CASE("TerminalSession: each guarded role remembers its decision for the ses
           "[contour][session][permission]")
 {
     using contour::session::GuardedRole;
+    using contour::session::guardedRoleRow;
+    using contour::session::RememberedIn;
     using contour::session::TerminalSession;
     using Executor = void (TerminalSession::*)(PermissionDecision, PermissionMemory);
 
@@ -450,6 +452,8 @@ TEST_CASE("TerminalSession: each guarded role remembers its decision for the ses
         ExecutorRow { .execute = &TerminalSession::executeShowHostWritableStatusLine,
                       .role = GuardedRole::ShowHostWritableStatusLine },
         ExecutorRow { .execute = &TerminalSession::applyPendingRerun, .role = GuardedRole::RerunCommand },
+        ExecutorRow { .execute = &TerminalSession::applyPendingLinkedProgram,
+                      .role = GuardedRole::RunLinkedProgram },
     };
 
     struct Answer
@@ -473,7 +477,8 @@ TEST_CASE("TerminalSession: each guarded role remembers its decision for the ses
             INFO(std::format("{} answered {} {}", row.role, answer.decision, answer.memory));
             auto session = makeDisplaylessSession(testApp.app());
             ((*session).*row.execute)(answer.decision, answer.memory);
-            if (answer.memory == PermissionMemory::Once)
+            if (answer.memory == PermissionMemory::Once
+                || guardedRoleRow(row.role).remembered == RememberedIn::Nowhere)
                 CHECK_FALSE(session->rememberedDecision(row.role).has_value());
             else
                 CHECK(session->rememberedDecision(row.role) == answer.decision);
@@ -2735,6 +2740,9 @@ TEST_CASE("TerminalSession: a file:// hyperlink is followed as the app's filesys
     CHECK((*session)(actions::FollowHyperlink {}));
 
     CHECK(launcher.openedUrls.empty());
+    CHECK(launcher.detached.empty());
+    session->executeRole(
+        contour::session::GuardedRole::RunLinkedProgram, PermissionDecision::Allow, PermissionMemory::Once);
     REQUIRE(launcher.detached.size() == 1);
     CHECK(launcher.detached.back().arguments.front() == QStringLiteral("config"));
     CHECK(launcher.detached.back().arguments.back() == localFileUrl(tool).toLocalFile());
@@ -2888,7 +2896,7 @@ TEST_CASE("TerminalSession: FollowHyperlink routes each URI class through the ex
     // The "is this an executable file" branch of followHyperlink() keys off POSIX owner-execute
     // permission; Windows determines executability by extension, not filesystem perms, so this Unix
     // semantics section does not apply there.
-    SECTION("a local file:// link to an executable file starts `contour config` without waiting for it")
+    SECTION("a local file:// link to an executable file asks, then starts `contour config` without waiting")
     {
         // The authority-free form reaches the executable branch too: it used to be classified as remote
         // (its host is ""), so a file:///path link to a script fell through to openUrl() instead.
@@ -2916,11 +2924,38 @@ TEST_CASE("TerminalSession: FollowHyperlink routes each URI class through the ex
         seedHoveredHyperlink(*session, uri);
         REQUIRE(session->terminal().tryGetHoveringHyperlink() != nullptr);
         CHECK((*session)(actions::FollowHyperlink {}));
+        // Asked first, naming the program: any output can print such a link, under any text.
+        using contour::session::GuardedRole;
+        CHECK(launcher.detached.empty());
+        REQUIRE(session->pendingPermissionAsk()
+                == contour::session::PermissionAsk { GuardedRole::RunLinkedProgram });
+        auto const lines = session->pendingPermission().value(QStringLiteral("lines")).toList();
+        REQUIRE_FALSE(lines.isEmpty());
+        CHECK(lines.front().toMap().value(QStringLiteral("text")).toString().toStdString()
+              == exePath.generic_string());
+
+        // Refused, nothing runs, and the next click asks again.
+        session->executeRole(GuardedRole::RunLinkedProgram, PermissionDecision::Deny, PermissionMemory::Once);
+        CHECK(launcher.detached.empty());
+        CHECK((*session)(actions::FollowHyperlink {}));
+        REQUIRE(session->pendingPermissionAsk().has_value());
+        CHECK(launcher.detached.empty());
+
+        // Another program's link followed meanwhile does not slip under the question already shown.
+        auto const otherPath = std::filesystem::path(tmp.path().toStdU16String()) / "other.sh";
+        std::filesystem::copy_file(exePath, otherPath);
+        seedHoveredHyperlink(*session, "file://" + authority + otherPath.string());
+        CHECK((*session)(actions::FollowHyperlink {}));
+
+        session->executeRole(
+            GuardedRole::RunLinkedProgram, PermissionDecision::Allow, PermissionMemory::Once);
+        CHECK_FALSE(session->pendingPermissionAsk().has_value());
         // Detached: the second Contour runs until its window is closed, and waiting for it would hold up
         // the GUI thread -- every window of this Contour -- all that time. The launcher has nothing that
         // waits for a program any more.
         REQUIRE(launcher.detached.size() == 1);
         CHECK(launcher.detached.back().arguments.contains(QStringLiteral("config")));
+        CHECK(launcher.detached.back().arguments.contains(QString::fromStdString(exePath.string())));
         // The path reaches `contour config` as the filesystem spells it, not as a URL.
         CHECK(launcher.detached.back().arguments.back() == QString::fromStdString(exePath.generic_string()));
     }

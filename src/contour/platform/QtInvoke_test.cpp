@@ -47,7 +47,9 @@ TEST_CASE("PostTarget posts until it is withdrawn, then drops", "[contour][qt][t
     QCoreApplication::sendPostedEvents(&receiver);
     CHECK(runs == 1);
 
+    CHECK_FALSE(target.isWithdrawn());
     target.withdraw();
+    CHECK(target.isWithdrawn());
     std::thread { [&] { target.post([&runs] { ++runs; }); } }.join();
     QCoreApplication::sendPostedEvents(&receiver);
     CHECK(runs == 1);

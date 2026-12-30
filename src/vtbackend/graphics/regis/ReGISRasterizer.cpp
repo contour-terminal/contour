@@ -104,6 +104,8 @@ void ReGISRasterizer::stamp(Pen const& pen, int x, int y) noexcept
         // spin here for every stamped pixel.
         auto const w = unbox<int>(_size.width);
         auto const h = unbox<int>(_size.height);
+        if (pen.shadeVertical ? (y < 0 || y >= h) : (x < 0 || x >= w))
+            return; // The whole span is beside the canvas.
         if (pen.shadeVertical)
             for (auto sx = std::max(0, std::min(x, pen.shadeReference));
                  sx <= std::min(w - 1, std::max(x, pen.shadeReference));
@@ -126,6 +128,20 @@ bool ReGISRasterizer::patternPaintsNext(Pen const& pen) noexcept
     return paints != 0;
 }
 
+bool ReGISRasterizer::isBesideCanvas(Pen const& pen, Point from, Point to) const noexcept
+{
+    auto const reach = std::max(1, pen.lineWidth);
+    auto const beside = [reach](int a, int b, int extent) {
+        return std::max(a, b) < -reach || std::min(a, b) - reach >= extent;
+    };
+    // Shading carries a line above or below the canvas onto it, or one left or right of it.
+    auto const besideHorizontally = beside(from.x, to.x, unbox<int>(_size.width));
+    auto const besideVertically = beside(from.y, to.y, unbox<int>(_size.height));
+    if (pen.shade)
+        return pen.shadeVertical ? besideVertically : besideHorizontally;
+    return besideHorizontally || besideVertically;
+}
+
 void ReGISRasterizer::plotDot(Pen const& pen, Point p) noexcept
 {
     // A dot always paints regardless of line pattern.
@@ -133,6 +149,14 @@ void ReGISRasterizer::plotDot(Pen const& pen, Point p) noexcept
 }
 
 void ReGISRasterizer::plotLine(Pen const& pen, Point from, Point to) noexcept
+{
+    // Capped: endpoints derive from unbounded wire coordinates, so a line to a far-off Point would spin
+    // here. MaxPlotSteps far exceeds the on-canvas span, so the visible line is unaffected.
+    auto stepsLeft = MaxPlotSteps;
+    plotLineWithin(pen, from, to, stepsLeft);
+}
+
+void ReGISRasterizer::plotLineWithin(Pen const& pen, Point from, Point to, int& stepsLeft) noexcept
 {
     // Zingl's integer Bresenham line, consuming one pattern step per pixel.
     auto x0 = from.x;
@@ -144,10 +168,9 @@ void ReGISRasterizer::plotLine(Pen const& pen, Point from, Point to) noexcept
     auto const sx = x0 < x1 ? 1 : -1;
     auto const sy = y0 < y1 ? 1 : -1;
     auto err = dx + dy;
-    // Cap the walk: endpoints derive from unbounded wire coordinates, so a line to a far-off Point
-    // would spin here. MaxPlotSteps far exceeds the on-canvas span, so the visible line is unaffected.
-    for (auto stepsLeft = MaxPlotSteps; stepsLeft-- > 0;)
+    while (stepsLeft > 0)
     {
+        --stepsLeft;
         if (patternPaintsNext(pen))
             stamp(pen, x0, y0);
         if (x0 == x1 && y0 == y1)
@@ -250,6 +273,7 @@ void ReGISRasterizer::plotCurve(Pen const& pen, std::span<Point const> points, b
         auto const dx = p2.x - p1.x;
         auto const dy = p2.y - p1.y;
         auto const steps = std::clamp(static_cast<int>(std::hypot(dx, dy)), 2, MaxPlotSteps);
+        auto stepsLeft = MaxPlotSteps; // For the whole segment: a cap per piece would multiply by the pieces.
         auto previous = p1;
         for (auto s = 1; s <= steps; ++s)
         {
@@ -266,7 +290,12 @@ void ReGISRasterizer::plotCurve(Pen const& pen, std::span<Point const> points, b
                                + ((-p0.y + (3.0 * p1.y) - (3.0 * p2.y) + p3.y) * t3));
             auto const current =
                 Point { .x = static_cast<int>(std::lround(cx)), .y = static_cast<int>(std::lround(cy)) };
-            plotLine(pen, previous, current);
+            // The steps go to what can be seen: a piece beside the canvas only moves the pattern on.
+            if (isBesideCanvas(pen, previous, current))
+                _patternPhase += static_cast<unsigned>(
+                    std::max(std::abs(current.x - previous.x), std::abs(current.y - previous.y)) + 1);
+            else
+                plotLineWithin(pen, previous, current, stepsLeft);
             previous = current;
         }
     }

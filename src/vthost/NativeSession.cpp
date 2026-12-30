@@ -477,9 +477,9 @@ void NativeSession::send(uint64_t serial, proto::DecodedPdu const& pdu, uint64_t
         // lets the drain — which is spawned onto the loop, not resumed inline — empty the queue
         // between frames. An attach that walked every pane pushing whole grids therefore had to
         // fit its entire payload under the bound at once, and two scrollback-heavy panes did not.
-        // Snapshots now go through @ref streamSnapshots, which waits for room before every piece,
-        // so the only producer left on this path is the incremental one, whose frames are small
-        // by construction.
+        // Snapshots now go through @ref streamSnapshots and pictures through @ref sendImages, which wait
+        // for room before every piece, so the only producer left on this path is the incremental one,
+        // whose frames are small by construction.
         errorLog()("{}: {}; disconnecting", _id, _writer.describeRefusal());
         _closed = true;
         // The queue closes _connection too. A close resumes a parked read at once, which can end
@@ -2371,6 +2371,55 @@ core::async::Task<void> NativeSession::streamSnapshots(SpawnedFlowClaim claim)
     }
 }
 
+core::async::Task<void> NativeSession::sendImages(SpawnedFlowClaim claim)
+{
+    // Given back as the body ends, for the reason streamSnapshots gives its claim back so.
+    auto const held = std::move(claim);
+    while (!_imageRequests.empty() && !_closed)
+    {
+        auto const request = _imageRequests.front();
+        _imageRequests.pop_front();
+        // One picture may be larger than the send queue's bound, which takes a frame of any size only while
+        // nothing else waits, and nothing after it until it is on its way out. So each has the queue to
+        // itself: a screen of two pictures asks for both at once, and that is no client too slow to read.
+        co_await core::net::pollUntil(&_loop, [this] {
+            return _closed || _writer.failure().has_value() || _writer.queuedBytes() == 0;
+        });
+        if (!_closed)
+            sendImage(request);
+    }
+}
+
+std::shared_ptr<vtbackend::Image const> NativeSession::requestedImage(proto::FetchImage const& fetch) const
+{
+    // Image ids are per-session ImagePool counters (each starts at 1), so the
+    // SAME numeric id names different images in different sessions. The lookup
+    // must be scoped to the session the requested cell belongs to — scanning
+    // every followed session and returning the first match paints the wrong
+    // picture whenever two sessions minted the same id.
+    auto* terminal = _host.terminal(SessionId { fetch.session });
+    return terminal != nullptr ? terminal->imagePool().findImageById(vtbackend::ImageId { fetch.imageId })
+                               : nullptr;
+}
+
+void NativeSession::sendImage(ImageRequest const& request)
+{
+    auto const image = requestedImage(request.fetch);
+    if (!image)
+    {
+        send(request.serial, proto::DecodedPdu { proto::ImageGone { .imageId = request.fetch.imageId } });
+        return;
+    }
+    auto data = proto::ImageData {};
+    data.imageId = request.fetch.imageId;
+    data.format = std::to_underlying(image->format());
+    data.width = unbox<uint32_t>(image->width());
+    data.height = unbox<uint32_t>(image->height());
+    data.data.assign(reinterpret_cast<std::byte const*>(image->data().data()),
+                     reinterpret_cast<std::byte const*>(image->data().data() + image->data().size()));
+    send(request.serial, proto::DecodedPdu { std::move(data) });
+}
+
 core::async::Task<void> NativeSession::sendSnapshotPieces(proto::Delta delta, SessionId session)
 {
     // The rows are the only part of a snapshot that grows without bound; everything else is one
@@ -2554,27 +2603,16 @@ void NativeSession::handlePdu(proto::DecodedFrame const& frame)
     }
     if (auto const* fetch = std::get_if<proto::FetchImage>(&frame.pdu))
     {
-        // Image ids are per-session ImagePool counters (each starts at 1), so the
-        // SAME numeric id names different images in different sessions. The lookup
-        // must be scoped to the session the requested cell belongs to — scanning
-        // every followed session and returning the first match paints the wrong
-        // picture whenever two sessions minted the same id.
-        auto* terminal = _host.terminal(SessionId { fetch->session });
-        if (terminal != nullptr)
-            if (auto const image = terminal->imagePool().findImageById(vtbackend::ImageId { fetch->imageId }))
-            {
-                auto data = proto::ImageData {};
-                data.imageId = fetch->imageId;
-                data.format = std::to_underlying(image->format());
-                data.width = unbox<uint32_t>(image->width());
-                data.height = unbox<uint32_t>(image->height());
-                data.data.assign(
-                    reinterpret_cast<std::byte const*>(image->data().data()),
-                    reinterpret_cast<std::byte const*>(image->data().data() + image->data().size()));
-                send(frame.serial, proto::DecodedPdu { data });
-                return;
-            }
-        send(frame.serial, proto::DecodedPdu { proto::ImageGone { .imageId = fetch->imageId } });
+        auto const request = ImageRequest { .serial = frame.serial, .fetch = *fetch };
+        if (!requestedImage(*fetch))
+        {
+            sendImage(request); // small, so nothing to wait for
+            return;
+        }
+        _imageRequests.push_back(request);
+        // Claimed before the spawn, for the reason requestSnapshot claims the streamer before its own.
+        if (_imageSender == ImageSender::Idle)
+            _loop.spawn(sendImages(claimImageSender()));
         return;
     }
     // Layout-authoring verbs (F2): route to the model. The resulting ModelEvents
@@ -3732,6 +3770,13 @@ NativeSession::SpawnedFlowClaim NativeSession::claimRoomWaiter()
                               [](NativeSession& self) noexcept { self._roomWaiter = RoomWaiter::Idle; } };
 }
 
+NativeSession::SpawnedFlowClaim NativeSession::claimImageSender()
+{
+    _imageSender = ImageSender::Sending;
+    return SpawnedFlowClaim { *this,
+                              [](NativeSession& self) noexcept { self._imageSender = ImageSender::Idle; } };
+}
+
 /// An awaiter, so its three members carry the names the coroutine machinery calls them by.
 struct NativeSession::SpawnedFlowsEnded
 {
@@ -3803,7 +3848,7 @@ core::async::Task<void> NativeSession::run()
     // run() returns (the unique_ptr goes out of scope immediately after the
     // co_await). Flows spawned before the disconnect may still hold `this` --
     // flushes parked until their deadlines, superseded ones included, or not
-    // started yet; the snapshot streamer; the waiter for send room -- so this
+    // started yet; the snapshot streamer; the waiter for send room; the image sender -- so this
     // barrier MUST remain the last thing run() does before it lets go of `this`.
     // Any refactoring that moves logic after this point opens a use-after-free
     // workspace on every one of them.
@@ -3830,7 +3875,7 @@ core::async::Task<void> NativeSession::run()
 bool NativeSession::spawnedFlowsEnded() const noexcept
 {
     return _flushesInFlight == 0 && !_streamingSession && _roomWaiter == RoomWaiter::Idle
-           && _layoutBatch == LayoutBatch::Closed;
+           && _layoutBatch == LayoutBatch::Closed && _imageSender == ImageSender::Idle;
 }
 
 core::async::Task<void> serveNativeClient(core::net::EventLoop* loop,

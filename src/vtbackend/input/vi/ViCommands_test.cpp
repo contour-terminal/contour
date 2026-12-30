@@ -969,6 +969,50 @@ TEST_CASE("vi.mark: `[m` and `]m` visit user marks and prompt marks alike", "[vi
     CHECK(mock.terminal.normalModeCursorPosition().line == vtbackend::LineOffset(3));
 }
 
+TEST_CASE("vi.mark: `]m` leaves the marked line from any column", "[vi][semanticblocks]")
+{
+    auto mock = setupMockTerminal("line 0\r\nline 1\r\nline 2\r\nline 3\r\nline 4\r\nline 5");
+    auto& screen = mock.terminal.currentScreen();
+    for (auto const line: { 0, 2, 4 })
+        screen.setLogicalLineFlags(vtbackend::LineOffset(line), vtbackend::LineFlag::UserMark, true);
+
+    mock.sendCharSequence("l");
+    REQUIRE(mock.terminal.normalModeCursorPosition() == 0_lineOffset + 1_columnOffset);
+
+    SECTION("]m")
+    {
+        mock.sendCharSequence("]m");
+        CHECK(mock.terminal.normalModeCursorPosition() == 2_lineOffset + 0_columnOffset);
+    }
+
+    SECTION("2]m")
+    {
+        mock.sendCharSequence("2]m");
+        CHECK(mock.terminal.normalModeCursorPosition() == 4_lineOffset + 0_columnOffset);
+    }
+}
+
+TEST_CASE("vi.motions: [[ and ]] from a column other than the first", "[vi]")
+{
+    auto mock = setupMockTerminal("{\r\na\r\n{\r\nb\r\n{\r\nccc");
+
+    SECTION("]] leaves the line it starts on")
+    {
+        mock.sendCharSequence("l"); // `{` alone on its line: the cursor goes to the blank after it
+        REQUIRE(mock.terminal.normalModeCursorPosition() == 0_lineOffset + 1_columnOffset);
+        mock.sendCharSequence("]]");
+        CHECK(mock.terminal.normalModeCursorPosition() == 2_lineOffset + 0_columnOffset);
+    }
+
+    SECTION("2[[ goes past the first one")
+    {
+        mock.sendCharSequence("5jl");
+        REQUIRE(mock.terminal.normalModeCursorPosition() == 5_lineOffset + 1_columnOffset);
+        mock.sendCharSequence("2[[");
+        CHECK(mock.terminal.normalModeCursorPosition() == 2_lineOffset + 0_columnOffset);
+    }
+}
+
 TEST_CASE("vi.mark: `vim` spans between a prompt mark and a user mark", "[vi][semanticblocks]")
 {
     // The text object walks up from the cursor and down from it; each walk stops at either kind of mark.
@@ -1360,3 +1404,77 @@ TEST_CASE("vi.link: ]x skips paths on the alternate screen unless enabled", "[vi
     CHECK(viCursor(term) == at(0, 2));
 }
 // }}}
+
+TEST_CASE("vi.motions: F and T stop at the start of the oldest row", "[vi]")
+{
+    // Nothing is left of the first column of the oldest row, and looking on there never ended.
+    auto mock = setupMockTerminal("hello world");
+    auto const motion = GENERATE("Fz", "Tz", "4Fl");
+    CAPTURE(motion);
+
+    mock.sendCharSequence("$");
+    auto const before = mock.terminal.normalModeCursorPosition();
+    REQUIRE(before == 0_lineOffset + 10_columnOffset);
+
+    mock.sendCharSequence(motion);
+    CHECK(mock.terminal.normalModeCursorPosition() == before);
+
+    SECTION("a character in the first column is found")
+    {
+        mock.sendCharSequence("Fh");
+        CHECK(mock.terminal.normalModeCursorPosition() == 0_lineOffset + 0_columnOffset);
+    }
+
+    SECTION("from the first column there is nowhere to go")
+    {
+        mock.sendCharSequence("0Fh");
+        CHECK(mock.terminal.normalModeCursorPosition() == 0_lineOffset + 0_columnOffset);
+    }
+}
+
+TEST_CASE("vi.visual: a resize ends visual mode", "[vi]")
+{
+    // The selection names columns the narrower page no longer has: drawing its extent in the status line and
+    // copying it both read past the end of the row, which ends the process.
+    auto mock = setupMockTerminal(
+        "hello wide world", vtbackend::PageSize { vtbackend::LineCount(6), vtbackend::ColumnCount(20) });
+    auto const mode = GENERATE("v", "V", "\x16");
+    CAPTURE(mode);
+
+    mock.sendCharSequence("$");
+    if (std::string_view { mode } == "\x16")
+        mock.terminal.inputHandler().setMode(vtbackend::ViMode::VisualBlock);
+    else
+        mock.sendCharSequence(mode);
+    REQUIRE(mock.terminal.selectionAvailable());
+
+    mock.terminal.resizeScreen(vtbackend::PageSize { vtbackend::LineCount(7), vtbackend::ColumnCount(5) });
+    mock.terminal.refreshRenderBuffer();
+
+    CHECK(mock.terminal.inputHandler().mode() == vtbackend::ViMode::Normal);
+    CHECK_FALSE(mock.terminal.selectionAvailable());
+
+    mock.sendCharSequence("y");
+}
+
+TEST_CASE("vi.visual: the status line it shows does not end visual mode", "[vi]")
+{
+    // Entering the mode shows the indicator status line, which takes a row from the page: a resize too.
+    auto mock = setupMockTerminal(
+        "one\r\ntwo\r\nthree", vtbackend::PageSize { vtbackend::LineCount(3), vtbackend::ColumnCount(20) });
+    mock.terminal.inputHandler().setMode(vtbackend::ViMode::Insert);
+    mock.terminal.setStatusDisplay(vtbackend::StatusDisplayType::None);
+    REQUIRE(mock.terminal.statusDisplayType() == vtbackend::StatusDisplayType::None);
+
+    auto const mode =
+        GENERATE(vtbackend::ViMode::Visual, vtbackend::ViMode::VisualLine, vtbackend::ViMode::VisualBlock);
+    CAPTURE(mode);
+    mock.terminal.inputHandler().setMode(mode);
+
+    CHECK(mock.terminal.statusDisplayType() == vtbackend::StatusDisplayType::Indicator);
+    CHECK(mock.terminal.inputHandler().mode() == mode);
+    CHECK(mock.terminal.selectionAvailable());
+
+    mock.terminal.refreshRenderBuffer();
+    mock.sendCharSequence("y");
+}

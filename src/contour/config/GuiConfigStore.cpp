@@ -42,12 +42,18 @@ namespace
                                                  == index;
                                       }),
                   "SideFileLocations is indexed by SideFileKind");
+    static_assert(SideFileLocations.size() == SideFileKindCount, "every SideFileKind needs a location");
 
     [[nodiscard]] SideFileLocation const& locationOf(SideFileKind kind)
     {
         return SideFileLocations.at(static_cast<size_t>(kind));
     }
 } // namespace
+
+std::filesystem::path sideFileDirectoryOf(SideFileKind kind)
+{
+    return std::filesystem::path { locationOf(kind).directory };
+}
 
 SideFile guiSettingsFile()
 {

@@ -29,6 +29,7 @@
 
 #include <vtbackend/core/ClipboardTarget.hpp>
 #include <vtbackend/core/CommandBlockId.hpp>
+#include <vtbackend/core/Image.hpp>
 #include <vtbackend/core/Primitives.hpp>
 
 #include <vtpty/ForegroundProcess.hpp>
@@ -1002,6 +1003,20 @@ class NativeSession final: public SessionStreamEvents, public UpgradeObserver
         Parked = 1, ///< One waits, and re-queues every session in @ref _recordsAwaitingRoom when it wakes.
     };
 
+    /// Whether @ref sendImages is live.
+    enum class ImageSender : uint8_t
+    {
+        Idle = 0,    ///< None: the next request spawns one.
+        Sending = 1, ///< One answers every request in @ref _imageRequests, and what is added to it meanwhile.
+    };
+
+    /// A client's request for a picture's pixels.
+    struct ImageRequest
+    {
+        uint64_t serial = 0;     ///< What the answer is told apart by.
+        proto::FetchImage fetch; ///< The picture asked for.
+    };
+
     /// One session's push, built under the terminal's lock and emitted after it is released.
     ///
     /// Building and emitting are separate steps because the two emission policies differ and
@@ -1257,6 +1272,17 @@ class NativeSession final: public SessionStreamEvents, public UpgradeObserver
     /// @param claim The streamer's claim on `this` (@see claimStreamer).
     [[nodiscard]] core::async::Task<void> streamSnapshots(SpawnedFlowClaim claim);
 
+    /// Answers every request in @ref _imageRequests in turn, each once the send queue is empty.
+    /// @param claim The sender's claim on `this` (@see claimImageSender).
+    [[nodiscard]] core::async::Task<void> sendImages(SpawnedFlowClaim claim);
+
+    /// @return The picture @p fetch names in its session, or nullptr when there is none.
+    [[nodiscard]] std::shared_ptr<vtbackend::Image const> requestedImage(
+        proto::FetchImage const& fetch) const;
+
+    /// Answers @p request with the picture's pixels, or with ImageGone when its session holds it no more.
+    void sendImage(ImageRequest const& request);
+
     /// Emits @p delta as one PDU, or as a run of @ref _snapshotPieceBytes-sized ones when its rows
     /// exceed that, waiting for room before each.
     /// @param delta The snapshot to send (consumed).
@@ -1431,11 +1457,13 @@ class NativeSession final: public SessionStreamEvents, public UpgradeObserver
     [[nodiscard]] SpawnedFlowClaim claimStreamer(vtworkspace::SessionId session);
     /// @return A claim that holds @ref _roomWaiter Parked until a requeueOnSendRoom() frame gives it back.
     [[nodiscard]] SpawnedFlowClaim claimRoomWaiter();
+    /// @return A claim that holds @ref _imageSender Sending until a sendImages() frame gives it back.
+    [[nodiscard]] SpawnedFlowClaim claimImageSender();
     /// @return A claim that holds @ref _layoutBatch Open until an endLayoutBatch() frame gives it back.
     [[nodiscard]] SpawnedFlowClaim claimLayoutBatch();
 
     /// @return Whether no flow this connection spawned holds `this` any more: no flush, no snapshot
-    ///         streamer, no waiter for send room, no layout batch left to end.
+    ///         streamer, no waiter for send room, no image sender, no layout batch left to end.
     [[nodiscard]] bool spawnedFlowsEnded() const noexcept;
 
     core::net::EventLoop& _loop;
@@ -1553,6 +1581,10 @@ class NativeSession final: public SessionStreamEvents, public UpgradeObserver
     /// Whether @ref requeueOnSendRoom is live, which @ref run waits out before it lets `this` go — kept
     /// apart from the set, which a closed session leaves while the waiter still holds `this`.
     RoomWaiter _roomWaiter = RoomWaiter::Idle;
+    /// The pictures asked for and not answered yet, in the order asked.
+    std::deque<ImageRequest> _imageRequests;
+    /// Whether @ref sendImages is live, which @ref run waits out before it lets `this` go.
+    ImageSender _imageSender = ImageSender::Idle;
     /// How this connection's end is told to the host: Closed once the client said Goodbye, else a drop.
     DetachKind _detachKind = DetachKind::Dropped;
     /// The directory the hello stated the attach's own session starts in (@ref attachSpawnRequest); empty for

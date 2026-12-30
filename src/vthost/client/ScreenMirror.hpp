@@ -386,6 +386,19 @@ class ScreenMirror
     /// @return The host's row the mirror page's first line shows: the viewport base plus the origin's line.
     [[nodiscard]] int64_t pageTop() const noexcept;
 
+    /// The host row the primary page's first line still holds, where a snapshot of the host's grid continues
+    /// it: neither grid renamed its rows since anchorPrimaryPage(), and the host's page only moved on.
+    /// @param screen The host's primary page, with pageTop() and _origin already read off it.
+    /// @return It; std::nullopt where the page's rows are no longer known by the host's ids.
+    [[nodiscard]] std::optional<int64_t> continuedPrimaryTop(RemoteScreen const& screen) const;
+
+    /// Scrolls into the primary page what the host's page moved on by since it stood at @p oldTop, so that
+    /// the rows between reach this mirror's scrollback. Leaves the page's own rows for the caller to write.
+    /// @param page This mirror's primary page.
+    /// @param screen The host's primary page, which pageTop() describes.
+    /// @param oldTop The host row the page's first line holds now. @see continuedPrimaryTop
+    void scrollInMissedRows(vtbackend::Screen& page, RemoteScreen const& screen, int64_t oldTop);
+
     /// Registers every URI in @p screen's side table that this terminal does not already hold under
     /// the wire id naming it, so `_linkIds` can translate the wire ids the rows carry. Ids are
     /// per-terminal counters, so a wire id means nothing until translated.
@@ -501,6 +514,9 @@ class ScreenMirror
         int64_t mirrorBase = 0;          ///< The stable id of the page's first line, in this mirror's grid.
         uint64_t mirrorIdGeneration = 0; ///< This grid's stable-id generation then.
         uint64_t hostIdGeneration = 0;   ///< The host grid's stable-id generation then.
+        int64_t hostTop = 0;             ///< The host row the page's first line held. @see pageTop
+        int64_t alignedFloor = 0;        ///< The primary page's _alignedFloor then.
+        vtbackend::CellLocation origin;  ///< The primary page's _origin then.
     };
     /// Unset until the primary page was first written.
     /// @see hostRowOf

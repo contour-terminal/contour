@@ -327,6 +327,29 @@ TEST_CASE("resolveExecutablePath falls back to the name it was given", "[command
     CHECK(vtpty::resolveExecutablePath("", pathList({ "/usr/bin" }), noFiles).empty());
 }
 
+TEST_CASE("findLibraryOnPath finds a library on the absolute PATH entries only", "[commandline]")
+{
+    // A loader given the bare name would take the one planted in the working directory.
+#ifdef _WIN32
+    auto const root = std::string { "C:" };
+#else
+    auto const root = std::string {};
+#endif
+    auto files = onlyTheseFiles({ root + "/work/conpty.dll",
+                                  root + "/work/bin/conpty.dll",
+                                  "bin/conpty.dll",
+                                  root + "/opt/conpty/conpty.dll" });
+    files.setCurrentPath(root + "/work");
+
+    CHECK_FALSE(vtpty::findLibraryOnPath("conpty.dll", "", files));
+    CHECK_FALSE(vtpty::findLibraryOnPath("conpty.dll", pathList({ "", "bin", "." }), files));
+    auto const found =
+        vtpty::findLibraryOnPath("conpty.dll", pathList({ "", "bin", root + "/opt/conpty" }), files);
+    REQUIRE(found);
+    CHECK(std::filesystem::path { *found }.generic_string() == root + "/opt/conpty/conpty.dll");
+    CHECK_FALSE(vtpty::findLibraryOnPath("bin/conpty.dll", pathList({ root + "/work" }), files));
+}
+
 TEST_CASE("execSearchPath is the environment's PATH, or the C library's default without one", "[commandline]")
 {
     // execvp()'s choice, kept by a spawn that looks the program up before the fork and runs execv().

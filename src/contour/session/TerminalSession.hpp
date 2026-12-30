@@ -22,6 +22,7 @@
 #include <contour/session/GutterChrome.hpp>
 #include <contour/session/HostedOperation.hpp>
 #include <contour/session/HyperlinkTooltip.hpp>
+#include <contour/session/LocalFileAction.hpp>
 #include <contour/session/MediaAccess.hpp>
 #include <contour/session/PastePolicy.hpp>
 #include <contour/session/PastePreview.hpp>
@@ -1443,6 +1444,12 @@ class TerminalSession: public QAbstractItemModel, public vtbackend::Terminal::Ev
     void applyPendingRerun(contour::session::permission::PermissionDecision decision,
                            contour::session::permission::PermissionMemory memory);
 
+    /// Runs the program followHyperlink() asked about, if @p decision allows it.
+    /// @param decision Whether the user allowed it.
+    /// @param memory How long the answer stands.
+    void applyPendingLinkedProgram(contour::session::permission::PermissionDecision decision,
+                                   contour::session::permission::PermissionMemory memory);
+
     /// Hands the switch a program asked for its answer (SwitchAsk::answered) -- with @p memory, which the
     /// asker keeps, not the session (GuardedRole::SwitchWindow is RememberedIn::Asker).
     /// @param decision Whether the user allowed it.
@@ -2302,6 +2309,12 @@ class TerminalSession: public QAbstractItemModel, public vtbackend::Terminal::Ev
     /// @return Whether the shell has shown a prompt. Takes the terminal lock.
     [[nodiscard]] window::ShellPromptPresence shellPromptPresence() const;
 
+    /// Runs @p fun on the GUI thread, through @p display's queue. That queue lives as long as the display,
+    /// which a closed session does not: one gone by the time @p fun's turn comes drops it.
+    /// @param display The display to post through.
+    /// @param fun What to run; may name this session, but must look _display up anew.
+    void postThrough(DisplaySurface& display, std::function<void()> fun);
+
     /// Announces the end recorded (sessionEndChanged()), and has the pane's header stop following the
     /// program in front, which has gone. GUI thread, outside _onClosedMutex.
     void announceSessionEnd();
@@ -2431,6 +2444,11 @@ class TerminalSession: public QAbstractItemModel, public vtbackend::Terminal::Ev
     void followReload(std::string const& profileName);
     bool resetConfig();
     void followHyperlink(vtbackend::HyperlinkInfo const& hyperlink);
+    /// Starts another Contour, detached, on a local file a link names.
+    /// @param action What is done with the file, for the message should it not start.
+    /// @param path The file.
+    /// @param editor What that Contour runs on the file; empty to run the file itself.
+    void startOnLocalFile(LocalFileAction action, std::string_view path, QStringList const& editor);
 
     /// What the follow gesture finds at the pointer's cell (vtbackend::Terminal::lookUpLinkAt()), read in the
     /// same hold of the terminal lock as the cell, and acted on as followLinkAt() acts.
@@ -3127,6 +3145,9 @@ class TerminalSession: public QAbstractItemModel, public vtbackend::Terminal::Ev
     /// The command line RerunCommand asked to run, while its dialog is up. Kept, not read again when the
     /// answer comes: the block's record may have gone by then, and what runs is what was shown.
     std::optional<vtbackend::CommandLineText> _pendingRerun;
+    /// The path of the program a followed link names, while its dialog is up (followHyperlink()). Kept, not
+    /// read again when the answer comes: what runs is what was shown. GUI thread only.
+    std::optional<std::string> _pendingLinkedProgram;
     /// The switch a program asked for, while its dialog is up (askToSwitchWindow()). GUI thread only.
     std::optional<SwitchAsk> _pendingSwitch;
     /// What askToSwitchWindow() named the last question it asked; @see withdrawSwitchAsk().
