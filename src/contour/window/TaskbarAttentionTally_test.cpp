@@ -116,7 +116,7 @@ TEST_CASE("taskbarAttention.aDirectoryCountsItsBlockedTabsButTheDisplayedWorkspa
         };
     };
     auto const tab = [](std::vector<DirectoryPane> panes) {
-        return DirectoryTab { .id = 0, .title = {}, .name = {}, .panes = std::move(panes) };
+        return DirectoryTab { .id = 0, .name = {}, .panes = std::move(panes) };
     };
     auto const blocked = pane(vtbackend::ProgramState::Blocked);
     auto const working = pane(vtbackend::ProgramState::Working);

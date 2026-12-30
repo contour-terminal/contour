@@ -89,7 +89,6 @@ namespace
     tab.view.activePane = vtworkspace::PaneId { 2 };
     tab.view.zoom = vtworkspace::ZoomState::Zoomed;
     tab.view.recentPanes = { vtworkspace::PaneId { 2 }, vtworkspace::PaneId { 1 } };
-    tab.view.title = "build";
     tab.view.colors[1] = vtbackend::RGBColor { 1, 2, 3 };
     auto workspace = vtworkspace::WorkspaceState {};
     workspace.id = vtworkspace::WorkspaceId { 9 };
@@ -144,7 +143,6 @@ void requireSame(HandoverImage const& actual, HandoverImage const& expected)
     CHECK(tab.root.children.at(1).session == vtworkspace::SessionId { 2 });
     CHECK(tab.view.zoom == vtworkspace::ZoomState::Zoomed);
     CHECK(tab.view.recentPanes == wanted.tabs.at(0).view.recentPanes);
-    CHECK(tab.view.title == std::optional<std::string> { "build" });
     CHECK(tab.view.colors == wanted.tabs.at(0).view.colors);
     CHECK(actual.objects.workspaces.size() == 1);
     CHECK(actual.objects.panes.at(1).uuid == uuidOf(0xA4));
@@ -457,8 +455,8 @@ TEST_CASE("a mutated handover stream is refused or decoded, never fatal", "[hand
 namespace
 {
 
-/// An image whose every name-bearing field is set: the workspace's, the tab's and the pane's name, the tab's
-/// runtime title, and the session's name. Recorded as testing::RecordedHandoverNames.
+/// An image whose every name-bearing field is set: the workspace's, the tab's and the pane's name, and the
+/// session's name. Recorded as testing::RecordedHandoverNames.
 [[nodiscard]] HandoverImage namedImage()
 {
     auto tab = vtworkspace::TabState {};
@@ -466,7 +464,6 @@ namespace
     tab.root = leaf(3, 1);
     tab.view.activePane = vtworkspace::PaneId { 3 };
     tab.view.recentPanes = { vtworkspace::PaneId { 3 } };
-    tab.view.title = "edited {Cwd}";
     auto workspace = vtworkspace::WorkspaceState {};
     workspace.id = vtworkspace::WorkspaceId { 1 };
     workspace.tabs = { tab };
@@ -525,7 +522,6 @@ TEST_CASE("the handover stream of a named workspace, tab and pane is pinned", "[
     CHECK(tab.root.session == vtworkspace::SessionId { 1 });
     CHECK(tab.view.activePane == vtworkspace::PaneId { 3 });
     CHECK(tab.view.recentPanes == image.tree.workspaces.at(0).tabs.at(0).view.recentPanes);
-    CHECK(tab.view.title == std::optional<std::string> { "edited {Cwd}" });
     CHECK(decoded->objects.workspaces.at(0).uuid == uuidOf(0xC1));
     CHECK(decoded->objects.tabs.at(0).uuid == uuidOf(0xC2));
     CHECK(decoded->objects.panes.at(0).uuid == uuidOf(0xC3));
@@ -539,6 +535,15 @@ TEST_CASE("the handover stream of a named workspace, tab and pane is pinned", "[
     CHECK(decoded->sessions.at(0).id == vtworkspace::SessionId { 1 });
     CHECK(decoded->sessions.at(0).uuid == uuidOf(0xC3));
     CHECK(decoded->sessions.at(0).name == "logs");
+}
+
+TEST_CASE("a handover stream whose tab carries the retired title decodes without it",
+          "[handover][encoding-pin]")
+{
+    auto const decoded = decodeHandover(testing::RecordedHandoverRetiredTitle);
+    REQUIRE(decoded.has_value());
+    // What is encoded anew is the same image, the title gone and everything around it kept.
+    CHECK(std::ranges::equal(encodeHandover(*decoded), testing::RecordedHandoverNames));
 }
 
 TEST_CASE("a workspace's colour crosses a handover, and having none does too", "[handover][workspace-color]")
@@ -559,11 +564,11 @@ TEST_CASE("a workspace's colour crosses a handover, and having none does too", "
 TEST_CASE("a handover image from before the workspace colour carries none", "[handover][workspace-color]")
 {
     // Written by a daemon that knew no workspace colour: its workspaces come across without one.
-    auto const decoded = decodeHandover(testing::RecordedHandoverNames);
+    auto const decoded = decodeHandover(testing::RecordedHandoverRetiredTitle);
     REQUIRE(decoded.has_value());
     REQUIRE(decoded->tree.workspaces.size() == 1);
     CHECK_FALSE(decoded->tree.workspaces.front().color.has_value());
-    // And a workspace without one is written as that daemon wrote it, so that daemon reads it back.
+    // And a workspace without one is written without the field, so that daemon reads it back.
     CHECK(std::ranges::equal(encodeHandover(namedImage()), testing::RecordedHandoverNames));
 }
 

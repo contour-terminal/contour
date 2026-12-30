@@ -56,8 +56,6 @@
 #include <vtcontrol/Api.hpp>
 #include <vtcontrol/Events.hpp>
 #include <vtcontrol/Json.hpp>
-#include <vtcontrol/LegacySpelling.hpp>
-#include <vtcontrol/testing/LegacyShapes.hpp>
 #include <vthost/CommandBlockWire.hpp>
 #include <vthost/DaemonControlWire.hpp>
 #include <vthost/FlushPolicy.hpp>
@@ -5850,9 +5848,8 @@ TEST_CASE("a name one client sets reaches the other client's layout", "[vthost][
     auto const* tab = h.host.createTab();
     REQUIRE(tab != nullptr);
     auto const session = tab->rootPane()->session().value;
-    auto const editing = proto::ClientHello {
-        .capabilities = proto::CapabilitySet::of({ proto::Capability::TabEdits, proto::Capability::Names })
-    };
+    auto const editing =
+        proto::ClientHello { .capabilities = proto::CapabilitySet::of({ proto::Capability::TabEdits }) };
     auto const watcherHello = encodeRequest({ editing });
     auto const editorRequest = encodeRequest(
         { editing,
@@ -5863,8 +5860,7 @@ TEST_CASE("a name one client sets reaches the other client's layout", "[vthost][
     auto const titled = [workspace =
                              h.host.workspaceId().value](std::vector<proto::DecodedFrame> const& got) {
         auto const* layout = lastLayoutOf(got, workspace);
-        return layout != nullptr && !layout->tabs.empty() && layout->tabs.front().name == "build"
-               && layout->tabs.front().title.empty();
+        return layout != nullptr && !layout->tabs.empty() && layout->tabs.front().name == "build";
     };
     h.loop.blockOn(
         core::net::testing::allOf(h.serverOne->run(),
@@ -5882,11 +5878,7 @@ TEST_CASE("a name one client sets reaches the other client's layout", "[vthost][
     CHECK(tab->name() == "build");
 }
 
-namespace
-{
-/// @return The first tab of the LayoutState a client gets on attaching with @p hello to a host whose only
-///         tab is named "build".
-[[nodiscard]] proto::WireTab namedTabAsAttachedWith(proto::ClientHello hello)
+TEST_CASE("a window gets a tab's name on attaching", "[vthost][native][tab-edits]")
 {
     auto h = NativeHarness {};
     auto const session = newSession(h.host);
@@ -5895,33 +5887,16 @@ namespace
     h.host.objects().setName(vtcontrol::ObjectRef { .kind = vtcontrol::ObjectKind::Tab,
                                                     .uuid = *h.host.objects().uuidOf(tab->id()) },
                              "build");
-    auto const received = h.exchange({ proto::DecodedPdu { std::move(hello) } }, 2);
+    auto const received =
+        h.exchange({ proto::DecodedPdu { proto::ClientHello {
+                       .capabilities = proto::CapabilitySet::of({ proto::Capability::TabEdits }) } } },
+                   2);
     auto const layout = std::ranges::find_if(
         received, [](auto const& frame) { return std::holds_alternative<proto::LayoutState>(frame.pdu); });
     REQUIRE(layout != received.end());
     auto const& tabs = std::get<proto::LayoutState>(layout->pdu).tabs;
     REQUIRE(tabs.size() == 1);
-    return tabs.front();
-}
-} // namespace
-
-TEST_CASE("a window with the names capability gets a tab's name, and no title", "[vthost][native][tab-edits]")
-{
-    auto const tab = namedTabAsAttachedWith(proto::ClientHello {
-        .capabilities =
-            proto::CapabilitySet::of({ proto::Capability::TabEdits, proto::Capability::Names }) });
-    CHECK(tab.name == "build");
-    CHECK(tab.title.empty());
-}
-
-TEST_CASE("a window without the names capability gets a tab's name as its title too",
-          "[vthost][native][tab-edits][compat-0.9.0]")
-{
-    // An old window names a tab by its runtime title, and clears a name only by clearing a title it holds.
-    auto const tab = namedTabAsAttachedWith(
-        proto::ClientHello { .capabilities = proto::CapabilitySet::of({ proto::Capability::TabEdits }) });
-    CHECK(tab.name == "build");
-    CHECK(tab.title == "build");
+    CHECK(tabs.front().name == "build");
 }
 
 TEST_CASE("an EditTab from a client without TabEdits is answered Unsupported", "[vthost][native][tab-edits]")
@@ -6099,18 +6074,14 @@ namespace
 HarnessOptions controlApiOptions(HarnessOptions options = {})
 {
     options.control = ControlServing::Served;
-    options.services.handshake.capabilities =
-        proto::CapabilitySet::of({ proto::Capability::ControlApi, proto::Capability::Names });
+    options.services.handshake.capabilities = proto::CapabilitySet::of({ proto::Capability::ControlApi });
     return options;
 }
 
-/// @return A Control hello that offers the control API, in the spelling @p spelling.
-proto::ClientHello controlApiHello(vtcontrol::Spelling spelling = vtcontrol::Spelling::Names)
+/// @return A Control hello that offers the control API.
+proto::ClientHello controlApiHello()
 {
-    auto capabilities = proto::CapabilitySet::of({ proto::Capability::ControlApi });
-    if (spelling == vtcontrol::Spelling::Names)
-        capabilities.idents.push_back(std::to_underlying(proto::Capability::Names));
-    return proto::ClientHello { .capabilities = std::move(capabilities),
+    return proto::ClientHello { .capabilities = proto::CapabilitySet::of({ proto::Capability::ControlApi }),
                                 .role = proto::ConnectionRole::Control };
 }
 
@@ -6260,99 +6231,6 @@ TEST_CASE("a ControlRequest is answered with its reply", "[vthost][native][contr
     auto const error = vtcontrol::decodeJson<vtcontrol::ControlError>(unknown.body);
     REQUIRE(error.has_value());
     CHECK(error->code == vtcontrol::ControlErrorCode::MethodNotFound);
-}
-
-using vtcontrol::testing::legacyspelling::LegacyListReply;
-
-TEST_CASE("a client without the names capability is answered in the old spelling",
-          "[vthost][native][control][compat-0.9.0]")
-{
-    auto h = NativeHarness { controlApiOptions() };
-    auto const session = newSession(h.host);
-    auto const [workspace, tabOfSession, pane] = h.host.model().findSessionLeaf(session);
-    REQUIRE(tabOfSession != nullptr);
-    auto const tab = vtcontrol::ObjectRef { .kind = vtcontrol::ObjectKind::Tab,
-                                            .uuid = *h.host.objects().uuidOf(tabOfSession->id()) };
-    h.host.objects().setName(tab, "build");
-    auto const got =
-        h.exchange({ controlApiHello(vtcontrol::Spelling::Legacy),
-                     controlCall(1, "workspace.list"),
-                     controlCall(2, "object.setLabel", R"({"object":"tab:build","label":"release"})"),
-                     controlCall(3, "workspace.list") },
-                   4);
-    REQUIRE(got.size() == 4);
-    REQUIRE(isControlReply(got[1]));
-    auto const& first = std::get<proto::ControlReply>(got[1].pdu);
-    REQUIRE(first.outcome == proto::ControlOutcome::Ok);
-    // Strict, as an old window decodes it: a `name` key would be an unknown key.
-    auto const legacy = vtcontrol::decodeJson<LegacyListReply>(first.body);
-    REQUIRE(legacy.has_value());
-    REQUIRE(legacy->workspaces.size() == 1);
-    REQUIRE(legacy->workspaces[0].tabs.size() == 1);
-    CHECK(legacy->workspaces[0].tabs[0].label == "build");
-
-    // The old setter is read as object.rename.
-    REQUIRE(isControlReply(got[2]));
-    CHECK(std::get<proto::ControlReply>(got[2].pdu).outcome == proto::ControlOutcome::Ok);
-    auto const renamed =
-        vtcontrol::decodeJson<LegacyListReply>(std::get<proto::ControlReply>(got[3].pdu).body);
-    REQUIRE(renamed.has_value());
-    CHECK(renamed->workspaces[0].tabs[0].label == "release");
-    CHECK(h.host.objects().nameOf(tab) == "release");
-}
-
-TEST_CASE("a subscriber without the names capability hears a workspace's rename in the old spelling only",
-          "[vthost][native][control][compat-0.9.0]")
-{
-    auto h = NativeHarness { controlApiOptions() };
-    auto const session = newSession(h.host);
-    auto const [workspace, tab, pane] = h.host.model().findSessionLeaf(session);
-    REQUIRE(tab != nullptr);
-    auto const workspaceId = vtcontrol::toString(vtcontrol::ObjectRef {
-        .kind = vtcontrol::ObjectKind::Workspace, .uuid = *h.host.objects().uuidOf(workspace->id()) });
-    auto const tabId = vtcontrol::toString(vtcontrol::ObjectRef {
-        .kind = vtcontrol::ObjectKind::Tab, .uuid = *h.host.objects().uuidOf(tab->id()) });
-
-    auto const repliedTo = [](uint64_t requestId) {
-        return [requestId](std::vector<proto::DecodedFrame> const& got) {
-            return std::ranges::any_of(got, [requestId](proto::DecodedFrame const& frame) {
-                auto const* reply = std::get_if<proto::ControlReply>(&frame.pdu);
-                return reply != nullptr && reply->requestId == requestId;
-            });
-        };
-    };
-    auto const got = h.exchangeUntil(
-        { controlApiHello(vtcontrol::Spelling::Legacy),
-          controlCall(1, "events.subscribe", R"({"kinds":["workspace.labelChanged"]})"),
-          controlCall(2, "object.setLabel", std::format(R"({{"object":"{}","label":"ops"}})", workspaceId)),
-          controlCall(3, "object.setLabel", std::format(R"({{"object":"{}","label":"build"}})", tabId)),
-          // Answered after every event the renames published: what arrived before it is all there is.
-          controlCall(4, "daemon.info") },
-        repliedTo(4));
-
-    auto events = std::vector<std::string> {};
-    for (auto const& frame: got)
-        if (auto const* event = std::get_if<proto::ControlEvent>(&frame.pdu))
-            events.push_back(event->event);
-    REQUIRE(events.size() == 1);
-    auto const envelope = vtcontrol::decodeJson<vtcontrol::EventEnvelope>(events.front());
-    REQUIRE(envelope.has_value());
-    CHECK(envelope->type == "workspace.labelChanged");
-    CHECK(envelope->workspace == workspaceId);
-    CHECK(envelope->tab.empty());
-    CHECK(envelope->payload.text == R"({"label":"ops"})");
-}
-
-TEST_CASE("a client with the names capability is answered with name keys", "[vthost][native][control]")
-{
-    auto h = NativeHarness { controlApiOptions() };
-    std::ignore = newSession(h.host);
-    auto const got = h.exchange({ controlApiHello(), controlCall(1, "workspace.list") }, 2);
-    REQUIRE(got.size() == 2);
-    REQUIRE(isControlReply(got[1]));
-    auto const body = std::get<proto::ControlReply>(got[1].pdu).body;
-    CHECK(vtcontrol::decodeJson<vtcontrol::ListReply>(body).has_value());
-    CHECK_FALSE(vtcontrol::decodeJson<LegacyListReply>(body).has_value());
 }
 
 TEST_CASE("without the ControlApi capability a ControlRequest is Unsupported", "[vthost][native][control]")

@@ -5475,7 +5475,7 @@ class BellingSource final: public contour::window::IWorkspaceDirectorySource
         pane.bellSerial = 1;
         return { .workspaces = { { .id = 99,
                                    .name = {},
-                                   .tabs = { { .id = 1, .title = {}, .name = {}, .panes = { pane } } } } },
+                                   .tabs = { { .id = 1, .name = {}, .panes = { pane } } } } },
                  .selected = std::nullopt };
     }
 

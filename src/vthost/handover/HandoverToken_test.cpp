@@ -67,7 +67,7 @@ TEST_CASE("a token that does not name four handles names none", "[vthost][handov
 
 TEST_CASE("an argument that is not --handover= carries no token", "[vthost][handover]")
 {
-    auto const value = GENERATE(as<std::string_view> {}, "", "--handover", "--label", "-handover=fd=7");
+    auto const value = GENERATE(as<std::string_view> {}, "", "--handover", "--name", "-handover=fd=7");
     CAPTURE(value);
     CHECK_FALSE(handoverTokenOf(value).has_value());
 }

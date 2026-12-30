@@ -1666,7 +1666,7 @@ struct UpgradableDaemon
     /// @return The command line the daemon was started with, which the exec repeats.
     [[nodiscard]] static std::vector<std::string> commandLine()
     {
-        return { "/usr/bin/contour", "daemon", "--label", "upgrade-test" };
+        return { "/usr/bin/contour", "daemon", "--name", "upgrade-test" };
     }
 
     TempDir tmp;

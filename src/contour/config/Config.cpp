@@ -2422,13 +2422,14 @@ void YAMLConfigReader::parseLayoutNode(YAML::Node const& layoutNode, config::Lay
         config::LayoutTab tab;
         if (auto const name = tabNode["name"]; name && name.IsScalar())
             tab.name = name.as<std::string>();
-        // compat(0.9.0): a layout tab's name was its `title:` before 0.9.0.
+        // Contour 0.8.0 saved a tab's name as `title:`. It is not read, but said: the next save of a layout
+        // writes the file anew, without it.
         else if (auto const title = tabNode["title"]; title && title.IsScalar())
-        {
-            errorLog()("Config entry layouts.*.tabs.*.title is deprecated; it is read as the tab's name: "
-                       "write name: instead.");
-            tab.name = title.as<std::string>();
-        }
+            errorLog()(
+                "{}: the layout tab 'title: {}' is no longer read, so the tab gets no name; write name: "
+                "instead, before a layout is saved again.",
+                core::pathToUtf8(configFile),
+                title.as<std::string>());
         if (auto const color = tabNode["color"]; color && color.IsScalar())
         {
             // Validate the format RGBColor actually accepts ('#RRGGBB' or 0x-prefixed); its
@@ -5644,11 +5645,6 @@ std::optional<actions::Action> YAMLConfigReader::parseAction(YAML::Node const& n
             errorLog()("Unknown action '{}'.", actionName);
             return std::nullopt;
         }
-        // compat(0.9.0): an action's old name loads as the action it was renamed to.
-        if (auto const* const alias = actions::actionAliasOf(actionName))
-            errorLog()("Action '{}' is deprecated and goes away in 0.9.0; write {} instead.",
-                       actionName,
-                       alias->name);
         auto action = actionOpt.value();
         if (holds_alternative<actions::ChangeProfile>(action))
         {
@@ -5945,14 +5941,6 @@ std::optional<actions::Action> YAMLConfigReader::parseAction(YAML::Node const& n
                 return scalarText(key);
             };
             auto name = textOf(node["name"]);
-            // compat(0.9.0): a local daemon was named by `label:` before 0.9.0.
-            if (auto label = textOf(node["label"]); name.empty() && !label.empty())
-            {
-                errorLog()(
-                    "Config entry input_mapping.*.label is deprecated; it is read as the daemon's name: "
-                    "write name: instead.");
-                name = std::move(label);
-            }
             auto host = textOf(node["host"]);
             if (name.empty() == host.empty())
                 return std::nullopt;

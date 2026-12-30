@@ -284,7 +284,7 @@ TEST_CASE(
     "an explicit label is derived through the sandbox rung, and the unlabelled shell still finds its daemon",
     "[vthost][socketpath]")
 {
-    // The Flatpak rationale for $CONTOUR_MUX: a sandboxed shell with no --label reaches its own daemon.
+    // The Flatpak rationale for $CONTOUR_MUX: a sandboxed shell given no name reaches its own daemon.
     auto const environment = core::testing::FakeEnvironment { {
         { "CONTOUR_MUX", "/run/user/4242/app/org.contourterminal.Contour/contour/default" },
         { "XDG_RUNTIME_DIR", "/run/user/4242" },

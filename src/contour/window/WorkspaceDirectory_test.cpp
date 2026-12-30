@@ -101,7 +101,7 @@ TEST_CASE("status and summaries come from the lookup, keyed by daemon session id
     auto const layouts =
         std::vector { layoutOf(1,
                                { proto::WireTab { .tabId = 1, .root = split(leaf(5), leaf(6)) },
-                                 proto::WireTab { .tabId = 2, .title = "named", .root = leaf(9) } }) };
+                                 proto::WireTab { .tabId = 2, .name = "named", .root = leaf(9) } }) };
     auto record = vtbackend::ProgramStatusRecord {};
     record.id = "build";
     auto status = TableStatus {};
@@ -120,22 +120,21 @@ TEST_CASE("status and summaries come from the lookup, keyed by daemon session id
     CHECK(known.activity == proto::OutputActivity::Output);
     REQUIRE(known.finished.has_value());
     CHECK(known.finished->exitCode == 2);
-    CHECK(tabs[0].name == "vim"); // no title of its own: the first pane's
-    // A pane nothing is known of is empty, and a tab's own title wins.
+    CHECK(tabs[0].name == "vim"); // no name of its own: its pane's title
+    // A pane nothing is known of is empty, and a tab's own name wins.
     CHECK(tabs[0].panes[1].title.empty());
     CHECK(tabs[0].panes[1].activity == proto::OutputActivity::None);
     CHECK(tabs[1].name == "named");
 }
 
-TEST_CASE("a tab's control label names it over its title and its first pane's", "[contour][directory]")
+TEST_CASE("a tab's name names it over its pane's title", "[contour][directory]")
 {
-    auto const layouts = std::vector { layoutOf(
-        1,
-        { proto::WireTab { .tabId = 1, .title = "named", .name = "build", .root = leaf(5) },
-          proto::WireTab { .tabId = 2, .name = "logs", .root = leaf(6) },
-          proto::WireTab { .tabId = 3, .title = "named", .root = leaf(7) } }) };
+    auto const layouts =
+        std::vector { layoutOf(1,
+                               { proto::WireTab { .tabId = 1, .name = "build", .root = leaf(5) },
+                                 proto::WireTab { .tabId = 2, .root = leaf(6) } }) };
     auto status = TableStatus {};
-    for (auto const session: { uint64_t { 5 }, uint64_t { 6 }, uint64_t { 7 } })
+    for (auto const session: { uint64_t { 5 }, uint64_t { 6 } })
     {
         auto pane = PaneStatus {};
         pane.title = "vim";
@@ -143,11 +142,9 @@ TEST_CASE("a tab's control label names it over its title and its first pane's", 
     }
     auto const directory = directoryFromLayouts(layouts, status, TableMeta {}, std::nullopt);
     auto const& tabs = directory.workspaces.at(0).tabs;
-    REQUIRE(tabs.size() == 3);
+    REQUIRE(tabs.size() == 2);
     CHECK(tabs[0].name == "build");
-    CHECK(tabs[0].title == "named");
-    CHECK(tabs[1].name == "logs");
-    CHECK(tabs[2].name == "named");
+    CHECK(tabs[1].name == "vim");
 }
 
 TEST_CASE("a tab's colour is carried when the daemon states one", "[contour][directory]")

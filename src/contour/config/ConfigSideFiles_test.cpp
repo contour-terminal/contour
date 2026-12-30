@@ -128,9 +128,9 @@ template <typename Tag>
 }
 } // namespace
 
-TEST_CASE("Config: RenameTab action binds, the retired SetTabName name is rejected", "[config]")
+TEST_CASE("Config: RenameTab action binds, its retired names are rejected", "[config]")
 {
-    // The retired name does not resolve (fromString() returns nullopt), so its binding is dropped.
+    // A retired name does not resolve (fromString() returns nullopt), so its binding is dropped, and said.
     QTemporaryDir dir;
     auto capture = core::log::ScopedCapture { "error" };
     auto const config = loadFromYaml(dir, R"(
@@ -141,27 +141,12 @@ profiles:
 input_mapping:
     - { mods: [Control, Shift], key: 'R', action: RenameTab }
     - { mods: [Control, Shift], key: 'N', action: SetTabName }
+    - { mods: [Control, Shift], key: 'T', action: SetTabTitle }
 )"sv);
     CHECK(bindingsOf<contour::actions::RenameTab>(config.inputMappings.value()) == 1);
     INFO("captured error log:\n" << capture.text());
     CHECK_FALSE(capture.contains("RenameTab"));
-}
-
-TEST_CASE("Config: the old SetTabTitle name binds RenameTab, with a warning", "[config][compat-0.9.0]")
-{
-    QTemporaryDir dir;
-    auto capture = core::log::ScopedCapture { "error" };
-    auto const config = loadFromYaml(dir, R"(
-default_profile: main
-profiles:
-    main:
-        shell: /bin/sh
-input_mapping:
-    - { mods: [Control, Shift], key: 'R', action: SetTabTitle }
-)"sv);
-    CHECK(bindingsOf<contour::actions::RenameTab>(config.inputMappings.value()) == 1);
-    INFO("captured error log:\n" << capture.text());
-    CHECK(capture.count("RenameTab") == 1);
+    CHECK(capture.contains("Unknown action 'SetTabTitle'"));
 }
 
 TEST_CASE("Config: the command palette is bound to Ctrl+Shift+P by default", "[config][palette]")

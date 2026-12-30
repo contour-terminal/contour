@@ -1480,7 +1480,7 @@ namespace
             out.varint(tab.tabId);
             out.varint(tab.activePane);
             out.varint(tab.zoomedPane);
-            out.string(tab.title);
+            out.string(""); // The slot of the retired runtime title, always empty.
             out.string(tab.name);
             out.u8(tab.hasColor);
             out.u32(tab.color);
@@ -3112,8 +3112,10 @@ namespace
         for ([[maybe_unused]] auto const _: std::views::iota(uint64_t { 0 }, tabCount))
         {
             auto tab = WireTab {};
+            // The slot of the retired runtime title: a build from before 0.9.0 may fill it; it names nothing.
+            auto retiredTitle = std::string {};
             if (!assign(in.varint(), tab.tabId, error) || !assign(in.varint(), tab.activePane, error)
-                || !assign(in.varint(), tab.zoomedPane, error) || !assign(in.string(), tab.title, error)
+                || !assign(in.varint(), tab.zoomedPane, error) || !assign(in.string(), retiredTitle, error)
                 || !assign(in.string(), tab.name, error) || !assign(in.u8(), tab.hasColor, error)
                 || !assign(in.u32(), tab.color, error))
                 return std::unexpected(error);

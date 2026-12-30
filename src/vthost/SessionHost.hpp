@@ -2189,8 +2189,7 @@ class SessionHost final:
     /// @param ref The object whose name changed; anything but a tab is ignored.
     /// @param name Its name now.
     void mirrorTabName(vtcontrol::ObjectRef const& ref, std::string_view name);
-    /// Gives every tab a handover brought back its name in the model, as the registry holds it, migrating an
-    /// older daemon's runtime title (vtworkspace::restoredTabName()) into a tab that has none.
+    /// Gives every tab a handover brought back its name in the model, as the registry holds it.
     /// @param tree The tree the handover brought back.
     void restoreTabNames(vtworkspace::WorkspaceTreeState const& tree);
 

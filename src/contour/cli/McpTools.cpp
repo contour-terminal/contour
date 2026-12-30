@@ -76,14 +76,6 @@ namespace
               ControlGrants::of({ Permission::Write }),
               {},
               {} },
-            // compat(0.9.0): the tool's old name, which also still takes its old `label` key.
-            { .name = "object_setLabel",
-              .kind = ToolKind::Catalog,
-              .catalogMethod = "object.rename",
-              .needs = ControlGrants::of({ Permission::Write }),
-              .summary = "Deprecated, and removed in 0.9.0: use object_rename.",
-              .inputSchema = {},
-              .legacyMethod = "object.setLabel" },
             { "block_list",
               ToolKind::Catalog,
               "block.list",
@@ -299,9 +291,7 @@ std::string toolsListJson(std::optional<std::vector<std::string>> const& grants,
             auto const description = vtcontrol::describeApi(row.catalogMethod);
             if (!description)
                 continue;
-            // A catalog row's own summary, if any, comes first: an alias row's deprecation.
-            summary = row.summary.empty() ? description->summary
-                                          : std::format("{} {}", row.summary, description->summary);
+            summary = description->summary;
             auto inlined = detail::inlineSchemaRefs(description->inputSchema.text);
             if (!inlined)
                 continue; // a catalog schema that cannot be made self-contained is not offered

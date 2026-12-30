@@ -1263,11 +1263,7 @@ struct WireTab
     uint64_t tabId = 0;
     uint64_t activePane = 0;
     uint64_t zoomedPane = 0; ///< 0 = not zoomed.
-    /// compat(0.9.0): an older daemon's runtime title, which it names the tab by under its name. A new daemon
-    /// writes it empty, or, to a window without Capability::Names, as the name, which an old window names
-    /// the tab by.
-    std::string title = {};
-    std::string name = {}; ///< The user-given name, which names the tab over its title; empty if none.
+    std::string name = {};   ///< The user-given name, which names the tab over its panes; empty if none.
     uint8_t hasColor = 0;
     uint32_t color = 0; ///< 0xRRGGBB tab color when hasColor.
     WirePane root;

@@ -96,8 +96,6 @@ namespace
             vthost::proto::Capability::ClientGoodbye,
             vthost::proto::Capability::LaunchFirstTab,
             vthost::proto::Capability::WorkspaceColor,
-            // compat(0.9.0): Names may stay; the legacy branches taken without it go.
-            vthost::proto::Capability::Names,
             // A window asks its user for a daemon extension's grant; the only client that offers it.
             vthost::proto::Capability::DaemonExtensionConsent,
             // A window's command palette shows the daemon extensions' rows, and invokes them.

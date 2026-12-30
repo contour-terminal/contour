@@ -56,9 +56,8 @@ struct DirectoryPane
 struct DirectoryTab
 {
     uint64_t id = 0;   ///< The tab's id within its workspace.
-    std::string title; ///< The tab's own title as the daemon holds it; empty when it has none.
-    std::string name;  ///< What a list shows (vtworkspace::tabNameOf): its user-given name, its title, its
-                       ///< first pane's.
+    std::string name;  ///< What a list shows (vtworkspace::tabNameOf): its user-given name, else the title of
+                       ///< its focused pane.
     std::vector<DirectoryPane> panes; ///< Depth-first.
     /// The tab's effective colour (vtworkspace::Tab::color()); none when it is uncoloured.
     std::optional<vtbackend::RGBColor> color {};
@@ -369,14 +368,11 @@ namespace detail
         {
             auto tab = DirectoryTab {};
             tab.id = wireTab.tabId;
-            // compat(0.9.0): an older daemon names a tab by its runtime title, which tabNameOf() falls back
-            // to.
-            tab.title = wireTab.title;
             if (wireTab.hasColor != 0)
                 tab.color = vtbackend::RGBColor { wireTab.color };
             detail::collectPanes(wireTab.root, wireTab.activePane, status, tab);
             auto const* const focused = tab.focusedPane();
-            tab.name = vtworkspace::tabNameOf({ .name = wireTab.name, .title = tab.title },
+            tab.name = vtworkspace::tabNameOf({ .name = wireTab.name },
                                               focused != nullptr ? std::string_view { focused->title }
                                                                  : std::string_view {});
             workspace.tabs.push_back(std::move(tab));

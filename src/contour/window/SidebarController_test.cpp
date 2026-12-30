@@ -90,7 +90,6 @@ struct ScriptedSource final: IWorkspaceDirectorySource
 {
     auto tab = DirectoryTab {};
     tab.id = id;
-    tab.title = "t";
     tab.name = "t";
     for (auto const key: panes)
     {

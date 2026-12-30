@@ -184,7 +184,6 @@ TEST_CASE("a captured workspace comes back with the same shape", "[vthost][snaps
         {
             auto const& wantTab = want.tabs[tabIndex];
             auto const& gotTab = got.tabs[tabIndex];
-            CHECK(gotTab.title == wantTab.title);
             CHECK(gotTab.color == wantTab.color);
             CHECK(gotTab.activeLeaf == wantTab.activeLeaf);
             CHECK(gotTab.zoom == wantTab.zoom);
@@ -617,43 +616,22 @@ TEST_CASE("SessionHost.cellPixelSize.a_corrupt_snapshot_value_is_ignored",
     CHECK(host->cellPixelSize() == vtpty::ImageSize { vtpty::Width(10), vtpty::Height(20) });
 }
 
-TEST_CASE("a restored snapshot's tab keeps its name over the runtime title an older daemon wrote",
-          "[vthost][snapshot][restore][compat-0.9.0]")
+TEST_CASE("a restored snapshot's tab keeps its name, and is addressed by it", "[vthost][snapshot][restore]")
 {
     using vthost::testing::registryNameOf;
     using vthost::testing::renameByAddress;
-    // The recorded fixture: the tab is named "build" and carries the runtime title "edited {Cwd}".
+    // The recorded fixture's tab is named "build".
     auto decoded = decodeSnapshot(std::as_bytes(std::span { testing::RecordedSnapshotNames }));
     REQUIRE(decoded.has_value());
-    auto snapshot = decoded->snapshot;
-    REQUIRE(snapshot.workspaces.size() == 1);
-    REQUIRE(snapshot.workspaces[0].tabs.size() == 1);
-    auto& recordedTab = snapshot.workspaces[0].tabs[0];
-    REQUIRE(recordedTab.title == std::optional<std::string> { "edited {Cwd}" });
 
-    SECTION("a name wins over the runtime title")
-    {
-        auto h = RestoreHarness {};
-        auto const host = h.restore(WorkspaceRestore { .snapshot = snapshot });
-        REQUIRE(host->restoreOutcome() == RestoreOutcome::Realized);
-        auto const& tab = *host->model().workspace(host->workspaceId())->tabAt(0);
-        CHECK(registryNameOf(*host, tab) == "build");
-        CHECK(tab.name() == "build");
-    }
-
-    SECTION("a tab without a name is named by its runtime title, and addressed by it")
-    {
-        recordedTab.identity->name.reset();
-        recordedTab.title = "mine";
-        auto h = RestoreHarness {};
-        auto const host = h.restore(WorkspaceRestore { .snapshot = snapshot });
-        REQUIRE(host->restoreOutcome() == RestoreOutcome::Realized);
-        auto const& tab = *host->model().workspace(host->workspaceId())->tabAt(0);
-        CHECK(registryNameOf(*host, tab) == "mine");
-        CHECK(tab.name() == "mine");
-        CHECK(renameByAddress(*host, "tab:mine", "renamed"));
-        CHECK(registryNameOf(*host, tab) == "renamed");
-    }
+    auto h = RestoreHarness {};
+    auto const host = h.restore(WorkspaceRestore { .snapshot = decoded->snapshot });
+    REQUIRE(host->restoreOutcome() == RestoreOutcome::Realized);
+    auto const& tab = *host->model().workspace(host->workspaceId())->tabAt(0);
+    CHECK(registryNameOf(*host, tab) == "build");
+    CHECK(tab.name() == "build");
+    CHECK(renameByAddress(*host, "tab:build", "renamed"));
+    CHECK(registryNameOf(*host, tab) == "renamed");
 }
 
 TEST_CASE("a workspace's colour comes back through the snapshot file, and so does having none",
@@ -692,7 +670,7 @@ namespace
     node.u8(0); // a leaf, of nothing but defaults
     auto tab = proto::Writer {};
     tab.u8(0); // identity
-    tab.u8(0); // title
+    tab.u8(0); // the retired title
     tab.u8(0); // colour
     tab.varint(0);
     tab.u8(0); // tiled
@@ -725,7 +703,7 @@ namespace
 TEST_CASE("a snapshot written before the workspace colour restores without one",
           "[vthost][snapshot][restore][workspace-color]")
 {
-    auto const recorded = std::as_bytes(std::span { testing::RecordedSnapshotNames });
+    auto const recorded = std::as_bytes(std::span { testing::RecordedSnapshotRetiredTitle });
     auto const legacy = fileWithVisibilityByte();
     for (auto const file: { std::span<std::byte const> { recorded }, std::span<std::byte const> { legacy } })
     {

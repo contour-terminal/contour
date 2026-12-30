@@ -56,7 +56,6 @@
 #include <vthost/testing/ControlHarness.hpp>
 #include <vthost/testing/FakeProfileCatalog.hpp>
 #include <vthost/testing/HandoverTesting.hpp>
-#include <vthost/testing/RecordedNameEncodings.hpp>
 #include <vthost/testing/TestHelpers.hpp>
 
 using namespace vthost;
@@ -517,56 +516,25 @@ TEST_CASE("a refused workspace tree still adopts every session, each in a tab of
 #endif
 
 #ifndef _WIN32
-TEST_CASE("a handed-over tab keeps its name over the runtime title an older daemon wrote",
-          "[vthost][handover][threading][compat-0.9.0]")
+TEST_CASE("a handed-over tab keeps its name, and is addressed by it", "[vthost][handover][threading]")
 {
     using vthost::testing::registryNameOf;
     using vthost::testing::renameByAddress;
-    // The recorded fixture: its tab is named "build" and carries the runtime title "edited {Cwd}".
-    auto const recorded = decodeHandover(vthost::testing::RecordedHandoverNames);
-    REQUIRE(recorded.has_value());
-    auto const& recordedTab = recorded->tree.workspaces.at(0).tabs.at(0);
-    REQUIRE(recordedTab.view.title == std::optional<std::string> { "edited {Cwd}" });
-    auto const recordedName = std::ranges::find(recorded->objects.names,
-                                                vtcontrol::ObjectKind::Tab,
-                                                [](NamedObject const& named) { return named.ref.kind; });
-    REQUIRE(recordedName != recorded->objects.names.end());
-    REQUIRE(recordedName->name == "build");
+    auto image = handOver(oneSession());
+    auto const& handedOver = image.tree.workspaces.at(0).tabs.at(0);
+    auto const bound = std::ranges::find(image.objects.tabs, handedOver.id.value, &BoundObject::id);
+    REQUIRE(bound != image.objects.tabs.end());
+    auto const ref = vtcontrol::ObjectRef { .kind = vtcontrol::ObjectKind::Tab, .uuid = bound->uuid };
+    std::erase_if(image.objects.names, [&](NamedObject const& named) { return named.ref == ref; });
+    image.objects.names.push_back(NamedObject { .ref = ref, .name = "build" });
 
-    // Hands a live host over with its one tab named `name` and carrying the runtime title `title`, as the
-    // fixture's tab is.
-    auto const handOverNamed = [](std::string const& name, std::optional<std::string> const& title) {
-        auto image = handOver(oneSession());
-        auto& tab = image.tree.workspaces.at(0).tabs.at(0);
-        tab.view.title = title;
-        auto const bound = std::ranges::find(image.objects.tabs, tab.id.value, &BoundObject::id);
-        REQUIRE(bound != image.objects.tabs.end());
-        auto const ref = vtcontrol::ObjectRef { .kind = vtcontrol::ObjectKind::Tab, .uuid = bound->uuid };
-        std::erase_if(image.objects.names, [&](NamedObject const& named) { return named.ref == ref; });
-        if (!name.empty())
-            image.objects.names.push_back(NamedObject { .ref = ref, .name = name });
-        return takeOver(std::move(image));
-    };
-
-    SECTION("a name wins over the runtime title")
-    {
-        auto const live = handOverNamed(recordedName->name, recordedTab.view.title);
-        REQUIRE(live->host.handoverOutcome().has_value());
-        auto const& tab = *live->host.model().workspace(live->host.workspaceId())->tabAt(0);
-        CHECK(registryNameOf(live->host, tab) == "build");
-        CHECK(tab.name() == "build");
-    }
-
-    SECTION("a tab without a name is named by its runtime title, and addressed by it")
-    {
-        auto const live = handOverNamed({}, std::optional<std::string> { "mine" });
-        REQUIRE(live->host.handoverOutcome().has_value());
-        auto const& tab = *live->host.model().workspace(live->host.workspaceId())->tabAt(0);
-        CHECK(registryNameOf(live->host, tab) == "mine");
-        CHECK(tab.name() == "mine");
-        CHECK(renameByAddress(live->host, "tab:mine", "renamed"));
-        CHECK(registryNameOf(live->host, tab) == "renamed");
-    }
+    auto const live = takeOver(std::move(image));
+    REQUIRE(live->host.handoverOutcome().has_value());
+    auto const& tab = *live->host.model().workspace(live->host.workspaceId())->tabAt(0);
+    CHECK(registryNameOf(live->host, tab) == "build");
+    CHECK(tab.name() == "build");
+    CHECK(renameByAddress(live->host, "tab:build", "renamed"));
+    CHECK(registryNameOf(live->host, tab) == "renamed");
 }
 #endif
 
