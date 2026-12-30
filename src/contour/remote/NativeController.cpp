@@ -820,8 +820,9 @@ void NativeController::onUpdate(RemoteScreen const& screen, vthost::proto::Delta
     // only a never-seen session is adopted as a new tab.
     if (auto const binding = _bindings.find(screen.session); binding != _bindings.end())
     {
-        // The mirror is absent only in the window between createPty() and the priming bindTerminal()
-        // posts; that replay picks the session up from whatever arrived meanwhile.
+        // The mirror is absent in the window between createPty() and the priming bindTerminal() posts, whose
+        // replay picks the session up from whatever arrived meanwhile, and once the binding let go of a pane
+        // that is closing (letGoOfTerminal()), which shows nothing more.
         if (binding->second.mirror)
         {
             binding->second.mirror->apply(screen, delta);
@@ -2266,6 +2267,10 @@ void NativeController::requestRemoteClose(vtpty::Pty const* pty)
         // honors it, and its in-flight deltas must not re-adopt a pane the user just ended.
         auto const lock = std::lock_guard { _mutex };
         _closedSessions.insert(*session);
+        // The pane goes next, and its terminal's pages go before the pty that would unbind it. The binding
+        // itself stays until then: it is what the pty is known by.
+        if (auto const binding = _bindings.find(*session); binding != _bindings.end())
+            letGoOfTerminal(binding->second);
     }
     requestClosePane(*session);
 }
@@ -2373,6 +2378,12 @@ void NativeController::releaseRemoteSession(vtpty::Pty const* pty)
         dropBinding(binding);
 }
 
+void NativeController::letGoOfTerminal(Binding& binding)
+{
+    binding.mirror.reset(); // first: it borrows the terminal
+    binding.terminal = nullptr;
+}
+
 void NativeController::dropBinding(std::unordered_map<uint64_t, Binding>::iterator binding)
 {
     auto const session = binding->first;
@@ -2401,8 +2412,13 @@ void NativeController::closeAllBindings()
     // thread contention, not a deadlock: the parser thread blocks until
     // closeAllBindings() returns, delaying cleanup but never wedging.
     auto const lock = std::lock_guard { _mutex };
-    for (auto& [session, binding]: _bindings)
+    for (auto& binding: _bindings | std::views::values)
+    {
+        // The binding outlives this connection, for a reconnect to take its pane back by, and the pane may
+        // be closed at any time until then: the next reactor must not find its terminal here.
+        letGoOfTerminal(binding);
         binding.pty->close();
+    }
 }
 
 std::size_t NativeController::pendingCount() const

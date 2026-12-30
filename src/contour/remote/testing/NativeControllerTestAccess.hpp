@@ -50,6 +50,24 @@ struct NativeControllerTestAccess
         return drained->get_future().wait_for(timeout) == std::future_status::ready;
     }
 
+    /// @return The terminal the binding of @p session names, which the reactor may write into; null when it
+    ///         names none, or the session is not bound.
+    [[nodiscard]] static vtbackend::Terminal const* boundTerminal(
+        contour::remote::NativeController const& controller, uint64_t session)
+    {
+        auto const lock = std::lock_guard { controller._mutex };
+        auto const binding = controller._bindings.find(session);
+        return binding != controller._bindings.end() ? binding->second.terminal : nullptr;
+    }
+
+    /// @return Whether the binding of @p session holds a mirror, which writes into the pane's terminal.
+    [[nodiscard]] static bool hasMirror(contour::remote::NativeController const& controller, uint64_t session)
+    {
+        auto const lock = std::lock_guard { controller._mutex };
+        auto const binding = controller._bindings.find(session);
+        return binding != controller._bindings.end() && binding->second.mirror != nullptr;
+    }
+
     /// Makes the reactor's run end with an exception, as a decode error escaping the root task would.
     static void killReactor(contour::remote::NativeController& controller)
     {
