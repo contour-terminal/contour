@@ -55,9 +55,9 @@ struct DirectoryPane
 /// One tab: its panes in tree order (depth-first), so a split tab lists several.
 struct DirectoryTab
 {
-    uint64_t id = 0;   ///< The tab's id within its workspace.
-    std::string name;  ///< What a list shows (vtworkspace::tabNameOf): its user-given name, else the title of
-                       ///< its focused pane.
+    uint64_t id = 0;  ///< The tab's id within its workspace.
+    std::string name; ///< What a list shows (vtworkspace::tabNameOf): its user-given name, else the title of
+                      ///< its focused pane.
     std::vector<DirectoryPane> panes; ///< Depth-first.
     /// The tab's effective colour (vtworkspace::Tab::color()); none when it is uncoloured.
     std::optional<vtbackend::RGBColor> color {};

@@ -41,7 +41,6 @@ TabViewState Tab::viewState() const
     return TabViewState { .activePane = _activeLeaf->id(),
                           .zoom = _zoomed ? ZoomState::Zoomed : ZoomState::Unzoomed,
                           .recentPanes = _mru,
-                          .title = {}, // never written: the name is not part of the view state
                           .colors = _colors };
 }
 

@@ -88,7 +88,6 @@ namespace
         return TabEditEffect::Changed;
     }
 
-    /// An old window's "set title" (the same kind, the same field) arrives here too, as a rename.
     [[nodiscard]] TabEditEffect setName(EditScope const& scope,
                                         EditTarget const& target,
                                         proto::EditTab const& edit)

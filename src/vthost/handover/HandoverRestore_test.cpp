@@ -50,6 +50,7 @@
 #include <vector>
 
 #include <vthost/SessionHost.hpp>
+#include <vthost/TabEdits.hpp>
 #include <vthost/WorkspaceGit.hpp>
 #include <vthost/handover/HandoverCodec.hpp>
 #include <vthost/handover/HandoverRestore.hpp>
@@ -520,15 +521,10 @@ TEST_CASE("a handed-over tab keeps its name, and is addressed by it", "[vthost][
 {
     using vthost::testing::registryNameOf;
     using vthost::testing::renameByAddress;
-    auto image = handOver(oneSession());
-    auto const& handedOver = image.tree.workspaces.at(0).tabs.at(0);
-    auto const bound = std::ranges::find(image.objects.tabs, handedOver.id.value, &BoundObject::id);
-    REQUIRE(bound != image.objects.tabs.end());
-    auto const ref = vtcontrol::ObjectRef { .kind = vtcontrol::ObjectKind::Tab, .uuid = bound->uuid };
-    std::erase_if(image.objects.names, [&](NamedObject const& named) { return named.ref == ref; });
-    image.objects.names.push_back(NamedObject { .ref = ref, .name = "build" });
-
-    auto const live = takeOver(std::move(image));
+    auto const live = takeOver(handOver(oneSession(), [](LiveHost& old) {
+        auto const* const tab = old.host.model().workspace(old.host.workspaceId())->tabAt(0);
+        RegistryTabNames { old.host.objects() }.setName(tab->id(), "build");
+    }));
     REQUIRE(live->host.handoverOutcome().has_value());
     auto const& tab = *live->host.model().workspace(live->host.workspaceId())->tabAt(0);
     CHECK(registryNameOf(live->host, tab) == "build");

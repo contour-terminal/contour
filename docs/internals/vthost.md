@@ -267,7 +267,7 @@ pane, its zoom, its name, its colour, and which tab of the workspace is active.
 A tab has one name, set from the GUI and the control API alike. The daemon's object registry holds it
 (and mirrors it into its model, so a tmux client or a status line reads it as `vtworkspace::Tab::name()`),
 `WireTab.name` carries it in every `LayoutState`, and a name change re-pushes the tab's workspace. A client
-takes it into its model, and reports a rename of its own as an `EditTab`; `vtworkspace::tabNameSourceOf`
+takes it into its model, and reports a rename of its own as an `EditTab`; `vtworkspace::tabNameOf`
 makes it name the tab over its panes wherever a tab is named. The string before it in a `WireTab` was a
 runtime title, retired before 0.9.0: it is written empty, and what an earlier build sends there is dropped.
 

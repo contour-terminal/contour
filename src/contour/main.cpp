@@ -247,22 +247,19 @@ void qtCustomMessageOutput(QtMsgType type, QMessageLogContext const& context, QS
 }
 #endif
 
-/// Tells the user what the start-up came across. A process may run with no usable stderr (a GUI launched from
-/// a desktop, a daemon on /dev/null closed): a note that cannot be written is not worth failing the command
-/// for.
-/// @param notes One sentence each.
-void printNotes(std::span<std::string const> notes)
+/// Tells the user of something that went wrong at the start and does not end it. A process may run with no
+/// usable stderr (a GUI launched from a desktop, a daemon on /dev/null closed): a note that cannot be written
+/// is not worth failing the command for.
+/// @param note One sentence.
+void printNote(std::string_view note)
 {
-    for (auto const& note: notes)
+    try
     {
-        try
-        {
-            std::println(stderr, "Note: {}", note);
-        }
-        catch (std::system_error const&)
-        {
-            return; // Nowhere to write the rest to either.
-        }
+        std::println(stderr, "Note: {}", note);
+    }
+    catch (std::system_error const&)
+    {
+        return; // Nowhere to write it to.
     }
 }
 } // namespace
@@ -300,7 +297,7 @@ int main(int argc, char const* argv[])
 
     // Before anything opens a file: each font shaper holds its fonts open. @see OpenFileLimit.hpp.
     if (auto const raised = contour::platform::raiseOpenFileLimit(); !raised)
-        printNotes(std::span(&raised.error(), 1));
+        printNote(raised.error());
 
     // This is the process's composition root, and the environment is the one ambient resource
     // everything below reads: the app takes it here, once, and hands it on to what it builds.
