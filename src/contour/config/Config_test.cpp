@@ -28,6 +28,7 @@
 
 #include <text_shaper/Font.hpp>
 
+#include <core/Utf8Path.hpp>
 #include <core/log/LogSink.hpp>
 #include <core/testing/EnvHelper.hpp>
 
@@ -890,8 +891,8 @@ layouts:
     CHECK_FALSE(capture.contains("name:"));
 }
 
-TEST_CASE("Config: a layout tab's old title: loads as its name, with a warning",
-          "[config][layout][compat-0.9.0]")
+TEST_CASE("Config: a layout tab's title: is not its name, and an error says what to write",
+          "[config][layout]")
 {
     QTemporaryDir dir;
     auto capture = core::log::ScopedCapture { "error" };
@@ -902,9 +903,14 @@ layouts:
             - title: "notes"
               command: "nvim"
 )"sv);
-    CHECK(config.layouts.value().at("work").tabs.at(0).name == "notes");
+    // The tab opens as before, without a name.
+    auto const& tab = config.layouts.value().at("work").tabs.at(0);
+    CHECK_FALSE(tab.name.has_value());
+    CHECK(tab.root.command == "nvim");
     INFO("captured error log:\n" << capture.text());
-    CHECK(capture.count("name:") == 1);
+    CHECK(capture.count("write name: instead") == 1);
+    CHECK(capture.contains("title: notes"));
+    CHECK(capture.contains(core::pathToUtf8(config.configFile)));
 }
 
 TEST_CASE("Config: a layout directory with non-ASCII characters loads losslessly", "[config][layout]")

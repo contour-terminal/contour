@@ -254,12 +254,12 @@ TEST_CASE("a tab's name stands beside its program's title, which names it once t
     auto const named = listedTab(h, 0);
     CHECK(named.name == "build");
     CHECK(named.title == "vim");
-    CHECK(vtworkspace::tabNameOf({ .name = named.name, .title = named.title }, {}) == "build");
+    CHECK(vtworkspace::tabNameOf({ .name = named.name }, named.title) == "build");
 
     REQUIRE(applyOnDaemon(h, { .session = session.value, .kind = TabEditKind::ClearName })
             == TabEditEffect::Changed);
     auto const cleared = listedTab(h, 0);
     CHECK(cleared.name.empty());
     CHECK(cleared.title == "vim");
-    CHECK(vtworkspace::tabNameOf({ .name = cleared.name, .title = cleared.title }, {}) == "vim");
+    CHECK(vtworkspace::tabNameOf({ .name = cleared.name }, cleared.title) == "vim");
 }

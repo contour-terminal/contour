@@ -509,28 +509,6 @@ input_mapping:
     CHECK_FALSE(capture.contains("name:"));
 }
 
-TEST_CASE("Config: a daemon binding's old label: loads as its name, with a warning",
-          "[config][switch][compat-0.9.0]")
-{
-    using namespace contour::actions;
-
-    QTemporaryDir dir;
-    auto capture = core::log::ScopedCapture { "error" };
-    auto const config = loadFromYaml(dir, R"(
-input_mapping:
-    - { mods: [Control, Shift], key: F1, action: SwitchToDaemon, label: admin }
-    - { mods: [Control, Shift], key: F2, action: OpenDaemon, label: admin, host: studio }
-)"sv);
-    auto const& mappings = config.inputMappings.value().keyMappings;
-    // `label:` is `name:`, so naming a host beside it is still both, and drops the binding.
-    REQUIRE(mappings.size() == 1);
-    auto const* const switchTo = std::get_if<SwitchToDaemon>(&mappings.front().binding.at(0));
-    REQUIRE(switchTo != nullptr);
-    CHECK(switchTo->daemon == DaemonRef { DaemonRefKind::Name, "admin" });
-    INFO("captured error log:\n" << capture.text());
-    CHECK(capture.count("name:") == 2);
-}
-
 TEST_CASE("Config: MoveToTab parses both places, and drops a binding missing one or naming 0",
           "[config][sidebar]")
 {

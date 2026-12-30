@@ -88,7 +88,6 @@ namespace
 
     auto tab = TabSnapshot {};
     tab.identity = identityOf("build-tab");
-    tab.title = "build";
     tab.color = vtbackend::RGBColor { 0x336699U };
     tab.root = split(vtworkspace::SplitState::Vertical,
                      0.3,
@@ -164,7 +163,7 @@ template <typename WriteLeaf>
     std::forward<WriteLeaf>(writeLeaf)(node);
     auto tab = proto::Writer {};
     tab.u8(0); // identity
-    tab.u8(0); // title
+    tab.u8(0); // the retired title
     tab.u8(0); // colour
     tab.varint(0);
     tab.u8(0);
@@ -218,7 +217,6 @@ TEST_CASE("a workspace round-trips through the codec", "[vthost][snapshot]")
     CHECK(decoded->snapshot == original);
 
     auto const& tab = decoded->snapshot.workspaces.at(1).tabs.at(0);
-    CHECK(tab.title == "build");
     CHECK(tab.color == vtbackend::RGBColor { 0x336699U });
     CHECK(tab.activeLeaf == 2);
     CHECK(tab.zoom == TabZoom::Zoomed);
@@ -341,9 +339,9 @@ TEST_CASE("a workspace's colour cut short is Malformed", "[vthost][snapshot][wor
 TEST_CASE("a snapshot written before the workspace colour decodes without one",
           "[vthost][snapshot][workspace-color]")
 {
-    for (auto const recorded:
-         { std::span<std::byte const> { testing::RecordedSnapshotV1 },
-           std::span<std::byte const> { std::as_bytes(std::span { testing::RecordedSnapshotNames }) } })
+    for (auto const recorded: { std::span<std::byte const> { testing::RecordedSnapshotV1 },
+                                std::span<std::byte const> {
+                                    std::as_bytes(std::span { testing::RecordedSnapshotRetiredTitle }) } })
     {
         auto const decoded = decodeSnapshot(recorded);
         REQUIRE(decoded);
@@ -559,13 +557,12 @@ TEST_CASE("a pane whose history does not decode loses only its history", "[vthos
 namespace
 {
 
-/// A snapshot whose every name-bearing field is set: the workspace's, the tab's and the pane's name, and the
-/// tab's runtime title. Recorded as testing::RecordedSnapshotNames.
+/// A snapshot whose every name-bearing field is set: the workspace's, the tab's and the pane's name. Recorded
+/// as testing::RecordedSnapshotNames.
 [[nodiscard]] WorkspaceSnapshot namedSnapshot()
 {
     auto tab = TabSnapshot {};
     tab.identity = identityOf("build");
-    tab.title = "edited {Cwd}";
     tab.root = leaf(PaneSnapshot { .identity = identityOf("logs") });
 
     auto workspace = WorkspaceLayoutSnapshot {};
@@ -602,6 +599,13 @@ TEST_CASE("the snapshot file of a named workspace, tab and pane is pinned",
     CHECK(workspace.identity.value().name == "ops");
     REQUIRE(workspace.tabs.size() == 1);
     CHECK(workspace.tabs.at(0).identity.value().name == "build");
-    CHECK(workspace.tabs.at(0).title == "edited {Cwd}");
     CHECK(workspace.tabs.at(0).root.pane.identity.value().name == "logs");
+}
+
+TEST_CASE("a snapshot whose tab carries the retired title decodes without it",
+          "[vthost][snapshot][encoding-pin]")
+{
+    auto const decoded = decodeSnapshot(std::as_bytes(std::span { testing::RecordedSnapshotRetiredTitle }));
+    REQUIRE(decoded);
+    CHECK(decoded->snapshot == namedSnapshot());
 }

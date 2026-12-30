@@ -105,7 +105,8 @@ namespace
     {
         writeBlob(sink, [&](proto::Writer& out) {
             writeIdentity(out, tab.identity);
-            writeOptional(out, tab.title, writeString);
+            // The slot of the retired runtime title: always written absent.
+            out.u8(0);
             writeOptional(out, tab.color, writeColor);
             out.varint(tab.activeLeaf);
             out.u8(static_cast<std::uint8_t>(tab.zoom));
@@ -320,10 +321,10 @@ namespace
             if (!identity)
                 return std::unexpected(identity.error());
             tab.identity = *std::move(identity);
-            auto title = readOptional<std::string>(in, readString);
-            if (!title)
-                return std::unexpected(title.error());
-            tab.title = *std::move(title);
+            // The slot of the retired runtime title: a file from before 0.9.0 may hold one, which names
+            // nothing.
+            if (auto const retired = readOptional<std::string>(in, readString); !retired)
+                return std::unexpected(retired.error());
             auto color = readColor(in);
             if (!color)
                 return std::unexpected(color.error());

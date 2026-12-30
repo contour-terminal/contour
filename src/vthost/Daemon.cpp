@@ -1222,9 +1222,6 @@ namespace
                                                        proto::Capability::ClientGoodbye,
                                                        proto::Capability::LaunchFirstTab,
                                                        proto::Capability::WorkspaceColor,
-                                                       // compat(0.9.0): Names may stay; the legacy
-                                                       // branches taken without it go.
-                                                       proto::Capability::Names,
                                                        // Every daemon sends its extensions' palette rows
                                                        // (none without extensions) and takes invocations.
                                                        proto::Capability::ExtensionPresence,

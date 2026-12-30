@@ -38,8 +38,7 @@ WorkspaceDirectory directoryOf(std::vector<DirectoryPane> panes)
 {
     auto workspace = DirectoryWorkspace { .id = 1, .name = {}, .tabs = {} };
     for (auto& pane: panes)
-        workspace.tabs.push_back(
-            DirectoryTab { .id = pane.key.value, .title = {}, .name = {}, .panes = { pane } });
+        workspace.tabs.push_back(DirectoryTab { .id = pane.key.value, .name = {}, .panes = { pane } });
     return WorkspaceDirectory { .workspaces = { std::move(workspace) }, .selected = std::nullopt };
 }
 } // namespace

@@ -118,7 +118,6 @@ TEST_CASE("captureWorkspace records the layout as the model holds it", "[vthost]
     CHECK(tab.zoom == TabZoom::Zoomed);
     REQUIRE(tab.identity.has_value());
     CHECK(tab.identity->name == "build");
-    CHECK_FALSE(tab.title.has_value()); // no runtime title is written any more
     CHECK(tab.color == vtbackend::RGBColor { 0x33, 0x66, 0x99 });
     CHECK(snapshot.workspaces[1].tabs.size() == 1);
 }

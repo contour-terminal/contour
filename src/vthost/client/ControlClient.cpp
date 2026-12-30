@@ -283,9 +283,7 @@ core::async::Task<std::expected<void, ControlClientError>> ControlClient::handsh
     // A Control connection reaches back to every version its PDUs are unchanged since: a daemon from
     // before the newest protocol bump still answers it.
     auto const ours = proto::ControlVersions;
-    // compat(0.9.0): Names may stay; the legacy branches taken without it go.
-    auto const offered =
-        proto::CapabilitySet::of({ proto::Capability::ControlApi, proto::Capability::Names });
+    auto const offered = proto::CapabilitySet::of({ proto::Capability::ControlApi });
     auto const sendHello = [&](std::optional<proto::KeyProof> proof) {
         return send(
             proto::DecodedPdu { proto::ClientHello { .versions = ours,
@@ -369,9 +367,6 @@ core::async::Task<std::expected<void, ControlClientError>> ControlClient::handsh
                                        "daemon on this version",
                                        daemon));
         }
-        // compat(0.9.0): a daemon that predates the `names` capability speaks the old spelling.
-        _spelling = judged->shared.contains(proto::Capability::Names) ? vtcontrol::Spelling::Names
-                                                                      : vtcontrol::Spelling::Legacy;
         co_return std::expected<void, ControlClientError> {};
     }
 }
@@ -387,28 +382,9 @@ core::async::Task<std::expected<std::string, ControlClientError>> ControlClient:
                                                                                       std::string params,
                                                                                       std::string context)
 {
-    // compat(0.9.0): a daemon without the names capability is asked, and answers, in the old spelling.
-    auto wireMethod = method;
-    if (_spelling == vtcontrol::Spelling::Legacy)
-    {
-        auto legacy = vtcontrol::requestToLegacy(method, params);
-        // Params that do not parse: what the daemon would have answered them.
-        if (!legacy)
-        {
-            auto remote = vtcontrol::ControlError { .code = vtcontrol::ControlErrorCode::BadRequest,
-                                                    .message = std::move(legacy.error().message),
-                                                    .candidates = {} };
-            auto message = remote.message;
-            co_return std::unexpected(ControlClientError { .failure = ControlFailure::Remote,
-                                                           .message = std::move(message),
-                                                           .remote = std::move(remote) });
-        }
-        wireMethod = std::move(legacy->first);
-        params = std::move(legacy->second);
-    }
     auto const requestId = _nextRequestId++;
     auto const serial = send(proto::DecodedPdu { proto::ControlRequest { .requestId = requestId,
-                                                                         .method = std::move(wireMethod),
+                                                                         .method = method,
                                                                          .params = std::move(params),
                                                                          .context = std::move(context) } });
     if (!serial)
@@ -421,7 +397,7 @@ core::async::Task<std::expected<std::string, ControlClientError>> ControlClient:
             co_return std::unexpected(std::move(frame.error()));
         if (auto* event = std::get_if<proto::ControlEvent>(&frame->pdu))
         {
-            keepEvent(std::move(event->event));
+            _events.push_back(std::move(event->event));
             continue;
         }
         if (auto const* refusal = std::get_if<proto::Unsupported>(&frame->pdu);
@@ -433,19 +409,7 @@ core::async::Task<std::expected<std::string, ControlClientError>> ControlClient:
         if (reply == nullptr || reply->requestId != requestId)
             continue;
         if (reply->outcome == proto::ControlOutcome::Ok)
-        {
-            if (_spelling == vtcontrol::Spelling::Names)
-                co_return std::move(reply->body);
-            // compat(0.9.0): an older daemon's reply, in the spelling the caller reads.
-            auto named = vtcontrol::replyFromLegacy(method, reply->body);
-            if (!named)
-                co_return fail(
-                    ControlFailure::Remote,
-                    std::format("the daemon answered '{}' with a reply this client cannot read: {}",
-                                method,
-                                named.error().message));
-            co_return std::move(*named);
-        }
+            co_return std::move(reply->body);
         auto remote = vtcontrol::decodeJson<vtcontrol::ControlError>(reply->body);
         if (!remote)
             co_return fail(
@@ -465,24 +429,11 @@ core::async::Task<std::expected<std::string, ControlClientError>> ControlClient:
         if (!frame)
             co_return std::unexpected(std::move(frame.error()));
         if (auto* event = std::get_if<proto::ControlEvent>(&frame->pdu))
-            keepEvent(std::move(event->event));
+            _events.push_back(std::move(event->event));
     }
     auto event = std::move(_events.front());
     _events.pop_front();
     co_return event;
-}
-
-void ControlClient::keepEvent(std::string event)
-{
-    if (_spelling == vtcontrol::Spelling::Names)
-    {
-        _events.push_back(std::move(event));
-        return;
-    }
-    // compat(0.9.0): an older daemon's event, in the spelling the caller reads; one that does not read is
-    // passed on as it came, for the caller's decoder to refuse.
-    auto named = vtcontrol::encodedEventFromLegacy(event);
-    _events.push_back(named ? std::move(*named) : std::move(event));
 }
 
 std::expected<std::shared_ptr<ITransportFactory>, ControlClientError> resolveControlEndpoint(

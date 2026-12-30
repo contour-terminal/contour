@@ -54,7 +54,7 @@ tab (a `split` node). A tab uses leaf fields *or* `split`, not both.
 
 Option        | Description
 --------------|--------------------------------------------------------------------
-`name`        | Optional. The tab's name, as **Rename…** sets it. Until 0.9.0 the older key `title` is read as `name`, with a warning.
+`name`        | Optional. The tab's name, as **Rename…** sets it. A layout saved by Contour 0.8.0 has it as `title`, which is not read: an error names the file and the tab. Write `name` instead before you save a layout again, or the names are lost.
 `color`       | Optional. Hex in `'#RRGGBB'` form (e.g. `'#d75f00'`); sets the tab's user color.
 `directory`   | Optional working directory for the tab. Falls back to the profile's configured directory when omitted.
 `command`     | Optional. Replaces the shell — the program to run in the pane. May be a full command line (see [Command lines](#command-lines) below). When omitted, the effective profile's `shell` is used.

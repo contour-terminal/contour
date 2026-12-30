@@ -88,8 +88,7 @@ TEST_CASE("McpTools.catalog_rows_exist_in_the_api", "[mcp-tools]")
         if (row.kind != ToolKind::Catalog)
             continue;
         CHECK(std::ranges::any_of(api.methods, [&](auto const& m) { return m.name == row.catalogMethod; }));
-        // compat(0.9.0): an alias row keeps the name of the method its tool was once spelled after.
-        auto name = std::string { row.legacyMethod.empty() ? row.catalogMethod : row.legacyMethod };
+        auto name = std::string { row.catalogMethod };
         std::ranges::replace(name, '.', '_');
         CHECK(name == row.name);
     }
@@ -246,19 +245,6 @@ TEST_CASE("McpTools.object_rename_takes_an_object_and_a_name", "[mcp-tools]")
     using Names = std::vector<std::string>;
     auto const json = toolsListJson(std::nullopt, McpAccess::Full, TabScope::OwnTab);
     CHECK(propertyNames(composite(json, "object_rename")) == Names { "name", "object" });
-}
-
-TEST_CASE("McpTools.object_setLabel_stays_an_alias_of_object_rename", "[mcp-tools][compat-0.9.0]")
-{
-    auto const rows = contour::cli::mcpToolRows();
-    auto const alias = std::ranges::find(rows, std::string_view { "object_setLabel" }, &ToolRow::name);
-    REQUIRE(alias != rows.end());
-    CHECK(alias->catalogMethod == "object.rename");
-    CHECK(alias->legacyMethod == "object.setLabel");
-
-    auto const json = toolsListJson(std::nullopt, McpAccess::Full, TabScope::OwnTab);
-    CHECK(lists(json, "object_setLabel"));
-    CHECK_FALSE(lists(toolsListJson(std::nullopt, McpAccess::ReadOnly, TabScope::OwnTab), "object_setLabel"));
 }
 
 TEST_CASE("McpTools.inlineSchemaRefs reads no byte past the schema", "[mcp-tools]")

@@ -54,7 +54,7 @@ namespace
     auto workspace = WorkspaceSnapshot {};
     workspace.takenAt = std::chrono::sys_seconds { std::chrono::seconds { seconds } };
     auto tab = TabSnapshot {};
-    tab.title = "t";
+    tab.color = vtbackend::RGBColor { 0x336699U };
     workspace.workspaces.push_back(WorkspaceLayoutSnapshot { .tabs = { tab } });
     return workspace;
 }

@@ -271,30 +271,6 @@ TEST_CASE("object_rename is confined to the own tab", "[mcp-server]")
     CHECK(f.channel.count("object.rename") == 0);
 }
 
-TEST_CASE("object_setLabel still renames, by its old key and its new one", "[mcp-server][compat-0.9.0]")
-{
-    auto f = Fixture {};
-    CHECK(
-        f.call("object_setLabel", R"({"object":"pane:tests","label":"old"})").contains(R"("isError":false)"));
-    REQUIRE(f.channel.last("object.rename"));
-    CHECK(f.channel.last("object.rename")->params
-          == vtcontrol::encodeJson(
-              vtcontrol::ObjectRenameRequest { .object = std::string { A2 }, .name = "old" }));
-    CHECK(
-        f.call("object_setLabel", R"({"object":"pane:tests","name":"new"})").contains(R"("isError":false)"));
-    CHECK(f.channel.last("object.rename")->params
-          == vtcontrol::encodeJson(
-              vtcontrol::ObjectRenameRequest { .object = std::string { A2 }, .name = "new" }));
-    CHECK(f.channel.count("object.setLabel") == 0);
-
-    // The scope rules are object_rename's.
-    f.channel.calls.clear();
-    CHECK(f.call("object_setLabel", std::format(R"({{"object":"{}","label":"t"}})", B1))
-              .contains(R"("isError":true)"));
-    CHECK(f.call("object_setLabel", R"({"object":"pane:tests","label":7})").contains(R"("isError":true)"));
-    CHECK(f.channel.count("object.rename") == 0);
-}
-
 TEST_CASE("block_read scopes a block by its pane", "[mcp-server]")
 {
     auto f = Fixture {};

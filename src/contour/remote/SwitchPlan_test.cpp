@@ -581,7 +581,7 @@ TEST_CASE("an in-process window's rows name each workspace it owns and resolve a
     using contour::remote::SwitchNoop;
     using contour::remote::SwitchTo;
     auto const tabOf = [](uint64_t id) {
-        return contour::window::DirectoryTab { .id = id, .title = {}, .name = "sh", .panes = {} };
+        return contour::window::DirectoryTab { .id = id, .name = "sh", .panes = {} };
     };
     auto const directory = contour::window::WorkspaceDirectory {
         .workspaces = { contour::window::DirectoryWorkspace { .id = 4, .name = "one", .tabs = { tabOf(1) } },

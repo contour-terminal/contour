@@ -571,7 +571,7 @@ class ControlApi
     ControlApi& operator=(ControlApi&&) = delete;
 
     /// Calls `workspace.switch` from the active pane of the daemon's @p workspace, as `contour switch
-    /// --to-label …` run in it, with no workspace named: the caller's own.
+    /// --to-name …` run in it, with no workspace named: the caller's own.
     void callFromPaneOf(uint64_t workspace, vtcontrol::SwitchWorkspaceRequest request)
     {
         _daemon.onDaemon([this, workspace, request = std::move(request)] {

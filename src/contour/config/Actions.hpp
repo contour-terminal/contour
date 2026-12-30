@@ -671,27 +671,9 @@ concept ParameterizedActionConcept = core::oneOf<T,
 /// ParameterizedActionConcept member), false if it is runnable as-is.
 [[nodiscard]] bool isParameterized(Action const& action) noexcept;
 
-/// @param name An action's name, in any case; an old name of ActionAliases also.
+/// @param name An action's name, in any case.
 /// @return The action of that name, a parameterized one still lacking its argument; nullopt for none.
 std::optional<Action> fromString(std::string const& name);
-
-/// compat(0.9.0): an action's old name, which still loads as the action it was renamed to.
-struct ActionAlias
-{
-    std::string_view oldName; ///< The name it had, e.g. "SetTabTitle".
-    std::string_view name;    ///< Its catalog name now, e.g. "RenameTab".
-};
-
-/// compat(0.9.0): every old action name that still loads; removed before 0.9.0. Renaming an action is
-/// adding a row.
-inline constexpr auto ActionAliases = std::array {
-    ActionAlias { .oldName = "SetTabTitle", .name = "RenameTab" },
-};
-
-/// compat(0.9.0): @p name, when it is an old one of ActionAliases.
-/// @param name An action's name, in any case.
-/// @return Its alias row; nullptr for a current or unknown name.
-[[nodiscard]] ActionAlias const* actionAliasOf(std::string_view name);
 
 namespace documentation
 {
@@ -890,8 +872,7 @@ namespace documentation
     constexpr inline std::string_view SwitchToTabLeft { "Switch to tab to the left" };
     constexpr inline std::string_view SwitchToTabRight { "Switch to tab to the right" };
     constexpr inline std::string_view RenameTab {
-        "Rename the current tab inline (opens the tab's name editor). Its old name SetTabTitle still loads "
-        "until 0.9.0."
+        "Rename the current tab inline (opens the tab's name editor)"
     };
     constexpr inline std::string_view SetTabColor {
         "Colorize the current tab. Without a color, this opens the tab's color picker; with one (e.g. "

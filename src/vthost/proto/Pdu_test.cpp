@@ -431,7 +431,6 @@ TEST_CASE("every catalog PDU round-trips", "[vthost][proto]")
             .tabs = { WireTab { .tabId = 5,
                                 .activePane = 12,
                                 .zoomedPane = 0,
-                                .title = "editor",
                                 .name = "build",
                                 .hasColor = 1,
                                 .color = 0x336699,
@@ -3545,14 +3544,12 @@ TEST_CASE("a key proof larger than its caps is refused", "[vthost][pdu][auth]")
 namespace
 {
 
-/// A LayoutState of one tab whose name-bearing fields are both set: the name the user gave it and the
-/// runtime title. Recorded as testing::RecordedWireTabNames.
+/// A LayoutState of one named tab. Recorded as testing::RecordedWireTabNames.
 [[nodiscard]] LayoutState namedLayout()
 {
     auto const tab = WireTab { .tabId = 2,
                                .activePane = 3,
                                .zoomedPane = 0,
-                               .title = "edited {Cwd}",
                                .name = "build",
                                .hasColor = 0,
                                .color = 0,
@@ -3579,7 +3576,7 @@ void checkPinnedFrame(std::string_view name, DecodedPdu const& pdu, std::span<st
 
 } // namespace
 
-TEST_CASE("the LayoutState of a named and titled tab is pinned", "[vthost][pdu][encoding-pin]")
+TEST_CASE("the LayoutState of a named tab is pinned", "[vthost][pdu][encoding-pin]")
 {
     auto const layout = namedLayout();
     checkPinnedFrame("RecordedWireTabNames", layout, vthost::testing::RecordedWireTabNames);
@@ -3589,17 +3586,22 @@ TEST_CASE("the LayoutState of a named and titled tab is pinned", "[vthost][pdu][
     CHECK(decoded == layout);
     REQUIRE(decoded.tabs.size() == 1);
     CHECK(decoded.tabs.at(0).name == "build");
-    CHECK(decoded.tabs.at(0).title == "edited {Cwd}");
 }
 
-TEST_CASE("the EditTab an old window sent to set a tab's title is pinned, and names the tab",
+TEST_CASE("a LayoutState whose tab carries the retired title decodes without it",
           "[vthost][pdu][encoding-pin]")
 {
+    CHECK(decodeAs<LayoutState>(std::as_bytes(std::span { vthost::testing::RecordedWireTabRetiredTitle }))
+          == namedLayout());
+}
+
+TEST_CASE("the EditTab that sets a tab's name is pinned", "[vthost][pdu][encoding-pin]")
+{
     auto const edit = EditTab { .session = 7, .kind = TabEditKind::SetName, .name = "x" };
-    checkPinnedFrame("RecordedEditTabSetTitle", edit, vthost::testing::RecordedEditTabSetTitle);
+    checkPinnedFrame("RecordedEditTabSetName", edit, vthost::testing::RecordedEditTabSetName);
 
     auto const decoded =
-        decodeAs<EditTab>(std::as_bytes(std::span { vthost::testing::RecordedEditTabSetTitle }));
+        decodeAs<EditTab>(std::as_bytes(std::span { vthost::testing::RecordedEditTabSetName }));
     CHECK(decoded == edit);
     CHECK(decoded.session == 7);
     CHECK(decoded.kind == TabEditKind::SetName);
@@ -3607,14 +3609,13 @@ TEST_CASE("the EditTab an old window sent to set a tab's title is pinned, and na
     CHECK(decoded.name == "x");
 }
 
-TEST_CASE("the EditTab an old window sent to clear a tab's title is pinned, and clears its name",
-          "[vthost][pdu][encoding-pin]")
+TEST_CASE("the EditTab that clears a tab's name is pinned", "[vthost][pdu][encoding-pin]")
 {
     auto const edit = EditTab { .session = 7, .kind = TabEditKind::ClearName };
-    checkPinnedFrame("RecordedEditTabClearTitle", edit, vthost::testing::RecordedEditTabClearTitle);
+    checkPinnedFrame("RecordedEditTabClearName", edit, vthost::testing::RecordedEditTabClearName);
 
     auto const decoded =
-        decodeAs<EditTab>(std::as_bytes(std::span { vthost::testing::RecordedEditTabClearTitle }));
+        decodeAs<EditTab>(std::as_bytes(std::span { vthost::testing::RecordedEditTabClearName }));
     CHECK(decoded == edit);
     CHECK(decoded.session == 7);
     CHECK(decoded.kind == TabEditKind::ClearName);

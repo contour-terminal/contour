@@ -44,20 +44,10 @@ void ActionList::clear() noexcept
     _actions.clear();
 }
 
-ActionAlias const* actionAliasOf(std::string_view name)
-{
-    auto const lowerCaseName = toLower(name);
-    auto const alias = std::ranges::find_if(
-        ActionAliases, [&](ActionAlias const& row) { return toLower(row.oldName) == lowerCaseName; });
-    return alias != ActionAliases.end() ? &*alias : nullptr;
-}
-
 optional<Action> fromString(string const& name)
 {
     // Case-insensitive, so `input_mapping:` may spell an action however it reads best.
-    // compat(0.9.0): an old action name is read as its new one.
-    auto const* const alias = actionAliasOf(name);
-    auto const lowerCaseName = toLower(alias != nullptr ? alias->name : name);
+    auto const lowerCaseName = toLower(name);
     auto const& catalog = actionCatalog();
     auto const entry = std::ranges::find_if(
         catalog, [&](auto const& candidate) { return toLower(candidate.name) == lowerCaseName; });

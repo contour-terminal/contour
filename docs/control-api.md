@@ -62,12 +62,11 @@ pane.
 `contour pane capture` is spelled that way because `contour capture` is the older verb that captures the
 screen of the terminal it runs in.
 
-Until 0.9.0 the older spellings still work, each with a note on standard error naming its replacement:
-`contour label OBJECT NAME` and `contour workspace rename WORKSPACE NAME` run `contour rename`, and
-`contour switch --to-label` is `--to-name`. Across an upgrade, the daemon and its clients agree on the words:
-a Contour older than this one is answered in its own spelling (`label` keys, `object.setLabel`,
-`workspace.rename`, the event `workspace.labelChanged`), and this one speaks that spelling to an older
-daemon. The MCP tool `object_setLabel` stays listed, as a deprecated alias of `object_rename`.
+Development builds of 0.9.0 called a name a label, and 0.9.0 no longer knows those spellings: write
+`contour rename` for `contour label` and `contour workspace rename`, `contour switch --to-name` for
+`--to-label`, `--daemon` for `--label`, and in the API itself `name` for `label`, `object.rename` for
+`object.setLabel` and `workspace.rename`, and `object.renamed` for the event `workspace.labelChanged`. The MCP
+tool is `object_rename`. Restart a daemon, a `contour mcp` server or an extension of such a build along with it.
 
 Options that look like words (`--pane`, but also the bare `pane`) can be mistaken for typed text, and a word
 that starts with a dash but names no option is refused rather than typed: put `--` before text that starts
@@ -95,8 +94,6 @@ spellings that pick one: `--daemon name:work` and `--daemon host:work`, which ar
 [Remote hosts](remote-hosts.md)): the host's own `token_file` and `tls_ca` apply, and `--token-file` and
 `--tls-ca` do not. A saved `tls://` host without `tls_ca` is refused like a `HOST:PORT` daemon without
 `--tls-ca`. A word that names neither a local daemon nor a saved host exits 4 with the names that are saved.
-
-Until 0.9.0, `--label L` is still accepted, as `--daemon name:L`, with a note on standard error.
 
 ### Workspace order
 

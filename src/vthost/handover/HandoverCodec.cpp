@@ -308,7 +308,7 @@ static void visitForeignFields(Visitor& visitor, T& view)
     visitor(1, view.activePane);
     visitor(2, view.zoom);
     visitor(3, view.recentPanes);
-    visitor(4, view.title);
+    // 4 was the runtime title: retired, never reused; a stream that carries one still decodes.
     visitor(5, view.colors);
 }
 

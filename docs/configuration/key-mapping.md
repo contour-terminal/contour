@@ -285,8 +285,7 @@ the background for the next press, so the first press after a change (or right a
 see the earlier list.
 
 A binding that gives no `index` (or 0), an unknown `direction`, or neither or both of `name` and `host`
-is dropped, and the reason is reported on startup. Until 0.9.0 a binding's `label:` still loads as `name:`,
-with a configuration warning naming the new key. Landing on a daemon with several workspaces opens the
+is dropped, and the reason is reported on startup. Landing on a daemon with several workspaces opens the
 switcher popup on that daemon's workspaces, to pick one; `Esc` there cancels the switch and changes nothing.
 
 | Action | What it does |

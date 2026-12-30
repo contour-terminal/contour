@@ -31,12 +31,12 @@
     More properties for the To install (DESKTOP_SHORTCUT=0, say). The checks follow them: a desktop shortcut is
     expected exactly where DESKTOP_SHORTCUT is not 0.
 
-.PARAMETER ServiceLabel
-    Registers a daemon task of this label with the From install, and after To starts it with the new install's
+.PARAMETER ServiceName
+    Registers a daemon task of this name with the From install, and after To starts it with the new install's
     contour.exe: a CLI verb, with no daemon running, which is what repairs a task whose program the upgrade removed.
 
 .PARAMETER ForegroundDaemon
-    Starts a daemon of this label by hand from the From install, hosting a program, and expects it to live through
+    Starts a daemon of this name by hand from the From install, hosting a program, and expects it to live through
     the upgrade on its staged copy. The From package must carry `daemon relocate` (the Relocates marker).
 
 .PARAMETER RepairAfterUpgrade
@@ -56,7 +56,7 @@ param(
     [string]$FromInstallRoot,
     [string]$ToInstallRoot,
     [string[]]$ToProperties = @(),
-    [string]$ServiceLabel,
+    [string]$ServiceName,
     [string]$ForegroundDaemon,
     [switch]$RepairAfterUpgrade,
     [string]$SideBySide
@@ -360,6 +360,13 @@ function Invoke-Contour {
     return @{ ExitCode = $process.ExitCode; Output = "$($process.Output)" }
 }
 
+function Get-NameOption {
+    <# How a contour.exe of the product version takes a daemon's name: `--label` up to 0.8.0, `--name` from 0.9.0. #>
+    param([Parameter(Mandatory)][version]$ProductVersion)
+    if ($ProductVersion -lt [version]'0.9.0') { return '--label' }
+    return '--name'
+}
+
 function Assert-Contour {
     <# Invoke-Contour, failing on a nonzero exit; returns the output. #>
     param([Parameter(Mandatory)][string]$Executable, [Parameter(Mandatory)][string[]]$Arguments)
@@ -379,9 +386,9 @@ function Wait-Until {
 }
 
 function Get-DaemonSocket {
-    <# Where a daemon of the label listens: <temp>\contour-<USERNAME>\<label>. #>
-    param([Parameter(Mandatory)][string]$Label)
-    return Join-Path (Join-Path ([System.IO.Path]::GetTempPath()) "contour-$env:USERNAME") $Label
+    <# Where a daemon of the name listens: <temp>\contour-<USERNAME>\<name>. #>
+    param([Parameter(Mandatory)][string]$Name)
+    return Join-Path (Join-Path ([System.IO.Path]::GetTempPath()) "contour-$env:USERNAME") $Name
 }
 
 function Get-ProcessIdOfPing {
@@ -411,6 +418,8 @@ $desktopWanted = -not ($ToProperties -contains 'DESKTOP_SHORTCUT=0')
 $context = @{
     From         = $fromPackage
     To           = $toPackage
+    # The option the earlier contour.exe takes a daemon's name with; the later one's is --name.
+    FromNameOption = Get-NameOption -ProductVersion $fromPackage.ProductVersion
     Scope        = $scope
     Facts        = $facts
     # Where the later package ends up: the folder asked for, else the one the earlier install had, else the default.
@@ -418,8 +427,8 @@ $context = @{
     FromRoot     = $null
     # Whether the machine was free of Contour when this started: only then is what is found afterwards this run's.
     OwnsProducts = $false
-    # Daemons this run started, to be ended by it: label, and the process ids it saw.
-    Labels       = @()
+    # Daemons this run started, to be ended by it: name, and the process ids it saw.
+    DaemonNames  = @()
     Pids         = @()
 }
 if ($SideBySide) {
@@ -542,23 +551,23 @@ $installFlow = @(
             }
         } }
     @{ Name = 'a daemon task is registered with the earlier package'; Run = {
-            if (-not $ServiceLabel) { return }
-            Assert-Contour -Executable (Join-Path $context.FromRoot 'bin\contour.exe') -Arguments @('daemon-service', 'install', '--label', $ServiceLabel) | Out-Null
-            $context.Labels += $ServiceLabel
+            if (-not $ServiceName) { return }
+            Assert-Contour -Executable (Join-Path $context.FromRoot 'bin\contour.exe') -Arguments @('daemon-service', 'install', $context.FromNameOption, $ServiceName) | Out-Null
+            $context.DaemonNames += $ServiceName
         } }
     @{ Name = 'a daemon started by hand from the earlier package hosts a program'; Run = {
             if (-not $ForegroundDaemon) { return }
             $exe = Join-Path $context.FromRoot 'bin\contour.exe'
-            $context.Labels += $ForegroundDaemon
-            Start-Process -FilePath $exe -ArgumentList @('daemon', '--label', $ForegroundDaemon) -WindowStyle Hidden | Out-Null
-            $socket = Get-DaemonSocket -Label $ForegroundDaemon
-            if (-not (Wait-Until { (Invoke-Contour -Executable $exe -Arguments @('daemon', 'status', '--label', $ForegroundDaemon)).ExitCode -eq 0 })) {
+            $context.DaemonNames += $ForegroundDaemon
+            Start-Process -FilePath $exe -ArgumentList @('daemon', $context.FromNameOption, $ForegroundDaemon) -WindowStyle Hidden | Out-Null
+            $socket = Get-DaemonSocket -Name $ForegroundDaemon
+            if (-not (Wait-Until { (Invoke-Contour -Executable $exe -Arguments @('daemon', 'status', $context.FromNameOption, $ForegroundDaemon)).ExitCode -eq 0 })) {
                 throw "the daemon $ForegroundDaemon did not come up"
             }
             Assert-Contour -Executable $exe -Arguments @('new', 'daemon', $socket, 'json', 'ping', '-n', '3600', '127.0.0.1') | Out-Null
             $context.Ping = $null
             if (-not (Wait-Until { $context.Ping = Get-ProcessIdOfPing; [bool]$context.Ping })) { throw 'the hosted ping did not start' }
-            $context.DaemonPid = Get-DaemonPid -Status (Assert-Contour -Executable $exe -Arguments @('daemon', 'status', '--label', $ForegroundDaemon))
+            $context.DaemonPid = Get-DaemonPid -Status (Assert-Contour -Executable $exe -Arguments @('daemon', 'status', $context.FromNameOption, $ForegroundDaemon))
             $context.Pids += @($context.DaemonPid, $context.Ping)
             Write-Host "     daemon $($context.DaemonPid) hosts ping $($context.Ping)"
         } }
@@ -616,32 +625,32 @@ $installFlow = @(
             Assert-Footprint -Rows $rows -Facts $context.Facts -Expect Absent
         } }
     @{ Name = 'the daemon task is repaired by starting it, and runs the later package from a staged copy'; Run = {
-            if (-not $ServiceLabel) { return }
+            if (-not $ServiceName) { return }
             # A CLI verb, with no daemon running: the repair of a GUI start runs only while one is served, so
             # this is the way to reach it from here (daemon-service start repairs a task whose program is gone).
             $exe = Join-Path $context.ExpectedRoot 'bin\contour.exe'
-            Assert-Contour -Executable $exe -Arguments @('daemon-service', 'start', '--label', $ServiceLabel) | Out-Null
-            $status = Assert-Contour -Executable $exe -Arguments @('daemon-service', 'status', '--label', $ServiceLabel)
+            Assert-Contour -Executable $exe -Arguments @('daemon-service', 'start', '--name', $ServiceName) | Out-Null
+            $status = Assert-Contour -Executable $exe -Arguments @('daemon-service', 'status', '--name', $ServiceName)
             if ($status.IndexOf($exe, [StringComparison]::OrdinalIgnoreCase) -lt 0) { throw "the task does not run $exe`: $status" }
             # The daemon the task starts serves, and from a staged copy: a repaired task of 0.8.0 once started it in
             # the foreground, from the folder it was pointed at, and held that folder at every logon.
-            if (-not (Wait-Until { (Invoke-Contour -Executable $exe -Arguments @('daemon', 'status', '--label', $ServiceLabel)).ExitCode -eq 0 })) {
-                throw "the daemon of the task $ServiceLabel did not come up"
+            if (-not (Wait-Until { (Invoke-Contour -Executable $exe -Arguments @('daemon', 'status', '--name', $ServiceName)).ExitCode -eq 0 })) {
+                throw "the daemon of the task $ServiceName did not come up"
             }
-            $daemon = Assert-Contour -Executable $exe -Arguments @('daemon', 'status', '--label', $ServiceLabel)
+            $daemon = Assert-Contour -Executable $exe -Arguments @('daemon', 'status', '--name', $ServiceName)
             $staged = Join-Path $env:LOCALAPPDATA 'contour\bin\'
             $executable = [regex]::Match($daemon, '(?m)^executable:\s+(.*?)\s*$').Groups[1].Value
             if (-not $executable.StartsWith($staged, [StringComparison]::OrdinalIgnoreCase)) { throw "the task's daemon runs $executable, not from under $staged" }
             $context.Pids += Get-DaemonPid -Status $daemon
             # Stops the daemon over its socket, too.
-            Assert-Contour -Executable $exe -Arguments @('daemon-service', 'uninstall', '--label', $ServiceLabel) | Out-Null
-            $context.Labels = @($context.Labels | Where-Object { $_ -ne $ServiceLabel })
+            Assert-Contour -Executable $exe -Arguments @('daemon-service', 'uninstall', '--name', $ServiceName) | Out-Null
+            $context.DaemonNames = @($context.DaemonNames | Where-Object { $_ -ne $ServiceName })
         } }
     @{ Name = 'the hand-started daemon lived through the upgrade, on its staged copy'; Run = {
             if (-not $ForegroundDaemon) { return }
             $exe = Join-Path $context.ExpectedRoot 'bin\contour.exe'
             if (-not (Get-Process -Id $context.Ping -ErrorAction SilentlyContinue)) { throw "the hosted ping $($context.Ping) is gone" }
-            $status = Assert-Contour -Executable $exe -Arguments @('daemon', 'status', '--label', $ForegroundDaemon)
+            $status = Assert-Contour -Executable $exe -Arguments @('daemon', 'status', '--name', $ForegroundDaemon)
             $staged = Join-Path $env:LOCALAPPDATA 'contour\bin\'
             $executable = [regex]::Match($status, '(?m)^executable:\s+(.*?)\s*$').Groups[1].Value
             if (-not $executable.StartsWith($staged, [StringComparison]::OrdinalIgnoreCase)) { throw "the daemon runs $executable, not from under $staged" }
@@ -651,9 +660,9 @@ $installFlow = @(
             # Handed over, not copied: the old daemon is gone, and the successor hosts the one session.
             if (-not (Wait-Until { -not (Get-Process -Id $context.DaemonPid -ErrorAction SilentlyContinue) })) { throw "the old daemon $($context.DaemonPid) still runs" }
             if ($status -notmatch '(?m)^sessions:\s+1\s*$') { throw "the successor does not host exactly the one session: $status" }
-            Assert-Contour -Executable $exe -Arguments @('daemon', 'stop', '--label', $ForegroundDaemon, '--yes') | Out-Null
+            Assert-Contour -Executable $exe -Arguments @('daemon', 'stop', '--name', $ForegroundDaemon, '--yes') | Out-Null
             Stop-Process -Id $context.Ping -Force -ErrorAction SilentlyContinue
-            $context.Labels = @($context.Labels | Where-Object { $_ -ne $ForegroundDaemon })
+            $context.DaemonNames = @($context.DaemonNames | Where-Object { $_ -ne $ForegroundDaemon })
         } }
     @{ Name = 'a repair leaves the folder, PATH entry and InstallRoot alone, and the relocator names the installed folder'; Run = {
             if (-not $RepairAfterUpgrade) { return }
@@ -713,15 +722,19 @@ function Get-CleanupRoot {
 
 function Remove-Leftovers {
     <# Whatever this run installed or started, removed again, each step on its own: the daemons it started (by their
-       label, and by the process ids it saw), and the products of both upgrade codes, but only where the machine
+       name, and by the process ids it saw), and the products of both upgrade codes, but only where the machine
        had none of them when it began. Never throws. #>
     foreach ($step in @(
-            { foreach ($label in $context.Labels) {
+            { foreach ($name in $context.DaemonNames) {
                     foreach ($root in @(Get-CleanupRoot -Context $context)) {
                         $exe = if ($root) { Join-Path $root 'bin\contour.exe' }
                         if ($exe -and (Test-Path -LiteralPath $exe)) {
-                            Invoke-Contour -Executable $exe -Arguments @('daemon-service', 'uninstall', '--label', $label) | Out-Null
-                            Invoke-Contour -Executable $exe -Arguments @('daemon', 'stop', '--label', $label, '--yes') | Out-Null
+                            # Which of the two packages left this contour.exe is not known here: it refuses the
+                            # option it does not have, and does nothing.
+                            foreach ($option in @($context.FromNameOption, '--name' | Select-Object -Unique)) {
+                                Invoke-Contour -Executable $exe -Arguments @('daemon-service', 'uninstall', $option, $name) | Out-Null
+                                Invoke-Contour -Executable $exe -Arguments @('daemon', 'stop', $option, $name, '--yes') | Out-Null
+                            }
                             break
                         }
                     }
