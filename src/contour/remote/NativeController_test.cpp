@@ -954,6 +954,8 @@ TEST_CASE("releasing a mirrored pty leaves its remote session running", "[attach
 
     // The pane's pty goes away with the connection still up. Inverted wait: give any ClosePane a
     // generous window to cross the wire and be applied, then assert the session never died.
+    // Not let go of first: a replay still under way would write into the terminal as it is destroyed.
+    REQUIRE(contour::remote::NativeControllerTestAccess::drainReactor(controller, 5s));
     pane.reset();
     CHECK_FALSE(waitUntil([&] { return liveSessions() == 0; }));
     CHECK(liveSessions() == 1);
@@ -4448,6 +4450,8 @@ TEST_CASE("a closed mirrored tab does not resurrect on later remote output", "[a
     auto pane = std::make_unique<MirrorPane>(controller, std::move(pty));
     CHECK(pane->shows("first line"));
     CHECK(controller.pendingCount() == 0);
+    // Not let go of first: a replay still under way would write into the terminal as it is destroyed.
+    REQUIRE(contour::remote::NativeControllerTestAccess::drainReactor(controller, 5s));
     pane.reset(); // the terminal destroyed its pty: the user closed the tab
 
     // The remote session lives on (nothing closed it) and keeps producing
@@ -5674,12 +5678,95 @@ TEST_CASE("a pane detached while its session runs on lets the session go, to be 
 
     controller.releaseRemoteSession(&detachedPane->pty());
     CHECK_FALSE(controller.isClaimed(*detached));
+    // endedPane goes without letting go first, which only a reactor with nothing left to replay into it
+    // allows: its terminal's pages go before the pty that unbinds it.
+    REQUIRE(contour::remote::NativeControllerTestAccess::drainReactor(controller, 5s));
     detachedPane.reset();
     endedPane.reset();
     REQUIRE(waitUntil([&] { return !controller.bindsPanes(); }));
     CHECK_FALSE(controller.isClaimed(*detached));
     CHECK(controller.isClaimed(*ended));
     controller.stop();
+}
+
+TEST_CASE("a pane the user closes is let go of before its terminal is destroyed", "[attach][controller]")
+{
+    // A terminal destroys its pages before the pty that unbinds it: a binding still naming the terminal then
+    // has the reactor write into freed pages.
+    using contour::remote::NativeControllerTestAccess;
+    auto daemon = DaemonFixture {};
+    std::ignore = daemon.seedSession("closing");
+    std::ignore = daemon.seedSession("kept"); // so that the close does not end the daemon's last session
+    auto timeline = TestTimeline {};
+    auto const controllerOwned = makeNativeController(daemon.endpoint(), timeline);
+    auto& controller = *controllerOwned;
+    requireConnected(controller);
+    auto pane = MirrorPane { controller, controller.createPty(std::nullopt) };
+    auto const session = controller.sessionForPty(&pane.pty());
+    REQUIRE(session.has_value());
+    REQUIRE(NativeControllerTestAccess::boundTerminal(controller, *session) == pane.terminal.get());
+    REQUIRE(waitUntil([&] { return NativeControllerTestAccess::hasMirror(controller, *session); }));
+
+    controller.requestRemoteClose(&pane.pty());
+    CHECK(NativeControllerTestAccess::boundTerminal(controller, *session) == nullptr);
+    CHECK_FALSE(NativeControllerTestAccess::hasMirror(controller, *session));
+    // Its session is still the pane's, and nothing the reactor had left to do binds the terminal again.
+    CHECK(controller.sessionForPty(&pane.pty()) == session);
+    CHECK(controller.isClaimed(*session));
+    REQUIRE(NativeControllerTestAccess::drainReactor(controller, 5s));
+    CHECK(NativeControllerTestAccess::boundTerminal(controller, *session) == nullptr);
+    CHECK_FALSE(NativeControllerTestAccess::hasMirror(controller, *session));
+
+    controller.stop();
+    pane.terminal.reset();
+}
+
+TEST_CASE("a pane closed before its mirror is primed is never primed", "[attach][controller]")
+{
+    // The priming bindTerminal() posted may run only after the close: it finds no terminal to replay into.
+    using contour::remote::NativeControllerTestAccess;
+    auto daemon = DaemonFixture {};
+    std::ignore = daemon.seedSession("closing");
+    std::ignore = daemon.seedSession("kept"); // so that the close does not end the daemon's last session
+    auto timeline = TestTimeline {};
+    auto const controllerOwned = makeNativeController(daemon.endpoint(), timeline);
+    auto& controller = *controllerOwned;
+    requireConnected(controller);
+    auto pane = MirrorPane { controller, controller.createPty(std::nullopt) };
+    auto const session = controller.sessionForPty(&pane.pty());
+    REQUIRE(session.has_value());
+
+    controller.requestRemoteClose(&pane.pty());
+    REQUIRE(NativeControllerTestAccess::drainReactor(controller, 5s));
+    CHECK(NativeControllerTestAccess::boundTerminal(controller, *session) == nullptr);
+    CHECK_FALSE(NativeControllerTestAccess::hasMirror(controller, *session));
+
+    controller.stop();
+    pane.terminal.reset();
+}
+
+TEST_CASE("a stopped controller has let go of its panes' terminals", "[attach][controller][reconnect]")
+{
+    // The bindings outlive the connection, for a reconnect to take their panes back by, and a disconnected
+    // pane may be closed while that reconnect is under way.
+    using contour::remote::NativeControllerTestAccess;
+    auto daemon = DaemonFixture {};
+    std::ignore = daemon.seedSession("disconnected");
+    auto timeline = TestTimeline {};
+    auto const controllerOwned = makeNativeController(daemon.endpoint(), timeline);
+    auto& controller = *controllerOwned;
+    requireConnected(controller);
+    auto pane = MirrorPane { controller, controller.createPty(std::nullopt) };
+    auto const session = controller.sessionForPty(&pane.pty());
+    REQUIRE(session.has_value());
+    REQUIRE(pane.shows("disconnected"));
+
+    controller.stop();
+    CHECK(pane.pty().isClosed());
+    CHECK(controller.sessionForPty(&pane.pty()) == session);
+    CHECK(NativeControllerTestAccess::boundTerminal(controller, *session) == nullptr);
+    CHECK_FALSE(NativeControllerTestAccess::hasMirror(controller, *session));
+    pane.terminal.reset();
 }
 
 TEST_CASE("what a pane raised is judged by the raise role it arrived under", "[attach][controller][raise]")

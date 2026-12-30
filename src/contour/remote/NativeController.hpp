@@ -689,7 +689,8 @@ class NativeController final: public QObject, public contour::session::SessionFa
 
     /// SessionFactory: the user ended the pane backed by @p pty, so close it on the daemon too
     /// rather than leave the session running there with nothing showing it. The counterpart of
-    /// `unbind()`, which merely forgets a binding and cannot tell why the pty went away.
+    /// `unbind()`, which merely forgets a binding and cannot tell why the pty went away. The pane's terminal
+    /// is updated no more once this returns, so it may be destroyed.
     void requestRemoteClose(vtpty::Pty const* pty) override;
 
     /// SessionFactory: the pane backed by @p pty is detached while its daemon session runs on -- its window
@@ -838,7 +839,8 @@ class NativeController final: public QObject, public contour::session::SessionFa
     /// remote output no longer flows through it, because the mirror writes the terminal's grid
     /// directly. The terminal is therefore absent until `bindTerminal` announces it — a pty exists
     /// before the terminal built around it does — and the mirror until the reactor primes it, since
-    /// what it is built with (where the daemon runs) is the connection's, which lives there.
+    /// what it is built with (where the daemon runs) is the connection's, which lives there. Both are
+    /// absent again once the pane is closing, or the connection stopped (@see letGoOfTerminal).
     struct Binding
     {
         /// Which binding this is, never reused: a reconnect to a restarted daemon detaches every binding,
@@ -1076,13 +1078,20 @@ class NativeController final: public QObject, public contour::session::SessionFa
     /// unbind() under _mutex: the pty is counted gone whether or not its binding is still there to forget.
     void forgetBinding(uint64_t session, uint64_t serial);
 
+    /// Makes @p binding forget its terminal and the mirror writing into it, so that the reactor touches the
+    /// terminal no more: to be called before the terminal may be destroyed, since a terminal destroys its
+    /// pages before the pty whose end drops the binding (unbind()). Under _mutex, which every use of a
+    /// mirror holds, so a replay under way has ended when this runs.
+    /// @param binding The binding, which stays: its pty is still known by it.
+    static void letGoOfTerminal(Binding& binding);
+
     /// Drops @p binding and what its pane owned of the composed geometry. Under _mutex.
     void dropBinding(std::unordered_map<uint64_t, Binding>::iterator binding);
 
     /// @return Whether @p session is bound, by the binding @p serial names. Takes _mutex.
     [[nodiscard]] bool isBinding(uint64_t session, uint64_t serial) const;
 
-    /// Closes every bound pty (EOF to its session) — the disconnect path.
+    /// Lets go of every bound terminal and closes its pty (EOF to its session) — the disconnect path.
     void closeAllBindings();
 
     /// Resolves the session settings on the calling (GUI) thread, then posts @p create to the reactor
