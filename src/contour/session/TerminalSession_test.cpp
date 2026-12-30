@@ -1326,6 +1326,102 @@ TEST_CASE("TerminalSession: pasteFromClipboard writes clipboard text and enforce
     clipboard->clear();
 }
 
+TEST_CASE("TerminalSession: confirm_paste: risky holds lines the program would run until they are approved",
+          "[contour][session][clipboard][permission]")
+{
+    TestApp testApp;
+    testApp.app().config().confirmPaste = contour::config::ConfirmPaste::Risky;
+    auto session = makeDisplaylessSession(testApp.app());
+    auto* clipboard = QGuiApplication::clipboard();
+    REQUIRE(clipboard != nullptr);
+    auto asks = 0;
+    contour::test::countAsks(
+        *session, contour::session::PermissionAsk { contour::session::GuardedRole::BigPaste }, asks);
+    auto const large = QString((1024 * 5) + 1, QChar('y'));
+    auto& sent = mockPtyOf(*session).stdinBuffer();
+    // Pastes, and gives what reached the program.
+    auto const paste = [&](QString const& text) {
+        sent.clear();
+        clipboard->setText(text);
+        session->pasteFromClipboard(1, vtbackend::PasteStrip::Keep);
+        return sent;
+    };
+
+    SECTION("one line is pasted at once, a line break or a control character asks")
+    {
+        CHECK(paste("ls") == "ls");
+        CHECK(asks == 0);
+        CHECK(paste("rm -r build\n").empty());
+        CHECK(asks == 1);
+        session->applyPendingPaste(PermissionDecision::Deny, PermissionMemory::Once);
+        CHECK(sent.empty());
+        CHECK(paste("ls\x0F").empty());
+        CHECK(asks == 2);
+        session->applyPendingPaste(PermissionDecision::Allow, PermissionMemory::Once);
+        CHECK(sent == "ls\x0F");
+    }
+
+    SECTION("another paste takes the place of the one asked about")
+    {
+        CHECK(paste("first\n").empty());
+        auto const firstQuestion = contour::test::shownQuestionId(*session);
+        CHECK(paste("second\n").empty());
+        // An answer to what was shown before grants nothing.
+        session->answerPermission(firstQuestion, PermissionDecision::Allow, PermissionMemory::Once);
+        CHECK(sent.empty());
+        session->applyPendingPaste(PermissionDecision::Allow, PermissionMemory::Once);
+        CHECK(sent.contains("second"));
+        CHECK_FALSE(session->pendingPermissionAsk().has_value());
+    }
+
+    SECTION("a text approved for its size asks again once its lines would run")
+    {
+        session->terminal().writeToScreen("\033[?2004h");
+        CHECK_FALSE(paste("a\nb\n").empty());
+        CHECK(asks == 0);
+        CHECK(paste(QStringLiteral("ab\n").repeated(2000)).empty());
+        CHECK(asks == 1);
+
+        session->terminal().writeToScreen("\033[?2004l");
+        session->applyPendingPaste(PermissionDecision::Allow, PermissionMemory::Session);
+        QCoreApplication::processEvents();
+        CHECK(sent.empty());
+        CHECK(session->pendingPermission().value("title").toString().startsWith("Paste 2000 lines"));
+        session->applyPendingPaste(PermissionDecision::Allow, PermissionMemory::Once);
+        CHECK(sent.size() >= size_t { 6000 });
+    }
+
+    SECTION("a remembered answer holds for pastes that ask for the same reason only")
+    {
+        CHECK(paste(large).empty());
+        session->applyPendingPaste(PermissionDecision::Allow, PermissionMemory::Session);
+        CHECK_FALSE(sent.empty());
+        CHECK_FALSE(paste(large).empty());
+        CHECK(asks == 1);
+        CHECK(paste("a\nb\n").empty());
+        CHECK(asks == 2);
+    }
+
+    SECTION("the primary selection asks as well")
+    {
+        // Handed in: the platform the tests run on has no primary selection.
+        auto const evaluate = contour::actions::PasteSelection { .evaluateInShell = true };
+        session->pasteSelectedText("a\nb", contour::actions::PasteSelection {});
+        CHECK(asks == 1);
+        session->pasteSelectedText("a\nb", evaluate);
+        CHECK(sent.empty());
+        session->applyPendingPaste(PermissionDecision::Allow, PermissionMemory::Once);
+        CHECK(sent == "a\nb\n");
+
+        // Evaluating one line is what the binding is for: it runs without a question.
+        sent.clear();
+        session->pasteSelectedText("ls", evaluate);
+        CHECK(sent == "ls\n");
+    }
+
+    clipboard->clear();
+}
+
 TEST_CASE("TerminalSession: an approved large paste sends what was approved, not what the clipboard "
           "holds later",
           "[contour][session][clipboard][permission]")

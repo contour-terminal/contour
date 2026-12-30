@@ -431,6 +431,15 @@ std::optional<std::string> UnixPty::foregroundProcessName() const
     return foregroundProcessGroup().and_then(&util::processNameOf);
 }
 
+ForegroundActivity UnixPty::foregroundActivityBeside(pid_t child, std::string_view loginShell) const
+{
+    auto const group = foregroundProcessGroup();
+    if (!group)
+        return {};
+    auto const leader = *group == child ? ForegroundLeader::Spawned : ForegroundLeader::Other;
+    return foregroundActivityOf(leader, util::processNameOf(*group), loginShell);
+}
+
 bool UnixPty::isClosed() const noexcept
 {
     // Published by close(), rather than read under its lock: it is asked from the GUI thread, or a daemon's

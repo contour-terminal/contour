@@ -249,6 +249,7 @@ set(_header_files
     window/SidebarDropPolicy.hpp
     window/SidebarSelection.hpp
     window/CloseDialogTable.hpp
+    window/ClosePolicy.hpp
     window/PickerAccessory.hpp
     window/SidebarControls.hpp
     window/SidebarToggle.hpp
@@ -340,6 +341,7 @@ if(CONTOUR_FRONTEND_GUI)
         window/SwitcherPresenter.hpp
         window/SettingsWindowHost.hpp
         session/PreviewTranscript.hpp
+        session/PastePolicy.hpp
         session/PastePreview.hpp
         session/Permission.hpp
         session/PermissionPrompt.hpp
@@ -1290,6 +1292,7 @@ if(CONTOUR_FRONTEND_GUI)
             test/SettingsPageQml_test.cpp
             window/AppMenuBar_test.cpp
             window/ChromeFocusController_test.cpp
+            window/CloseQuestion_test.cpp
             window/MenuRouting_test.cpp
             window/MultiWindow_test.cpp
             window/WindowMenus_test.cpp
@@ -1822,6 +1825,7 @@ if(CONTOUR_TESTING)
         cli/ShellIntegrationShells_test.cpp
         display/RedrawCoalescer_test.cpp
         session/SearchStatus_test.cpp
+        session/PastePolicy_test.cpp
         session/PastePreview_test.cpp
         session/RestoreSummaryPolicy_test.cpp
         session/ScrollbarVisibility_test.cpp
@@ -1896,6 +1900,7 @@ if(CONTOUR_TESTING)
         window/SidebarDropPolicy_test.cpp
         window/SidebarSelection_test.cpp
         window/CloseDialogTable_test.cpp
+        window/ClosePolicy_test.cpp
         window/SidebarToggle_test.cpp
         window/PopupAnchor_test.cpp
         window/Utf16Offsets_test.cpp

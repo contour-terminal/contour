@@ -62,6 +62,15 @@ class MockPty: public Pty
         return _foregroundProcessName;
     }
 
+    /// @return The program setForegroundProcessName() named, read as the one the device was started with: a
+    ///         shell is idle, any other runs; Unknown while none is named.
+    [[nodiscard]] ForegroundActivity foregroundActivity() const override
+    {
+        if (!_foregroundProcessName)
+            return {};
+        return foregroundActivityOf(ForegroundLeader::Spawned, _foregroundProcessName, {});
+    }
+
     /// Sets what the terminal does with typed text, as the program in a real one changes it. Runtime state
     /// rather than construction-time configuration: a test flips it mid-run, as sudo turning echo off does.
     /// @param echo The state inputEcho() reports.

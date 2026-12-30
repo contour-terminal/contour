@@ -713,8 +713,10 @@ ThemedWindow
         }
     }
 
-    // Closing from the sidebar's menu always asks; closing a workspace whose panes run programs asks first, as
-    // closing such a tab does. One dialog for both, worded per kind by the window's table.
+    // Every close that would end a running program asks here, whichever way it was asked for; the window decides
+    // (WindowController.closeQuestionRequested). With `confirm_close: sidebar`, closing from the sidebar's menu
+    // always asks, and closing a workspace whose panes run programs. One dialog for all, worded by the window's
+    // table.
     ConfirmClose {
         id: closeDialog
         controller: appWindow.win
@@ -728,6 +730,14 @@ ThemedWindow
         }
         function onSidebarCloseConfirmationRequested(kind, workspace, tab, pane, label, program) {
             closeDialog.ask(kind, workspace, tab, pane, label, program)
+        }
+        function onCloseQuestionRequested(wording) {
+            closeDialog.askRequested(wording)
+        }
+        // What was asked about is gone: the question has no subject.
+        function onCloseQuestionWithdrawn() {
+            if (closeDialog.opened && closeDialog.askedWording)
+                closeDialog.reject()
         }
     }
     // }}}
@@ -912,7 +922,12 @@ ThemedWindow
         }
     }
 
-    onClosing: {
+    onClosing: (close) => {
+        // The window stays while the question is up; its answer closes it.
+        if (appWindow.win && appWindow.win.askBeforeClosingWindow()) {
+            close.accepted = false;
+            return;
+        }
         console.debug(windowLog, "Terminal closed. Removing session.");
         if (appWindow.win)
             appWindow.win.closeWindow();

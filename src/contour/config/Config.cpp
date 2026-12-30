@@ -163,6 +163,8 @@ namespace
             .scrollBarMode = ScrollBarModePreference::Always,
             .preeditStyle = vtbackend::PreeditStyle::Highlighted,
             .secureInput = SecureInputMode::Off,
+            .confirmClose = ConfirmClose::Sidebar,
+            .confirmPaste = ConfirmPaste::Large,
             .scrollBarMarks = { vtbackend::ScrollbarMarkSource::Failures,
                                 vtbackend::ScrollbarMarkSource::Commands,
                                 vtbackend::ScrollbarMarkSource::Running,
@@ -196,6 +198,8 @@ namespace
             .scrollBarMode = ScrollBarModePreference::System,
             .preeditStyle = vtbackend::PreeditStyle::Inline,
             .secureInput = SecureInputMode::Auto,
+            .confirmClose = ConfirmClose::Running,
+            .confirmPaste = ConfirmPaste::Risky,
             .scrollBarMarks = { vtbackend::ScrollbarMarkSource::Failures,
                                 vtbackend::ScrollbarMarkSource::Running,
                                 vtbackend::ScrollbarMarkSource::SearchMatches },
@@ -2050,6 +2054,8 @@ void YAMLConfigReader::load(Config& c)
         loadFromEntry("window_control_style", c.windowControlStyle);
         loadFromEntry("chrome_density", c.chromeDensity);
         loadFromEntry("secure_input", c.secureInput);
+        loadFromEntry("confirm_close", c.confirmClose);
+        loadFromEntry("confirm_paste", c.confirmPaste);
         loadFromEntry("ui_font_family", c.uiFontFamily);
         loadFromEntry("ui_font_size", c.uiFontSize);
         loadFromEntry("experimental", c.experimentalFeatures);

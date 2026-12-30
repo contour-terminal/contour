@@ -1129,14 +1129,17 @@ class NativeController final: public QObject, public contour::session::SessionFa
     std::string _daemonRelease; ///< @see daemonRelease(). Guarded by _mutex.
     /// Takes the handshake's outcome from the client once it has one. Call under _mutex.
     void captureHandshake();
-    /// Forgets what the daemon said of each session's echo, and tells every bound pane it is Unknown. Call
-    /// under _mutex, on the reactor thread, while the connection is down.
-    void forgetInputEchoes();
+    /// Forgets what the daemon said of each session's echo and foreground, and tells every bound pane both
+    /// are Unknown. Call under _mutex, on the reactor thread, while the connection is down.
+    void forgetTerminalStates();
     std::deque<PendingSession> _pending; ///< Discovered remote sessions without a local tab.
     std::unordered_map<uint64_t, Binding> _bindings;
     /// What the daemon last said each session's terminal does with typed text (SessionInputEcho), kept so a
     /// pane bound after it arrived starts from it. Guarded by _mutex.
     std::unordered_map<uint64_t, vtpty::InputEcho> _inputEchoes;
+    /// What the daemon last said is in front of each session's terminal (SessionForeground), kept for the
+    /// same reason. Guarded by _mutex.
+    std::unordered_map<uint64_t, vtpty::ForegroundActivity> _foregrounds;
     /// The daemon's latest tab/pane tree per workspace id (B2/B4). Ordered so workspaceIds()
     /// yields a stable ascending order (the primary workspace is the lowest id).
     LayoutSnapshot _layouts;

@@ -5,8 +5,13 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
+#include <optional>
 #include <ranges>
+#include <span>
+#include <string>
 #include <string_view>
+#include <utility>
 
 namespace vtpty
 {
@@ -26,7 +31,36 @@ namespace
         return std::ranges::any_of(Shells,
                                    [name](std::string_view shell) { return isSameProgram(name, shell); });
     }
+
+    /// Programs a terminal is started with that only relay a shell running elsewhere (on a Flatpak's host,
+    /// in a WSL distribution), where its foreground cannot be asked for.
+    constexpr auto Relays = std::array<std::string_view, 3> { "flatpak-spawn", "wsl", "wslhost" };
+
+    [[nodiscard]] bool isRelay(std::string_view name) noexcept
+    {
+        return std::ranges::any_of(Relays,
+                                   [name](std::string_view relay) { return isSameProgram(name, relay); });
+    }
 } // namespace
+
+ForegroundActivity foregroundActivityOf(ForegroundLeader leader,
+                                        std::optional<std::string> name,
+                                        std::string_view loginShell)
+{
+    // A platform that names no process still tells the terminal's own one: nearly always its shell.
+    if (leader == ForegroundLeader::Spawned)
+    {
+        if (!name)
+            return { .state = ForegroundState::Idle, .program = {} };
+        if (isRelay(*name))
+            return {};
+        // A login shell's argv[0] starts with a dash, which some systems report as the name.
+        auto const shown = std::string_view { *name }.substr(name->starts_with('-') ? 1 : 0);
+        if (isShell(shown) || isSameProgram(shown, loginShell))
+            return { .state = ForegroundState::Idle, .program = {} };
+    }
+    return { .state = ForegroundState::Running, .program = std::move(name).value_or(std::string {}) };
+}
 
 std::optional<std::string> foregroundProcessOf(std::span<ProcessEntry const> processes, uint32_t rootPid)
 {
@@ -52,6 +86,18 @@ std::optional<std::string> foregroundProcessOf(std::span<ProcessEntry const> pro
         current = &*newest;
     }
     return current->name;
+}
+
+ForegroundActivity foregroundActivityIn(std::span<ProcessEntry const> processes, uint32_t rootPid)
+{
+    auto name = foregroundProcessOf(processes, rootPid);
+    if (!name)
+        return {};
+    // The walk leaves the first process only where that is a shell, so one named as it is has no child.
+    auto const root = std::ranges::find(processes, rootPid, &ProcessEntry::pid);
+    auto const leader =
+        *name == root->name || isShell(*name) ? ForegroundLeader::Spawned : ForegroundLeader::Other;
+    return foregroundActivityOf(leader, std::move(name), {});
 }
 
 } // namespace vtpty

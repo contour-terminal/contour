@@ -156,6 +156,7 @@ class KeeperChild final: public vtpty::Pty, public vtpty::ChildProcess
     [[nodiscard]] std::optional<vtpty::ExitStatus> checkStatus() const override;
     [[nodiscard]] std::string workingDirectory() const override;
     [[nodiscard]] std::optional<std::string> foregroundProcessName() const override;
+    [[nodiscard]] vtpty::ForegroundActivity foregroundActivity() const override;
     /// Normal and Kill are sent through the keeper; Hangup is close().
     void terminate(vtpty::TerminationHint hint) override;
     /// @return CrossingKind::Keeper with the keeper's name for the child.

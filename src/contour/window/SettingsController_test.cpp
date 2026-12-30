@@ -1805,6 +1805,21 @@ TEST_CASE("SettingsController: secure_input offers its modes and round-trips", "
     CHECK(fx.cfg.secureInput.value() == before);
 }
 
+TEST_CASE("SettingsController: when closing and pasting ask is among the window settings",
+          "[settings][confirm]")
+{
+    auto fx = Fixture(BasicConfig);
+    for (auto const* const key: { "confirm_close", "confirm_paste" })
+    {
+        auto const row = rowWithKey(fx.controller->globalFields(), key);
+        CHECK(row.value("type").toString() == "enum");
+        CHECK(row.value("group").toInt() == static_cast<int>(SettingsGroup::GeneralWindows));
+        fx.commitGlobal(key, "never");
+    }
+    CHECK(fx.cfg.confirmClose.value() == config::ConfirmClose::Never);
+    CHECK(fx.cfg.confirmPaste.value() == config::ConfirmPaste::Never);
+}
+
 TEST_CASE("SettingsController: every global field's override survives save and reload", "[settings]")
 {
     // A global row is two halves in two files: the descriptor here, which writes the override, and a

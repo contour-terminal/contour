@@ -3,7 +3,9 @@
 
 #include <vtpty/ExecutablePath.hpp>
 #include <vtpty/PreparedSpawn.hpp>
+#include <vtpty/Process.hpp>
 #include <vtpty/SpawnSpec.hpp>
+#include <vtpty/UnixPty.hpp>
 #include <vtpty/UnixUtils.hpp>
 
 #include <core/Assert.hpp>
@@ -359,6 +361,20 @@ std::optional<std::string> KeeperChild::foregroundProcessName() const
         return std::nullopt;
     // Asked of the PTY, under the lock its close() takes: the master it would read may close meanwhile.
     return _pty->foregroundProcessName();
+}
+
+vtpty::ForegroundActivity KeeperChild::foregroundActivity() const
+{
+    if (_session == 0 || _pid == 0)
+        return {};
+    // As vtpty::Process answers: until it settled, the child is the spawn trampoline.
+    if (spawnProgress() == vtpty::SpawnProgress::InProgress)
+        return { .state = vtpty::ForegroundState::Idle, .program = {} };
+    auto const* const unixPty = dynamic_cast<vtpty::UnixPty const*>(_pty.get());
+    if (unixPty == nullptr)
+        return {};
+    return unixPty->foregroundActivityBeside(
+        static_cast<pid_t>(_pid), vtpty::Process::loginShell(vtpty::SandboxEscape::Contained).front());
 }
 
 void KeeperChild::terminate(vtpty::TerminationHint hint)

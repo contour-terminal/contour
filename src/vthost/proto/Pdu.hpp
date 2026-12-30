@@ -115,6 +115,7 @@ enum class PduType : uint8_t
     InvokeExtensionAction = 68,
     RevealPane = 69,
     OpenUrl = 70,
+    SessionForeground = 71,
 };
 
 static_assert(std::to_underlying(PduType::ClientHello) == 1 && std::to_underlying(PduType::ServerHello) == 2,
@@ -1180,6 +1181,18 @@ struct SessionInputEcho
     bool operator==(SessionInputEcho const&) const = default;
 };
 
+/// Server→client push (Capability::ForegroundActivity): what is in front of a session's terminal, sent when
+/// it changes and in a snapshot. Raw on the wire: `state` is a vtpty::ForegroundState's value (0 Unknown, 1
+/// Idle, 2 Running); a value this build does not know reads as Unknown (vthost::foregroundFromWire). It
+/// carries the program's name alone: a command line can hold a secret.
+struct SessionForeground
+{
+    uint64_t session = 0;     ///< The session it concerns.
+    uint8_t state = 0;        ///< A vtpty::ForegroundState's value.
+    std::string program = {}; ///< The program's name while Running, UTF-8; empty otherwise.
+    bool operator==(SessionForeground const&) const = default;
+};
+
 /// @return The bytes a bitmap row of @p width pixels takes on the wire: one bit per pixel, padded to a
 ///         whole byte.
 [[nodiscard]] constexpr std::size_t softGlyphRowBytes(std::size_t width) noexcept
@@ -1232,8 +1245,13 @@ struct SoftFontState
 /// Any per-session push a mirror applies as it arrives -- the transient events, and the program-status set --
 /// as a type-safe alternative set: what a consumer handling "a session did something" dispatches over,
 /// without enumerating the catalog's tags itself.
-using SessionEventPdu = std::
-    variant<SessionBell, SessionNotify, SessionClipboard, ProgramStatus, SessionInputEcho, SoftFontState>;
+using SessionEventPdu = std::variant<SessionBell,
+                                     SessionNotify,
+                                     SessionClipboard,
+                                     ProgramStatus,
+                                     SessionInputEcho,
+                                     SoftFontState,
+                                     SessionForeground>;
 
 /// One node of a tab's split tree on the wire (pre-order): a leaf carries a
 /// session and no children; a split carries a ratio and exactly two children.
@@ -2236,7 +2254,8 @@ using DecodedPdu = std::variant<Invalid,
                                 ExtensionPresence,
                                 InvokeExtensionAction,
                                 RevealPane,
-                                OpenUrl>;
+                                OpenUrl,
+                                SessionForeground>;
 
 /// Encodes @p pdu (body + frame) into @p sink.
 /// @param sink The output writer.

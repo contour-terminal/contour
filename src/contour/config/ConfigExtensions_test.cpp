@@ -124,6 +124,8 @@ struct ExpectedEditionDefaults
     contour::config::ScrollBarModePreference scrollBarMode;
     vtbackend::PreeditStyle preeditStyle;
     contour::config::SecureInputMode secureInput;
+    contour::config::ConfirmClose confirmClose;
+    contour::config::ConfirmPaste confirmPaste;
     bool liveConfig; ///< `live_config`, a YAML boolean.
 };
 
@@ -162,6 +164,8 @@ constexpr auto ClassicExpectation = ExpectedEditionDefaults {
     .scrollBarMode = contour::config::ScrollBarModePreference::Always,
     .preeditStyle = vtbackend::PreeditStyle::Highlighted,
     .secureInput = contour::config::SecureInputMode::Off,
+    .confirmClose = contour::config::ConfirmClose::Sidebar,
+    .confirmPaste = contour::config::ConfirmPaste::Large,
     .liveConfig = false,
 };
 
@@ -206,6 +210,8 @@ constexpr auto Native2026Expectation = ExpectedEditionDefaults {
     .scrollBarMode = contour::config::ScrollBarModePreference::System,
     .preeditStyle = vtbackend::PreeditStyle::Inline,
     .secureInput = contour::config::SecureInputMode::Auto,
+    .confirmClose = contour::config::ConfirmClose::Running,
+    .confirmPaste = contour::config::ConfirmPaste::Risky,
     .liveConfig = true,
 };
 
@@ -283,6 +289,8 @@ void checkEditionDefaults(contour::config::Config const& config, ExpectedEdition
     CHECK(config.theme.value() == expected.theme);
     CHECK(config.hyperlinkHoverTooltip.value() == expected.hyperlinkHoverTooltip);
     CHECK(config.secureInput.value() == expected.secureInput);
+    CHECK(config.confirmClose.value() == expected.confirmClose);
+    CHECK(config.confirmPaste.value() == expected.confirmPaste);
     CHECK(config.live.value() == expected.liveConfig);
 
     auto const& mice = config.inputMappings.value().mouseMappings;
@@ -2859,4 +2867,29 @@ input_mapping:
     REQUIRE(rereadMappings.size() == 1);
     REQUIRE(std::holds_alternative<ExtensionAction>(rereadMappings.at(0).binding.at(0)));
     CHECK(std::get<ExtensionAction>(rereadMappings.at(0).binding.at(0)) == written);
+}
+
+TEST_CASE("Config: a Classic file keeps when closing and pasting ask, and the settings round-trip",
+          "[config][confirm]")
+{
+    using contour::config::ConfirmClose;
+    using contour::config::ConfirmPaste;
+    // Existing users keep what every release did; the generated file states what is new.
+    QTemporaryDir dir;
+    auto const classic = contour::config::loadConfigFromFile(
+        writeConfig(dir, "profiles:\n    main:\n        shell: /bin/sh\n"sv));
+    CHECK(classic.confirmClose.value() == ConfirmClose::Sidebar);
+    CHECK(classic.confirmPaste.value() == ConfirmPaste::Large);
+    auto const generated = contour::config::defaultConfigString();
+    CHECK(generated.contains("\nconfirm_close: running\n"));
+    CHECK(generated.contains("\nconfirm_paste: risky\n"));
+
+    auto never = contour::config::Config {};
+    never.confirmClose = ConfirmClose::Never;
+    never.confirmPaste = ConfirmPaste::Never;
+    auto const rendered = contour::config::createString<contour::config::YAMLConfigWriter>(never);
+    QTemporaryDir fresh;
+    auto const reread = contour::config::loadConfigFromFile(writeConfig(fresh, rendered));
+    CHECK(reread.confirmClose.value() == ConfirmClose::Never);
+    CHECK(reread.confirmPaste.value() == ConfirmPaste::Never);
 }

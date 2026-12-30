@@ -444,13 +444,13 @@ TEST_CASE("TerminalSession: each guarded role remembers its decision for the ses
         Executor execute;
         GuardedRole role;
     };
+    // Not BigPaste, which remembers an answer for each reason a paste asks (RememberedIn::SessionPerConcern).
     auto const executors = std::array {
         ExecutorRow { .execute = &TerminalSession::applyPendingFontChange, .role = GuardedRole::ChangeFont },
         ExecutorRow { .execute = &TerminalSession::executePendingBufferCapture,
                       .role = GuardedRole::CaptureBuffer },
         ExecutorRow { .execute = &TerminalSession::executeShowHostWritableStatusLine,
                       .role = GuardedRole::ShowHostWritableStatusLine },
-        ExecutorRow { .execute = &TerminalSession::applyPendingPaste, .role = GuardedRole::BigPaste },
         ExecutorRow { .execute = &TerminalSession::applyPendingRerun, .role = GuardedRole::RerunCommand },
         ExecutorRow { .execute = &TerminalSession::applyPendingLinkedProgram,
                       .role = GuardedRole::RunLinkedProgram },

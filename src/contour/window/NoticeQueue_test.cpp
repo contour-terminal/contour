@@ -79,6 +79,8 @@ TEST_CASE("NoticeRows: the shell-integration toasts", "[notices]")
 TEST_CASE("Notice texts", "[notices]")
 {
     using namespace contour::window;
+    CHECK(pasteDeclinedNotice().kind == NoticeKind::PasteDeclined);
+    CHECK(pasteDeclinedNotice().text.starts_with("Not pasted: "));
     CHECK(copiedNoticeText(1) == "Copied 1 line");
     CHECK(copiedNoticeText(3) == "Copied 3 lines");
     CHECK(pasteTooLargeNoticeText(std::size_t { 1024 } * 1024)

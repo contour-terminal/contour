@@ -157,10 +157,35 @@ PermissionPrompt bigPastePrompt(std::string_view subject, std::size_t bytes, Pas
     for (auto const& line: preview.lines)
         lines.push_back(verbatim(line));
     if (preview.moreLines != 0)
-        lines.push_back(prose(std::format("{} {} more lines", detail::Ellipsis, preview.moreLines)));
+        lines.push_back(prose(std::format("{} {} more {}",
+                                          detail::Ellipsis,
+                                          preview.moreLines,
+                                          preview.moreLines == 1 ? "line" : "lines")));
     return guardedPrompt(GuardedRole::BigPaste,
                          std::format("Paste {} into {}?", formatByteCount(bytes), subjectPhrase(subject)),
                          std::move(lines));
+}
+
+PermissionPrompt pastePrompt(PasteConcern concern,
+                             std::string_view subject,
+                             std::size_t bytes,
+                             PastePreview const& preview)
+{
+    auto prompt = bigPastePrompt(subject, bytes, preview);
+    auto const caution = [&prompt](std::string title, std::string warning) {
+        prompt.title = std::move(title);
+        prompt.lines.push_back(prose(std::move(warning)));
+        prompt.defaultDecision = PermissionDecision::Deny;
+    };
+    auto const count = preview.lines.size() + preview.moreLines;
+    if (concern == PasteConcern::RunsLines)
+        caution(
+            std::format("Paste {} {} into {}?", count, count == 1 ? "line" : "lines", subjectPhrase(subject)),
+            "Each line break presses Return, so a line may run at once.");
+    else if (concern == PasteConcern::SendsKeys)
+        caution(std::format("Paste text with control characters into {}?", subjectPhrase(subject)),
+                "A control character acts as a key press, so it may change or run a command.");
+    return prompt;
 }
 
 PermissionPrompt rerunPrompt(std::string_view displayedCommandLine)

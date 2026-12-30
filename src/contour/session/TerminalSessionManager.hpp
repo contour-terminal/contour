@@ -21,6 +21,7 @@
 #include <contour/session/WindowBinding.hpp>
 #include <contour/session/WindowSwitching.hpp>
 #include <contour/window/ChromeFocus.hpp>
+#include <contour/window/ClosePolicy.hpp>
 #include <contour/window/NodeDrag.hpp>
 #include <contour/window/NoticeModel.hpp>
 #include <contour/window/NoticeQueue.hpp>
@@ -580,6 +581,40 @@ class TerminalSessionManager: public QObject, public vtworkspace::ModelEvents
     /// @param window The window the user acts in.
     /// @param workspace The workspace's id, as the window's directory lists it.
     void closeWorkspace(window::WindowController& window, uint64_t workspace);
+
+    /// @return What is in front of each of @p sessions, in their order.
+    [[nodiscard]] std::vector<window::PaneProgram> programsOf(
+        std::span<TerminalSession* const> sessions) const;
+
+    /// Whether every window may close without a question, as the user confirmed quitting or the system ends
+    /// the desktop session.
+    enum class QuitConsent : uint8_t
+    {
+        None = 0, ///< Each asks for itself.
+        Given,    ///< None asks.
+    };
+
+    /// @param consent Whether the windows that close now do so as part of a quit that needs no question.
+    void setQuitConsent(QuitConsent consent) noexcept { _quitConsent = consent; }
+    /// @return What setQuitConsent() last said.
+    [[nodiscard]] QuitConsent quitConsent() const noexcept { return _quitConsent; }
+
+    /// Asks once, in applicationController()'s window, whether to quit, when `confirm_close` says so for the
+    /// panes that would end with this process: what a daemon hosts lives on, and counts for nothing. With no
+    /// ordinary window left nothing asks: the quick terminal alone ends unasked.
+    /// @param quit What quits; run when the user says so.
+    /// @return Ask when the question is up; None to quit at once, which is the caller's to do.
+    [[nodiscard]] window::CloseConfirmation askBeforeQuitting(std::function<void()> quit);
+
+    /// Closes the tab of @p acting on the user's behalf (the CloseTab action): asks first when
+    /// `confirm_close` says so. closeTab() never asks.
+    /// @param acting The session that received the keybinding.
+    void requestCloseTab(TerminalSession* acting);
+
+    /// Closes the active pane of @p acting's tab on the user's behalf (the ClosePane action), ending its
+    /// session: asks first when `confirm_close` says so. closeActivePane() never asks.
+    /// @param acting The session that received the keybinding.
+    void requestClosePane(TerminalSession* acting);
 
     /// Closes the workspace @p workspace that @p window lists without asking: the answer to
     /// closeWorkspaceConfirmationRequested(). One that is gone already closes nothing.
@@ -1144,6 +1179,10 @@ class TerminalSessionManager: public QObject, public vtworkspace::ModelEvents
     ///        is only being dropped locally because it is already gone upstream (the attach
     ///        reconciler's subtractive pass). Mandatory: the two are indistinguishable afterwards.
     void closeActivePane(TerminalSession* acting, SessionEnd end);
+    /// Closes the pane that shows @p closing, active or not, as closeActivePane() closes the active one.
+    /// @param closing The session; one no pane shows is left alone.
+    /// @param end What becomes of the session.
+    void closePaneOf(TerminalSession const& closing, SessionEnd end);
     /// Moves pane focus within the acting session's tab in the given direction.
     /// @param direction The direction to move pane focus.
     /// @param acting The session that received the keybinding; its hosting tab is the target.
@@ -2591,6 +2630,9 @@ class TerminalSessionManager: public QObject, public vtworkspace::ModelEvents
     window::AttentionTally _publishedAttention {};
 
     ContourGuiApp& _app;
+    QuitConsent _quitConsent = QuitConsent::None; ///< @see setQuitConsent
+    /// @return Every session that ends with this process, the quick terminal's too; not one a daemon hosts.
+    [[nodiscard]] std::vector<TerminalSession*> endingWithThisProcess() const;
     /// What makes the sessions of every window no binding claims. @see factoryFor
     SessionFactory& _localFactory;
     WindowSwitching& _windowSwitching;

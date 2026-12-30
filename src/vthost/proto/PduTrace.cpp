@@ -684,6 +684,16 @@ namespace
                    +[](DecodedPdu const& pdu) {
                        return std::format("bytes={}", std::get<OpenUrl>(pdu).url.size());
                    } },
+        // What the user runs is theirs: the trace says that something runs, not what.
+        TraceRow { PduType::SessionForeground,
+                   "SessionForeground",
+                   +[](DecodedPdu const& pdu) {
+                       auto const& value = std::get<SessionForeground>(pdu);
+                       return std::format("session={} state={} program-bytes={}",
+                                          value.session,
+                                          value.state,
+                                          value.program.size());
+                   } },
         TraceRow { PduType::SoftFontState,
                    "SoftFontState",
                    +[](DecodedPdu const& pdu) {

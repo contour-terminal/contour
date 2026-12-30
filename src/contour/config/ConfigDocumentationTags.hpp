@@ -52,6 +52,8 @@ struct TabStyle {};
 struct UiStyle {};
 struct ChromeDensity {};
 struct SecureInput {};
+struct ConfirmClose {};
+struct ConfirmPaste {};
 struct WindowControlStyle {};
 struct UiFontFamily {};
 struct UiFontSize {};

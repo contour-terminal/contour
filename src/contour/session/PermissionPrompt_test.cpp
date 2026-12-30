@@ -134,6 +134,18 @@ TEST_CASE("PermissionPrompt: each prompt names its action", "[contour][permissio
     CHECK(bigPastePrompt("zsh", 2'400'000, PastePreview { .lines = { "a" }, .moreLines = 0 }).lines.size()
           == 1);
     checkRemembersForTheSession(pastePrompt);
+    CHECK(contour::session::pastePrompt(PasteConcern::Large, "zsh", 2'400'000, preview) == pastePrompt);
+
+    // A paste that may do more than insert text says so, and Return takes Cancel.
+    auto const three = PastePreview { .lines = { "a", "b" }, .moreLines = 1 };
+    auto const runsLines = contour::session::pastePrompt(PasteConcern::RunsLines, "zsh", 6, three);
+    CHECK(faceOf(runsLines)
+          == PromptFace { "Paste 3 lines into “zsh”?", "Cancel", "Paste", PermissionDecision::Deny });
+    REQUIRE(runsLines.lines.size() == 4);
+    CHECK(runsLines.lines[2].text == "… 1 more line");
+    CHECK(runsLines.lines[3].style == PromptLineStyle::Prose);
+    CHECK(contour::session::pastePrompt(PasteConcern::SendsKeys, "zsh", 6, three).defaultDecision
+          == PermissionDecision::Deny);
 
     auto const rerun = rerunPrompt("make -j8");
     CHECK(faceOf(rerun)

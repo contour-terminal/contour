@@ -115,16 +115,6 @@ TEST_CASE("paneActivityOf compares the foreground to the shell", "[chromekeys]")
     CHECK(paneActivityOf("pwsh", std::string { ".exe" }) == PaneActivity::Running);
 }
 
-TEST_CASE("closeConfirmationFor asks unless every pane is known to be idle", "[chromekeys]")
-{
-    using enum PaneActivity;
-    CHECK(closeConfirmationFor(std::array { Idle, Running }) == CloseConfirmation::Ask);
-    CHECK(closeConfirmationFor(std::array { Idle, Unknown }) == CloseConfirmation::Ask);
-    CHECK(closeConfirmationFor(std::array { Unknown }) == CloseConfirmation::Ask);
-    CHECK(closeConfirmationFor(std::array { Idle, Idle }) == CloseConfirmation::None);
-    CHECK(closeConfirmationFor(std::array<PaneActivity, 0> {}) == CloseConfirmation::None);
-}
-
 TEST_CASE("sidebar keys map to commands", "[chromekeys]")
 {
     constexpr auto Sidebar = ChromeArea::Sidebar;
