@@ -148,7 +148,7 @@ owned by you, and must not be world-accessible. Group access is permitted, match
 | Option | What it does |
 | --- | --- |
 | `--socket PATH` | Path of the control socket file. Defaults to the configuration's `daemon.socket`, else `$CONTOUR_MUX` when no `--name` is given, else `$XDG_RUNTIME_DIR/contour/NAME`. |
-| `--name NAME` | The daemon's name, which tells daemon instances apart. Default `default`. Given, it beats `$CONTOUR_MUX`. Until 0.9.0, `--label NAME` still works, with a note on standard error. |
+| `--name NAME` | The daemon's name, which tells daemon instances apart. Default `default`. Given, it beats `$CONTOUR_MUX`. Before 0.9.0 it was `--label`. |
 | `--config FILE` | Configuration file whose profile supplies the hosted sessions' terminal settings — including `history.limit`, which is how much scrollback a session keeps for clients that attach later. |
 | `--profile NAME` | Which profile of that configuration to take them from. Defaults to the configuration's default profile. |
 | `--lifecycle POLICY` | When the daemon ends on its own: `persistent` (the default), `exit-with-last-session` or `exit-when-idle`. See [Quick start](#quick-start). |
@@ -326,7 +326,7 @@ so reopening Contour finds your sessions where you left them. The same holds acr
 
 | Option | What it does |
 | --- | --- |
-| `--daemon PATH\|HOST:PORT\|URL\|NAME` | Which daemon to attach to, as every control verb reads it: a socket path, a TCP daemon, an `ssh://` URL, or a name, which is a local daemon's, else a saved host's (`name:NAME` picks a local daemon and `host:NAME` a saved host; a number after them that names no such daemon or host is a port, so `host:2222` reaches a machine called `host`; a bare name both have is refused). A local daemon resolves as above, `daemon.socket` of the client's configuration included. Not together with `--socket`, `--host` or `--connect-tcp`. Until 0.9.0, `--label NAME` still works, as `--daemon name:NAME`. |
+| `--daemon PATH\|HOST:PORT\|URL\|NAME` | Which daemon to attach to, as every control verb reads it: a socket path, a TCP daemon, an `ssh://` URL, or a name, which is a local daemon's, else a saved host's (`name:NAME` picks a local daemon and `host:NAME` a saved host; a number after them that names no such daemon or host is a port, so `host:2222` reaches a machine called `host`; a bare name both have is refused). A local daemon resolves as above, `daemon.socket` of the client's configuration included. Not together with `--socket`, `--host` or `--connect-tcp`. Before 0.9.0 a local daemon was picked with `--label NAME`. |
 | `--socket PATH` | The control socket of the daemon to attach to. |
 | `--workspace WORKSPACE` | Show only that daemon workspace instead of what a launch brings back, named as every control verb names one: its id or an id suffix (as `contour ls` prints it), its name, or its 1-based position. Fails, saying why, when it names no workspace or several. It also works with `--host`. |
 | `--size-policy POLICY` | The policy a daemon this client auto-starts runs with; defaults to `daemon.size_policy`. |
@@ -482,7 +482,7 @@ contour daemon-service restart
 contour daemon-service uninstall    # stop it and remove the registration
 ```
 
-Each verb takes `--name NAME` (default `default`; `--label NAME` still works until 0.9.0). `install` additionally takes `--socket`,
+Each verb takes `--name NAME` (default `default`; before 0.9.0 it was `--label`). `install` additionally takes `--socket`,
 `--config`, `--profile`, `--size-policy`, `--log` and `--log-file`, which are recorded in the
 registration. A socket path is made absolute at install time, because the registration outlives the
 shell that wrote it. Unless you give `--log-file` the daemon logs to `SOCKET.log`.

@@ -168,7 +168,6 @@ A peer of any of them gets only the readable refusal; no old codec is kept for t
 | `WorkspaceMeta` | 29 | `workspace-meta` | `WorkspaceMeta`: each workspace's name, control id and git state, in full after the hello and for a workspace created since, and as a delta on each change (see [workspace metadata](#workspace-metadata)) |
 | `ClientGoodbye` | 30 | `client-goodbye` | `Goodbye` (tag 60, client->server, no body): the client says its connection ends on purpose, its window closed for good, sent last before the orderly close. The daemon then frees the workspace the window showed for the very next attach at once; without it (an older daemon or client) the end is a drop, whose workspace a new window leaves alone for a reconnect grace |
 | `LaunchFirstTab` | 31 | `launch-first-tab` | `OpenFirstTab` (tag 61, client->server, body: the workspace id the client saw empty): a launch that named a workspace holding no tab (`contour --workspace N`) asks the daemon, once its layout shows the workspace empty, to open the first tab there (only if that workspace still exists, is still selected by the connection and still holds none), in the directory the hello stated; without it (an older daemon) the launch waits for a tab, as it did, and the hello is the same `Select` either way |
-| `Names` | 32 | `names` | The peer speaks the control API's `name` spelling: `name` keys, `object.rename`, `object.renamed`, `toName`. Without it the other end speaks the old one to it (`label` keys, `object.setLabel`, `workspace.rename`, `workspace.labelChanged`, `toLabel`) through vtcontrol's legacy spelling table (`LegacySpelling.hpp`); removed before 0.9.0 |
 | `WorkspaceColor` | 33 | `workspace-color` | `SetWorkspaceColor` (tag 62, client->server, body: the workspace id, a has-colour byte and a `u32` `0xRRGGBB`, 0 when cleared) sets or clears a workspace's colour in the daemon's model, and `WorkspaceMeta`'s colour field (the fourth presence bit, after `position`) states it: in full and as a delta on each change. Without it (an older daemon) a client sends nothing and keeps the workspace uncoloured; an older client is stated no colour, so its `WorkspaceMeta` bytes are what they were |
 | `DaemonExtensionConsent` | 34 | `daemon-extension-consent` | `ExtensionPermissionRequest` / `ExtensionPermissionReply` / `ExtensionPermissionSettled` / `ConsentProof` (tags 63-66): a daemon-scoped extension's grant is asked only of a window that proved the daemon's consent key |
 | `ExtensionPresence` | 35 | `extension-presence` | The daemon extensions' palette rows and what invoking one does (see [Extension presence](#extension-presence)): `ExtensionPresence` (tag 67, server->client), `InvokeExtensionAction` (tag 68, client->server), `RevealPane` (tag 69, server->client), and the served tabs trailing `LayoutState`. A client without it is never sent the rows or the served tabs, and an invocation from it is dropped |
@@ -263,20 +262,20 @@ an existing PDU's meaning.
 A client rebuilds its workspaces from `LayoutState`, so anything it changes about a tab and does not
 tell the daemon is lost on the next attach, and never reaches another client. Two verbs carry it
 back: `ResizeSplit` for a divider (below), and `EditTab` for how a tab is presented — its active
-pane, its zoom, its title, its colour, and which tab of the workspace is active.
+pane, its zoom, its name, its colour, and which tab of the workspace is active.
 
 A tab has one name, set from the GUI and the control API alike. The daemon's object registry holds it
 (and mirrors it into its model, so a tmux client or a status line reads it as `vtworkspace::Tab::name()`),
 `WireTab.name` carries it in every `LayoutState`, and a name change re-pushes the tab's workspace. A client
 takes it into its model, and reports a rename of its own as an `EditTab`; `vtworkspace::tabNameSourceOf`
-makes it name the tab over its title wherever a tab is named. `WireTab.title` is an older daemon's runtime
-title, which a new daemon writes empty.
+makes it name the tab over its panes wherever a tab is named. The string before it in a `WireTab` was a
+runtime title, retired before 0.9.0: it is written empty, and what an earlier build sends there is dropped.
 
 **`EditTab`** (tag 28, gated on `Capability::TabEdits`; without it the daemon answers
 `Unsupported`) names a session and a `TabEditKind`, and `vthost::applyTabEdit` applies it through
 one table row per kind: `ActivatePane` → `setActivePane`; `Zoom`/`Unzoom` → activate the pane, then
 `toggleActivePaneZoom` only when the zoom differs; `SetName`/`ClearName` → the tab's name in the
-registry (`RegistryTabNames`; an old window's "set title", the same kind and field, arrives as a rename);
+registry (`RegistryTabNames`);
 `SetColor`/`ClearColor` → `setTabColor`/`resetTabColor` as
 `TabColorSource::User`; `ActivateTab` → `activateTab`. Every row compares before it mutates, so a
 client re-asserting state the daemon already holds fires no model event and so costs no client a
