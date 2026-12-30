@@ -535,6 +535,8 @@ forks: what differs is data.
 - **The model.** `SidebarModel` is a thin `QAbstractListModel` over those rows. It rebuilds on directory and
   seen-state changes, never per terminal byte, and keeps one 1 Hz timer that runs only while a visible row
   shows a live time. Reduce Motion (`motion.animates == false`) turns off the expand animation and the spinner.
+  An animation without an end asks `motion.animatesEndlessly` instead, which is also false on a software
+  renderer: there each frame repaints the whole window on the CPU.
 - **Tests.** Each header has a Catch2 table, and `ChromeSnapshot_test` renders the sidebar on every row.
 
 ## Testing strategy

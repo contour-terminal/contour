@@ -114,8 +114,11 @@ ChromeTypeTokens::ChromeTypeTokens(config::TypeTokens tokens,
 {
 }
 
-ChromeMotionTokens::ChromeMotionTokens(config::MotionTokens tokens, ChromeUnits units, QObject* parent):
-    QObject { parent }, _tokens { tokens }, _units { units }
+ChromeMotionTokens::ChromeMotionTokens(config::MotionTokens tokens,
+                                       ChromeUnits units,
+                                       config::RenderingDevice rendering,
+                                       QObject* parent):
+    QObject { parent }, _tokens { tokens }, _units { units }, _rendering { rendering }
 {
 }
 

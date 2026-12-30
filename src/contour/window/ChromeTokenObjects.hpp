@@ -8,6 +8,7 @@
 /// pixels and the QML never learns which style is active.
 
 #include <contour/config/ChromeTokenGroups.hpp>
+#include <contour/config/GpuSelector.hpp>
 #include <contour/config/TabStyle.hpp>
 #include <contour/session/EndReason.hpp>
 #include <contour/window/DropZonePolicy.hpp>
@@ -625,6 +626,8 @@ class ChromeMotionTokens: public QObject
     // A bool for QML (the QML-facing carve-out): a read-only predicate over `style`, which stays the source
     // of truth as a config::MotionStyle; QML would otherwise compare it to `full` at every use.
     Q_PROPERTY(bool animates READ animates CONSTANT)
+    // Likewise a bool for QML: what every animation without an end asks, rather than `animates`.
+    Q_PROPERTY(bool animatesEndlessly READ animatesEndlessly CONSTANT)
     Q_PROPERTY(int crossFade READ crossFade CONSTANT)
     Q_PROPERTY(int headerReveal READ headerReveal CONSTANT)
     Q_PROPERTY(qreal popoverScale READ popoverScale CONSTANT)
@@ -633,10 +636,14 @@ class ChromeMotionTokens: public QObject
     Q_PROPERTY(int tooltipWarm READ tooltipWarm CONSTANT)
 
   public:
-    /// @param tokens The resolved motion group.
-    /// @param units  What one token unit means in pixels.
-    /// @param parent Qt ownership.
-    ChromeMotionTokens(config::MotionTokens tokens, ChromeUnits units, QObject* parent);
+    /// @param tokens    The resolved motion group.
+    /// @param units     What one token unit means in pixels.
+    /// @param rendering What draws the windows.
+    /// @param parent    Qt ownership.
+    ChromeMotionTokens(config::MotionTokens tokens,
+                       ChromeUnits units,
+                       config::RenderingDevice rendering,
+                       QObject* parent);
 
     /// @return The fast duration in milliseconds.
     [[nodiscard]] int fast() const noexcept { return _tokens.fastMs; }
@@ -665,8 +672,15 @@ class ChromeMotionTokens: public QObject
 
     /// @return The QML names of config::MotionStyle's enumerators.
     [[nodiscard]] static constexpr int full() noexcept { return static_cast<int>(config::MotionStyle::Full); }
-    /// @return Whether the chrome runs its spinners and pulses: false under Reduce Motion (CrossFade).
+    /// @return Whether the chrome slides and scales: false under Reduce Motion (CrossFade).
     [[nodiscard]] bool animates() const noexcept { return _tokens.style == config::MotionStyle::Full; }
+    /// @return Whether the chrome runs its spinners and pulses, which have no end: only where it animates at
+    ///         all, and not on a software renderer. Each of their frames repaints the whole window, which
+    ///         there keeps CPU cores busy for as long as a program works.
+    [[nodiscard]] bool animatesEndlessly() const noexcept
+    {
+        return animates() && _rendering == config::RenderingDevice::Hardware;
+    }
     [[nodiscard]] static constexpr int crossFade() noexcept
     {
         return static_cast<int>(config::MotionStyle::CrossFade);
@@ -675,6 +689,7 @@ class ChromeMotionTokens: public QObject
   private:
     config::MotionTokens _tokens {};
     ChromeUnits _units {};
+    config::RenderingDevice _rendering = config::RenderingDevice::Hardware;
 };
 
 /// One drop shadow, `chromeStyle.elevation.e0` .. `e3`.

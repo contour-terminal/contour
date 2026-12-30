@@ -3,6 +3,8 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <optional>
+#include <string_view>
 #include <vector>
 
 using namespace contour;
@@ -96,6 +98,55 @@ TEST_CASE("inventoryKindOf: an adapter of unknown kind takes the inventory's kin
     auto warp = unknown({ 0x1414, 0x008c });
     warp.kind = GpuKind::Cpu;
     CHECK(inventoryKindOf(warp, hybrid()) == GpuKind::Cpu);
+}
+
+TEST_CASE("reportedRenderingDevice: a software rasterizer is told by its kind or its name", "[gpu]")
+{
+    using config::RenderingDevice;
+    struct Row
+    {
+        std::string_view deviceName;
+        GpuKind kind;
+        std::optional<RenderingDevice> expected;
+    };
+    for (auto const& row: {
+             // OpenGL reports "<vendor> <renderer> <version>" and no kind.
+             Row { "Mesa llvmpipe (LLVM 19.1.7, 256 bits) 4.5 (Core Profile) Mesa 25.0.7",
+                   GpuKind::Other,
+                   RenderingDevice::Software },
+             Row {
+                 "Mesa softpipe 3.3 (Core Profile) Mesa 25.0.7", GpuKind::Other, RenderingDevice::Software },
+             Row { "Microsoft Corporation GDI Generic 1.1.0", GpuKind::Other, RenderingDevice::Software },
+             // Direct3D on WARP.
+             Row { "Microsoft Basic Render Driver", GpuKind::Other, RenderingDevice::Software },
+             // Vulkan says so itself, whatever the name.
+             Row { "some CPU device", GpuKind::Cpu, RenderingDevice::Software },
+             Row { "", GpuKind::Cpu, RenderingDevice::Software },
+             Row { "Intel Mesa Intel(R) Graphics (RPL-S) 4.6", GpuKind::Other, RenderingDevice::Hardware },
+             Row { "NVIDIA GeForce RTX 4070 Laptop GPU", GpuKind::Other, RenderingDevice::Hardware },
+             Row { "AMD Radeon RX 7600", GpuKind::Discrete, RenderingDevice::Hardware },
+             Row { "Apple M3", GpuKind::Other, RenderingDevice::Hardware },
+             // Nothing reported: the setting decides.
+             Row { "", GpuKind::Other, std::nullopt },
+         })
+    {
+        INFO("device: '" << row.deviceName << "'");
+        CHECK(reportedRenderingDevice(row.deviceName, row.kind) == row.expected);
+    }
+}
+
+TEST_CASE("expectedRenderingDevice: only the software backend lets expect a software renderer", "[gpu]")
+{
+    using config::RenderingBackend;
+    using config::RenderingDevice;
+    CHECK(expectedRenderingDevice(RenderingBackend::Software) == RenderingDevice::Software);
+    for (auto const backend: { RenderingBackend::Auto,
+                               RenderingBackend::OpenGL,
+                               RenderingBackend::Vulkan,
+                               RenderingBackend::Direct3D11,
+                               RenderingBackend::Direct3D12,
+                               RenderingBackend::Metal })
+        CHECK(expectedRenderingDevice(backend) == RenderingDevice::Hardware);
 }
 
 TEST_CASE("gpuInUseLine: names the GPU the scene graph runs on", "[gpu]")

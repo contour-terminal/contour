@@ -1982,6 +1982,39 @@ TEST_CASE("A working TabItem's spinner stands still under Reduce Motion (offscre
     CHECK(warnings.count([](QString const& w) { return w.contains("TypeError"); }) == 0);
 }
 
+TEST_CASE("A working TabItem's spinner stands still on a software renderer (offscreen)",
+          "[contour][gui][qml][tabbadge]")
+{
+    // Each step of the ring repaints the whole window, which on llvmpipe or WARP costs whole CPU cores
+    // (#2432).
+    contour::test::QmlMessageCapture const warnings;
+    QQmlEngine engine;
+    MockTabController controller;
+    auto setup = contour::test::defaultChromeSetup();
+    setup.rendering = contour::config::RenderingDevice::Software;
+    auto const host = makeTabItemHost(engine, controller, TabStripAt::Top, 800, setup);
+    auto* window = qobject_cast<QQuickWindow*>(host.get());
+    REQUIRE(window != nullptr);
+    auto* tab = host->property("tabItem").value<QQuickItem*>();
+    REQUIRE(tab != nullptr);
+    auto* spinner = tab->findChild<QObject*>(QStringLiteral("tabBadgeSpinner"));
+    REQUIRE(spinner != nullptr);
+    auto const* mark = tab->findChild<QQuickItem*>(QStringLiteral("tabBadgeMark"));
+    REQUIRE(mark != nullptr);
+
+    tab->setProperty("tabBadge", static_cast<int>(contour::window::TabBadgeKind::Working));
+    QCoreApplication::processEvents();
+    REQUIRE(window->isVisible());
+    CHECK_FALSE(spinner->property("running").toBool());
+    // Still the Working mark: a quarter of the ring, upright.
+    CHECK(mark->property("mark").toString() == QStringLiteral("ring"));
+    CHECK(mark->property("sweep").toReal() == 90.0);
+    REQUIRE(mark->parentItem() != nullptr);
+    CHECK(mark->parentItem()->rotation() == 0.0);
+
+    CHECK(warnings.count([](QString const& w) { return w.contains("TypeError"); }) == 0);
+}
+
 TEST_CASE("A palette change recolours a TabItem's badge (offscreen)", "[contour][gui][qml][tabbadge]")
 {
     // The ink is a status colour, which follows light and dark: the binding over the invokable must
@@ -2156,6 +2189,33 @@ TEST_CASE("the progress pulse stops under Reduce Motion (offscreen)", "[contour]
     tab->setProperty("tabProgressState", 3); // vtbackend::ProgressState::Indeterminate
     QTest::qWait(pulse);
     CHECK(fill->isVisible());
+    CHECK(fill->opacity() == 1.0);
+
+    CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
+}
+
+TEST_CASE("the progress pulse stops on a software renderer (offscreen)", "[contour][gui][qml][tabbadge]")
+{
+    // As under Reduce Motion: whole and still, since each step of the pulse repaints the whole window
+    // (#2432).
+    contour::test::QmlMessageCapture const warnings;
+    QQmlEngine engine;
+    MockTabController controller;
+    auto setup = contour::test::defaultChromeSetup();
+    setup.rendering = contour::config::RenderingDevice::Software;
+    auto const host = makeTabItemHost(engine, controller, TabStripAt::Top, 800, setup);
+    auto* tab = host->property("tabItem").value<QQuickItem*>();
+    REQUIRE(tab != nullptr);
+    auto const* fill = tab->findChild<QQuickItem*>(QStringLiteral("progressFill"));
+    REQUIRE(fill != nullptr);
+    auto* style = engine.rootContext()->contextProperty(QStringLiteral("chromeStyle")).value<QObject*>();
+    REQUIRE(style != nullptr);
+    auto const pulse = style->property("motion").value<QObject*>()->property("pulse").toInt();
+
+    tab->setProperty("tabProgressState", 3); // vtbackend::ProgressState::Indeterminate
+    QTest::qWait(pulse);
+    CHECK(fill->isVisible());
+    CHECK(fill->width() == fill->parentItem()->width());
     CHECK(fill->opacity() == 1.0);
 
     CHECK(warnings.count(contour::test::isQmlDiagnostic) == 0);
