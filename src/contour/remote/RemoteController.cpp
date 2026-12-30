@@ -302,7 +302,7 @@ std::optional<core::platform::SteadyTimePoint> RemoteController::attachDeadline(
 std::optional<std::chrono::milliseconds> RemoteController::untilAttachDeadline(
     vthost::AttachBudget const& budget)
 {
-    auto const deadline = attachDeadline(std::move(budget));
+    auto const deadline = attachDeadline(budget);
     if (!deadline)
         return std::nullopt;
     return std::max(std::chrono::milliseconds::zero(),
