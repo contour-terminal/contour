@@ -127,3 +127,13 @@ TEST_CASE("API enums are spelled by their tables", "[vtcontrol][api]")
     CHECK(vtcontrol::nameOf(vtcontrol::ProgramStatusReason::UserInput) == "userInput");
     CHECK(vtcontrol::enumFromName<vtcontrol::BlockState>("superseded") == vtcontrol::BlockState::Superseded);
 }
+
+TEST_CASE("extensionStateOf: a state this client has no name for has no enumerator, the rest are named",
+          "[vtcontrol][api][extension]")
+{
+    using vtcontrol::ExtensionState;
+    CHECK(vtcontrol::extensionStateOf("running") == ExtensionState::Running);
+    CHECK(vtcontrol::extensionStateOf("failed") == ExtensionState::Failed);
+    CHECK(vtcontrol::extensionStateOf("sideways") == std::nullopt);
+    CHECK(vtcontrol::extensionStateOf("") == std::nullopt);
+}

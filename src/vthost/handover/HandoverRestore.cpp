@@ -199,6 +199,11 @@ void SessionHost::adoptHandoverSession(HandoverSession& session)
                          "until it closes",
                          id.value,
                          session.child.pid);
+            // Its job, though, is let go of: no one here could end the tree it holds, which would otherwise
+            // outlive the pane by as long as this process runs. Its process handle is left alone: canAdopt()
+            // may have refused it for naming something other than the child.
+            vtpty::releaseUnadopted(
+                vtpty::AdoptedChild { .job = std::exchange(session.child.job, vtpty::CrossingHandle {}) });
             return std::move(*pty);
         }
         auto process = vtpty::Process::adopt(session.child, std::move(*pty));
@@ -219,6 +224,11 @@ void SessionHost::adoptHandoverSession(HandoverSession& session)
     // taken from the captured state, so that the state restores into a terminal of its own shape. A state
     // that cannot be read restores nothing: the terminal is fresh, at the PTY's size.
     auto base = handoverBaseSettings(session);
+    // Under the preference the session was seeded with, as a session born now is (seedSession): a screen that
+    // restores overlays its own palette on this, one that is refused runs on it, and a client stating the
+    // preference again re-seeds nothing (applyColorPreference).
+    if (session.colorPreference)
+        seedColorPalette(base, session.profileName, *session.colorPreference);
     auto const state = vtbackend::decodeTerminalState(session.terminalState);
     auto settings = state.and_then(
         [&](vtbackend::TerminalState const& captured) { return vtbackend::settingsFor(captured, base); });
@@ -377,6 +387,7 @@ std::vector<vtpty::CrossingHandle> handlesNamedBy(HandoverImage const& image)
     {
         std::ranges::copy(session.pty.handles(), std::back_inserter(named));
         named.push_back(session.child.processHandle);
+        named.push_back(session.child.job);
     }
     for (auto const& listener: image.listeners)
         named.push_back(listener.handle);

@@ -67,7 +67,9 @@ namespace
                                   .lines = std::move(lines),
                                   .denyText = std::string { row.denyText },
                                   .allowText = std::string { row.allowText },
-                                  .rememberText = std::string { SessionRememberText },
+                                  .rememberText = row.remembered == RememberedIn::Nowhere
+                                                      ? std::string {}
+                                                      : std::string { SessionRememberText },
                                   .rememberScope = PermissionMemory::Session,
                                   .initialMemory = PermissionMemory::Once,
                                   .defaultDecision = row.defaultDecision,
@@ -169,6 +171,15 @@ PermissionPrompt rerunPrompt(std::string_view displayedCommandLine)
         { verbatim(std::string { displayedCommandLine }), prose("It is typed at the prompt and entered.") });
 }
 
+PermissionPrompt runLinkedProgramPrompt(std::string_view path)
+{
+    return guardedPrompt(
+        GuardedRole::RunLinkedProgram,
+        "Run the program this link names?",
+        { verbatim(vtbackend::sanitizeCommandLine(path, vtbackend::SanitizePurpose::Display)),
+          prose("The link was printed by a program in this terminal. It opens in a new window.") });
+}
+
 PermissionPrompt switchWindowPrompt(SwitchTarget const& target,
                                     std::string_view sourceDaemon,
                                     SwitchRemembering remembering)
@@ -219,7 +230,9 @@ PermissionPrompt consentPrompt(std::string title, std::vector<PromptLine> lines)
                               .allowText = "Allow",
                               .rememberText = std::string { ExtensionRememberText },
                               .rememberScope = PermissionMemory::Persistent,
-                              .initialMemory = PermissionMemory::Persistent,
+                              // Unticked: a grant that may let an extension type commands is never one
+                              // the user walks into. Allow stays off until they tick it themselves.
+                              .initialMemory = PermissionMemory::Once,
                               .defaultDecision = PermissionDecision::Deny,
                               .allowOnce = AllowOnce::Withheld };
 }
@@ -240,16 +253,21 @@ std::expected<ConsentVerdict, ConsentAnswerError> consentVerdictFor(PermissionDe
     return std::unexpected { ConsentAnswerError::ScopeNotOffered };
 }
 
+QVariantMap promptLineMap(PromptLine const& line)
+{
+    return QVariantMap {
+        { QStringLiteral("text"), QString::fromStdString(line.text) },
+        { QStringLiteral("weight"), static_cast<int>(std::to_underlying(line.weight)) },
+        { QStringLiteral("style"), static_cast<int>(std::to_underlying(line.style)) },
+    };
+}
+
 QVariantMap permissionPromptMap(PermissionPrompt const& prompt, int questionId)
 {
     auto lines = QVariantList {};
     lines.reserve(static_cast<qsizetype>(prompt.lines.size()));
     for (auto const& line: prompt.lines)
-        lines.append(QVariantMap {
-            { QStringLiteral("text"), QString::fromStdString(line.text) },
-            { QStringLiteral("weight"), static_cast<int>(std::to_underlying(line.weight)) },
-            { QStringLiteral("style"), static_cast<int>(std::to_underlying(line.style)) },
-        });
+        lines.append(promptLineMap(line));
     return QVariantMap {
         { QStringLiteral("id"), questionId },
         { QStringLiteral("title"), QString::fromStdString(prompt.title) },

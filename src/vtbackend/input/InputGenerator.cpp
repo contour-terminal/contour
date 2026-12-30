@@ -402,23 +402,28 @@ std::string ExtendedKeyboardInputGenerator::encodeCharacter(char32_t ch,
                                            : static_cast<uint32_t>(unicode::simple_lowercase(ch));
     auto result = std::to_string(baseKey);
 
-    if (enabled(KeyboardEventFlag::ReportAlternateKeys))
+    if (!enabled(KeyboardEventFlag::ReportAlternateKeys))
+        return result;
+
+    // Shifted key = the character actually produced when Shift is active.
+    // For Shift+3→'#': shiftedKey=35. For Shift+A→'A': shiftedKey=65.
+    auto const producedKey = static_cast<uint32_t>(ch);
+    auto const shiftedKey = chord.contains(Modifier::Shift) && producedKey != baseKey ? producedKey : 0u;
+
+    // Base layout key = the same physical key in the standard US layout, which is how an application
+    // recognises Ctrl+С on a Ukrainian layout as Ctrl+C. Like kitty, it is sent only when it says
+    // something the key code does not.
+    auto const baseLayoutKey = static_cast<uint32_t>(unicode::simple_lowercase(keyIdentity.baseLayoutKey));
+    auto const sendBaseLayoutKey = baseLayoutKey != 0 && baseLayoutKey != baseKey;
+
+    if (shiftedKey != 0 || sendBaseLayoutKey)
+        result += ':';
+    if (shiftedKey != 0)
+        result += std::to_string(shiftedKey);
+    if (sendBaseLayoutKey)
     {
-        // Shifted key = the character actually produced when Shift is active.
-        // For Shift+3→'#': shiftedKey=35. For Shift+A→'A': shiftedKey=65.
-        //
-        // The spec's third field, the key's position in the standard PC-101 layout, is deliberately
-        // not emitted: no windowing system we support hands out a PC-101 key code, and the only
-        // value we could put there is the un-shifted key we already reported.
-        if (chord.contains(Modifier::Shift))
-        {
-            auto const producedKey = static_cast<uint32_t>(ch);
-            if (producedKey != baseKey)
-            {
-                result += ':';
-                result += std::to_string(producedKey);
-            }
-        }
+        result += ':';
+        result += std::to_string(baseLayoutKey);
     }
 
     return result;
@@ -1206,12 +1211,14 @@ void InputGenerator::setMouseWheelMode(MouseWheelMode mode) noexcept
 
 namespace
 {
+    /// The modifiers as a mouse report carries them. The protocol has a bit for Shift, Meta and Control
+    /// only; Meta is the Alt key, as in xterm.
     constexpr uint8_t modifierBits(Modifiers modifiers) noexcept
     {
         uint8_t mods = 0;
         if (modifiers.contains(Modifier::Shift))
             mods |= 4;
-        if (modifiers.contains(Modifier::Super))
+        if (modifiers.contains(Modifier::Alt))
             mods |= 8;
         if (modifiers.contains(Modifier::Control))
             mods |= 16;
@@ -1243,6 +1250,25 @@ namespace
     {
         return eventType == InputGenerator::MouseEventType::Release ? 3 : buttonX10(button);
     }
+
+    /// The button value of a report in the given transport.
+    ///
+    /// The SGR transports tell a release by the final character and so still name the button that was
+    /// released. All others have only the button value to tell it by, which is 3 for any button.
+    constexpr uint8_t buttonFor(MouseTransport transport,
+                                MouseButton button,
+                                InputGenerator::MouseEventType eventType) noexcept
+    {
+        switch (transport)
+        {
+            case MouseTransport::SGR:
+            case MouseTransport::SGRPixels: return buttonX10(button);
+            case MouseTransport::Default:
+            case MouseTransport::Extended:
+            case MouseTransport::URXVT: break;
+        }
+        return buttonNormal(button, eventType);
+    }
 } // namespace
 
 bool InputGenerator::generateMouse(MouseEventType eventType,
@@ -1270,9 +1296,7 @@ bool InputGenerator::generateMouse(MouseEventType eventType,
                                             // modifiers
             if (eventType == MouseEventType::Press || eventType == MouseEventType::Release)
             {
-                auto const buttonValue = _mouseTransport != MouseTransport::SGR
-                                             ? buttonNormal(button, eventType)
-                                             : buttonX10(button);
+                auto const buttonValue = buttonFor(_mouseTransport, button, eventType);
                 mouseTransport(
                     eventType, buttonValue, modifierBits(modifiers), pos, pixelPosition, uiHandled);
             }
@@ -1282,9 +1306,7 @@ bool InputGenerator::generateMouse(MouseEventType eventType,
             if (eventType == MouseEventType::Press || eventType == MouseEventType::Drag
                 || eventType == MouseEventType::Release)
             {
-                auto const buttonValue = _mouseTransport != MouseTransport::SGR
-                                             ? buttonNormal(button, eventType)
-                                             : buttonX10(button);
+                auto const buttonValue = buttonFor(_mouseTransport, button, eventType);
 
                 uint8_t const draggableButton =
                     eventType == MouseEventType::Drag ? uint8_t(buttonValue + 0x20) : buttonValue;
@@ -1297,9 +1319,7 @@ bool InputGenerator::generateMouse(MouseEventType eventType,
         case MouseProtocol::AnyEventTracking: // Like ButtonTracking but any motion events (not just dragging)
             // TODO: make sure we can receive mouse-move events even without mouse pressed.
             {
-                auto const buttonValue = _mouseTransport != MouseTransport::SGR
-                                             ? buttonNormal(button, eventType)
-                                             : buttonX10(button);
+                auto const buttonValue = buttonFor(_mouseTransport, button, eventType);
 
                 uint8_t const draggableButton =
                     eventType == MouseEventType::Drag ? uint8_t(buttonValue + 0x20) : buttonValue;
@@ -1338,7 +1358,7 @@ bool InputGenerator::mouseTransport(MouseEventType eventType,
         case MouseTransport::SGR: // mode: 1006
             return mouseTransportSGR(eventType, button, modifier, *pos.column + 1, *pos.line + 1, uiHandled);
         case MouseTransport::URXVT: // mode: 1015
-            return mouseTransportURXVT(eventType, button, modifier, pos);
+            return mouseTransportURXVT(button, modifier, pos);
         case MouseTransport::SGRPixels: // mode: 1016
             return mouseTransportSGR(
                 eventType, button, modifier, pixelPosition.x.value, pixelPosition.y.value, uiHandled);
@@ -1408,21 +1428,18 @@ bool InputGenerator::mouseTransportSGR(
     return true;
 }
 
-bool InputGenerator::mouseTransportURXVT(MouseEventType eventType,
-                                         uint8_t button,
-                                         uint8_t modifier,
-                                         CellLocation pos)
+bool InputGenerator::mouseTransportURXVT(uint8_t button, uint8_t modifier, CellLocation pos)
 {
-    if (eventType == MouseEventType::Press)
-    {
-        append("\033[");
-        append(static_cast<unsigned>(button | modifier));
-        append(';');
-        append(static_cast<unsigned>(*pos.column + 1));
-        append(';');
-        append(static_cast<unsigned>(*pos.line + 1));
-        append('M');
-    }
+    // The default encoding with its numbers spelled out in decimal, so the button value keeps its offset.
+    constexpr auto SkipCount = 0x20u;
+
+    append("\033[");
+    append(SkipCount + static_cast<unsigned>(button | modifier));
+    append(';');
+    append(static_cast<unsigned>(*pos.column + 1));
+    append(';');
+    append(static_cast<unsigned>(*pos.line + 1));
+    append('M');
     return true;
 }
 

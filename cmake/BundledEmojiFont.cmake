@@ -89,6 +89,37 @@ function(_contour_emoji_verify file expected what)
     endif()
 endfunction()
 
+# Downloads @p url to @p file, unless a file with the SHA-256 @p expected is already there, and leaves the
+# status of file(DOWNLOAD) in @p statusVariable. A download that fails or arrives with another hash (an error
+# page, say) is tried again, up to four times in all with a growing pause: a host that refuses one request
+# must not fail a build. Not EXPECTED_HASH, which makes a failed download an error whatever STATUS says. A
+# hash that is still wrong after the last attempt is left for _contour_emoji_verify to report.
+function(_contour_emoji_download url file expected statusVariable)
+    set(_actual "")
+    if(EXISTS "${file}")
+        file(SHA256 "${file}" _actual)
+    endif()
+    set(_status 0 "No error")
+    foreach(_pause IN ITEMS 5 10 20 0)
+        if(_actual STREQUAL expected)
+            break()
+        endif()
+        file(DOWNLOAD "${url}" "${file}" STATUS _status)
+        list(GET _status 0 _code)
+        if(_code EQUAL 0)
+            file(SHA256 "${file}" _actual)
+            set(_problem "it has SHA-256 ${_actual}")
+        else()
+            set(_problem "${_status}")
+        endif()
+        if(NOT _actual STREQUAL expected AND _pause GREATER 0)
+            message(STATUS "Noto Color Emoji: ${url}: ${_problem}; trying again in ${_pause} seconds")
+            execute_process(COMMAND "${CMAKE_COMMAND}" -E sleep ${_pause})
+        endif()
+    endforeach()
+    set(${statusVariable} "${_status}" PARENT_SCOPE)
+endfunction()
+
 if(NOT EXISTS "${_emoji_font_stage}/${_emoji_font_file}" OR NOT EXISTS "${_emoji_font_stage}/${_emoji_font_license}")
     if(CONTOUR_EMOJI_FONT STREQUAL "FETCH")
         set(_emoji_font_base
@@ -99,11 +130,8 @@ if(NOT EXISTS "${_emoji_font_stage}/${_emoji_font_file}" OR NOT EXISTS "${_emoji
             list(GET _pair 0 _name)
             list(GET _pair 1 _hash)
             message(STATUS "Noto Color Emoji: downloading ${_emoji_font_base}/${_name}")
-            # EXPECTED_HASH skips the download when the file is already there and matches, and fails the
-            # download when it does not: what is bundled is what the hash above names.
-            file(DOWNLOAD "${_emoji_font_base}/${_name}" "${_emoji_font_source}/${_name}"
-                EXPECTED_HASH "SHA256=${_hash}"
-                STATUS _emoji_font_status)
+            _contour_emoji_download("${_emoji_font_base}/${_name}" "${_emoji_font_source}/${_name}" "${_hash}"
+                _emoji_font_status)
             list(GET _emoji_font_status 0 _emoji_font_code)
             if(NOT _emoji_font_code EQUAL 0)
                 file(REMOVE "${_emoji_font_source}/${_name}")
@@ -121,9 +149,9 @@ if(NOT EXISTS "${_emoji_font_stage}/${_emoji_font_file}" OR NOT EXISTS "${_emoji
                 "CONTOUR_EMOJI_FONT=LOCAL needs CONTOUR_EMOJI_FONT_LOCAL_DIR to name a directory holding "
                 "${_emoji_font_file} and LICENSE (it is '${CONTOUR_EMOJI_FONT_LOCAL_DIR}').")
         endif()
-        _contour_emoji_verify("${_emoji_font_source}/${_emoji_font_file}" "${CONTOUR_EMOJI_FONT_SHA256}" "the font")
-        _contour_emoji_verify("${_emoji_font_source}/LICENSE" "${CONTOUR_EMOJI_FONT_LICENSE_SHA256}" "the licence")
     endif()
+    _contour_emoji_verify("${_emoji_font_source}/${_emoji_font_file}" "${CONTOUR_EMOJI_FONT_SHA256}" "the font")
+    _contour_emoji_verify("${_emoji_font_source}/LICENSE" "${CONTOUR_EMOJI_FONT_LICENSE_SHA256}" "the licence")
 
     file(REMOVE_RECURSE "${_emoji_font_stage}")
     file(MAKE_DIRECTORY "${_emoji_font_stage}")

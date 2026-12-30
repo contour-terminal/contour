@@ -7,6 +7,7 @@
 #include <chrono>
 #include <ranges>
 #include <set>
+#include <string_view>
 
 #include <vtcontrol/Uuid.hpp>
 #include <vtcontrol/testing/SequentialUuidSource.hpp>
@@ -21,6 +22,30 @@ TEST_CASE("Uuid round-trips through its canonical text", "[vtcontrol][uuid]")
     CHECK_FALSE(vtcontrol::parseUuid("018f3c4e-9a1b-7c2d-8e3f-0123456789a"));
     CHECK_FALSE(vtcontrol::parseUuid("018f3c4e-9a1b-7c2d-8e3f-0123456789ag"));
     CHECK_FALSE(vtcontrol::parseUuid("018f3c4e_9a1b-7c2d-8e3f-0123456789ab"));
+}
+
+static_assert(vtcontrol::isCanonicalUuid("018f3c4e-9a1b-7c2d-8e3f-0123456789ab"));
+
+TEST_CASE("isCanonicalUuid takes only the lower-case 8-4-4-4-12 spelling", "[vtcontrol][uuid]")
+{
+    CHECK(vtcontrol::isCanonicalUuid("00000000-0000-0000-0000-000000000000"));
+    CHECK(vtcontrol::isCanonicalUuid(vtcontrol::toString(vtcontrol::Uuid {})));
+    auto const refused = {
+        std::string_view { "018F3C4E-9A1B-7C2D-8E3F-0123456789AB" },  // upper case: parses, but not canonical
+        std::string_view { "018f3c4e-9a1b-7c2d-8e3f-0123456789aB" },  // one upper-case digit
+        std::string_view { "018f3c4e9a1b7c2d8e3f0123456789ab" },      // no dashes
+        std::string_view { "018f3c4e-9a1b-7c2d-8e3f-0123456789a" },   // short
+        std::string_view { "018f3c4e-9a1b-7c2d-8e3f-0123456789abc" }, // long
+        std::string_view { "018f3c4e-9a1b-7c2d-8e3f-0123456789ag" },  // not hex
+        std::string_view { "018f3c4e_9a1b-7c2d-8e3f-0123456789ab" },  // wrong separator
+        std::string_view { "018f3c4e-9a1b-7c2d-8e3f0-123456789ab" },  // dash misplaced
+        std::string_view { "" },
+    };
+    for (auto const text: refused)
+    {
+        CAPTURE(text);
+        CHECK_FALSE(vtcontrol::isCanonicalUuid(text));
+    }
 }
 
 TEST_CASE("makeUuidV7 lays out time, version and variant", "[vtcontrol][uuid]")

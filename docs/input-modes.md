@@ -18,6 +18,8 @@ using vim motion keys and then start selecting.
 - **visual block mode**: Block based selection, use motion keys to alter the selection.
 - **[hint mode](demo/hint-mode.md)**: Overlay alphabetic labels on detected patterns (URLs, file paths, etc.) and type a label to act on it.
 
+Resizing the terminal ends a visual mode, as the lines it selected move.
+
 ### Supported operators (Normal Mode)
 
 - Normal: `[count] p` (paste primary clipboard `count` times)
@@ -50,13 +52,14 @@ the terminal to scroll the view to make that target line visible.
 - `[count] l`
 - `[count] w`
 - `[count] b`
-- `[count] e`
+- `[count] e` (end of a word on the current row, using the configured word delimiters)
+- `[count] W`, `[count] E`, `[count] B` (next start, next end or previous start of a space-delimited word on the current row)
 - `[count] |`
 - `0`
 - `$`
 - `gg`
 - `G`
-- `{` & `}`
+- `[count] {` & `[count] }` (previous or next paragraph)
 - `[m` & `]m` (previous / next mark: a prompt or a user mark)
 - `[count] ]x` (next link)
 - `[count] [x` (previous link)

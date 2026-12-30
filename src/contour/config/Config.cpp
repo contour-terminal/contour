@@ -4,7 +4,9 @@
 #include <contour/config/ConfigDocumentation.hpp>
 #include <contour/config/ConfigReader.hpp>
 #include <contour/config/FileOpenerTemplate.hpp>
+#include <contour/config/GeneratedProfile.hpp>
 #include <contour/config/GlobalOverrides.hpp>
+#include <contour/config/GuiConfigStore.hpp>
 #include <contour/config/HostUrl.hpp>
 #include <contour/config/ModifierNames.hpp>
 #include <contour/config/ProfileEnvironment.hpp>
@@ -15,6 +17,10 @@
 #include <vtbackend/screen/GutterSettings.hpp>
 
 #include <vtpty/ImageSize.hpp>
+#include <vtpty/NameGrammar.hpp>
+#ifdef _WIN32
+    #include <vtpty/WindowsProcessRules.hpp>
+#endif
 
 #include <text_shaper/Font.hpp>
 
@@ -27,6 +33,7 @@
 #include <core/platform/PathUtils.hpp>
 
 #include <libunicode/convert.h>
+#include <libunicode/utf8.h>
 
 #include <yaml-cpp/emitter.h>
 
@@ -160,12 +167,13 @@ namespace
                                 vtbackend::ScrollbarMarkSource::Commands,
                                 vtbackend::ScrollbarMarkSource::Running,
                                 vtbackend::ScrollbarMarkSource::UserMarks },
+            .liveConfig = false,
         },
         EditionDefaults {
             .edition = DefaultsEdition::Native2026,
             .fontFamily = Native2026FontFamily,
             .fontSize = Native2026FontSize,
-            .terminalSize = { .lines = vtbackend::LineCount(30), .columns = vtbackend::ColumnCount(100) },
+            .terminalSize = { .lines = vtbackend::LineCount(30), .columns = vtbackend::ColumnCount(120) },
             .margins = { .horizontal = HorizontalMargin { 8u }, .vertical = VerticalMargin { 6u } },
             .statusLine = Native2026IndicatorTemplate,
             .linkDecoration = vtbackend::LinkDecorationMode::Modifier,
@@ -177,7 +185,9 @@ namespace
             .darkColorScheme = "contour-dark",
             .lightColorScheme = "contour-light",
             .tabBarVisibility = TabBarVisibility::Always,
-            .sidebarVisibility = SidebarVisibility::Shown,
+            // Closed at first, although the tabs live in it: a first window with one shell needs no list of
+            // workspaces, and while the sidebar is hidden the title band holds the tabs.
+            .sidebarVisibility = SidebarVisibility::Hidden,
             .tabPlacement = TabPlacement::Sidebar,
             .theme = GuiTheme::Terminal,
             .chromeDensity = ChromeDensity::Comfortable,
@@ -189,6 +199,7 @@ namespace
             .scrollBarMarks = { vtbackend::ScrollbarMarkSource::Failures,
                                 vtbackend::ScrollbarMarkSource::Running,
                                 vtbackend::ScrollbarMarkSource::SearchMatches },
+            .liveConfig = true,
         },
     };
 
@@ -504,6 +515,15 @@ namespace
         return std::format("{} and {}", names | core::views::joinWith(", "), last);
     }
 
+    /// @param node A YAML node.
+    /// @return Its text when it is a scalar; else an empty string (an absent key, a list and a map hold
+    /// none). An absent key is asked as it is: the node a const lookup of one returns is invalid, and
+    /// asking an invalid node its kind throws.
+    [[nodiscard]] std::string scalarText(YAML::Node const& node)
+    {
+        return node.IsDefined() && node.IsScalar() ? node.as<std::string>() : std::string {};
+    }
+
     /// The `clicks:` field of an input_mapping row: the multi-click count its mouse button fires on.
     /// @param row The mapping node.
     /// @return No count when the row names none, the count when it is 1..MaxClickCount, and otherwise
@@ -514,8 +534,7 @@ namespace
         if (!node)
             return std::optional<uint8_t> {};
 
-        auto const count =
-            core::toInteger<10, uint8_t>(node.IsScalar() ? node.as<std::string>() : std::string {});
+        auto const count = core::toInteger<10, uint8_t>(scalarText(node));
         if (!count || *count < 1 || *count > vtbackend::ClickCounter::MaxClickCount)
             return std::unexpected(
                 std::format("clicks (expected 1 to {})", vtbackend::ClickCounter::MaxClickCount));
@@ -1312,7 +1331,9 @@ void compareEntries(Config& config, auto const& output)
         }
         if (node.IsMap())
             for (auto const& entry: node)
-                self(self, entry.second, where, root + entry.first.as<std::string>() + ".");
+                // A key that is no text (`? [a] : x`) names no entry to compare; reading it as text throws.
+                if (entry.first.IsScalar())
+                    self(self, entry.second, where, root + entry.first.as<std::string>() + ".");
     };
 
     collectEntries(collectEntries, defaultConfig, existingEntries, "");
@@ -1327,6 +1348,36 @@ void compareEntries(Config& config, auto const& output)
     }
 }
 
+/// Where profile @p name comes from, before the side files are merged.
+/// @param document contour.yml's document.
+/// @param name     The profile's name.
+/// @param loaded   The profile as loaded.
+/// @return MainConfig for one the user maintains in contour.yml, Generated for one Contour generated there or
+///         one contour.yml does not define, and Builtin where the document cannot say: it is empty or did not
+///         parse, and may hold a profile written by hand.
+[[nodiscard]] static SettingsOrigin mainProfileOrigin(YAML::Node const& document,
+                                                      std::string const& name,
+                                                      TerminalProfile const& loaded)
+{
+    if (!document.IsMap())
+        return SettingsOrigin::Builtin;
+    auto const profiles = document["profiles"];
+    if (!profiles || profiles.IsNull())
+        return SettingsOrigin::Generated;
+    if (!profiles.IsMap())
+        return SettingsOrigin::Builtin;
+    auto const stated = profiles[name];
+    if (!stated)
+        return SettingsOrigin::Generated;
+
+    // The edition the file itself states: settings.yml may have switched the one in effect.
+    auto const edition = document[std::string { DefaultsEditionKey }];
+    auto const writtenFor = edition && edition.IsScalar()
+                                ? configEnumFromToken<DefaultsEdition>(edition.Scalar())
+                                : std::optional<DefaultsEdition> {};
+    return statedProfileOrigin(name, stated, loaded, writtenFor.value_or(DefaultsEdition::Classic));
+}
+
 /// Records the provenance of every profile and color scheme the main parse produced, so that anything
 /// the GUI side-file scan adds on top is distinguishable as GUI-owned (and therefore editable in the
 /// settings page) from the hand-maintained inline entries, which stay read-only there.
@@ -1334,8 +1385,9 @@ void compareEntries(Config& config, auto const& output)
 /// @param reader The reader that parsed contour.yml; its @c doc supplies the inline `color_schemes:` node.
 static void recordMainConfigOrigins(Config& config, YAMLConfigReader const& reader)
 {
-    for (auto const& [name, _]: config.profiles.value())
-        config.profileOrigins.emplace(name, SettingsOrigin::MainConfig);
+    for (auto const& [name, profile]: config.profiles.value())
+        config.profileOrigins.emplace(name, mainProfileOrigin(reader.doc, name, profile));
+    config.profileOriginsWithoutSideFiles = config.profileOrigins;
     for (auto const& [name, _]: config.hosts.value())
         config.hostOrigins.emplace(name, SettingsOrigin::MainConfig);
     for (auto const& [name, _]: config.colorschemes.value())
@@ -1511,6 +1563,13 @@ static Config sideFileHostsOf(fs::path const& configFile)
     return config;
 }
 
+bool hasUnusedProfileSideFile(Config const& config, std::string const& name)
+{
+    auto const origin = config.profileOrigins.find(name);
+    return config.loadedSideFiles.contains(displayPathOf(profileFile(name)))
+           && (origin == config.profileOrigins.end() || origin->second != SettingsOrigin::SideFile);
+}
+
 /// Merges the GUI-managed side files over the just-parsed configuration, mirroring the layouts.yml
 /// merge: the freshest (GUI) content wins, and a broken file is logged and skipped rather than taking
 /// the whole configuration down. Color scheme side files (colorschemes/<name>.yml) are already
@@ -1540,7 +1599,20 @@ static void mergeGuiManagedSideFiles(Config& config, YAMLConfigReader& reader)
             reader.readSideFile(path, root, [&]() { reader.loadProfileBody(root, profile, name); });
             config.profiles.value()[name] = std::move(profile);
             config.profileOrigins[name] = SettingsOrigin::SideFile;
+            if (auto const inMain = config.profileOriginsWithoutSideFiles.find(name);
+                inMain != config.profileOriginsWithoutSideFiles.end()
+                && inMain->second == SettingsOrigin::MainConfig)
+                configLog()("Profile '{}' is defined in {} too; {} is used.",
+                            name,
+                            core::pathToUtf8(config.configFile),
+                            core::pathToUtf8(path));
         });
+
+    // A side file that is there and was not used -- it does not parse -- is one the user has yet to fix.
+    // Editing the profile would write over it.
+    for (auto& [name, origin]: config.profileOrigins)
+        if (origin == SettingsOrigin::Generated && hasUnusedProfileSideFile(config, name))
+            origin = SettingsOrigin::Builtin;
 
     mergeHostSideFiles(config, reader);
 
@@ -1615,20 +1687,18 @@ IndicatorConfig indicatorForEdition(IndicatorConfig spelled, DefaultsEdition wri
 /// once settings.yml switches it ("Use New"): contour.yml is never rewritten, so what it spells as its own
 /// edition's default would otherwise keep that default (@see indicatorForEdition). Runs before the side
 /// files merge, so a side-file profile inherits the default profile's template as adopted.
-/// @param config The configuration just read from contour.yml, its origins recorded.
+/// @param config The configuration just read from contour.yml.
 static void adoptSwitchedEdition(Config& config)
 {
     auto const writtenFor = config.defaultsEditionSources.mainFile.value_or(DefaultsEdition::Classic);
     if (!config.defaultsEditionSources.settingsFile || writtenFor == config.defaultsEdition)
         return;
-    for (auto& [name, profile]: config.profiles.value())
-        if (config.profileOrigins[name] == SettingsOrigin::MainConfig)
-        {
-            auto statusLine = profile.statusLine.value();
-            statusLine.indicator =
-                indicatorForEdition(statusLine.indicator, writtenFor, config.defaultsEdition);
-            profile.statusLine = statusLine;
-        }
+    for (auto& [_, profile]: config.profiles.value())
+    {
+        auto statusLine = profile.statusLine.value();
+        statusLine.indicator = indicatorForEdition(statusLine.indicator, writtenFor, config.defaultsEdition);
+        profile.statusLine = statusLine;
+    }
 }
 
 /**
@@ -1653,6 +1723,7 @@ void loadConfigFromFile(Config& config, fs::path const& fileName)
     config.hosts.value().clear();
     config.sshDefaultTerm = std::string {};
     config.profileOrigins.clear();
+    config.profileOriginsWithoutSideFiles.clear();
     config.colorSchemeOrigins.clear();
     config.hostOrigins.clear();
     config.loadedSideFiles.clear();
@@ -1989,11 +2060,8 @@ void YAMLConfigReader::load(Config& c)
         loadFromEntry("layouts", c.layouts);
         loadFromEntry("hosts", c.hosts);
         loadFromEntry("git_drawings", c.gitDrawings);
-        vtrasterizer::BoxDrawingRenderer::setGitDrawingsStyle(c.gitDrawings.value());
         loadFromEntry("box_arc_style", c.boxArcStyle);
-        vtrasterizer::BoxDrawingRenderer::setArcStyle(c.boxArcStyle.value());
         loadFromEntry("braille_style", c.brailleStyle);
-        vtrasterizer::BoxDrawingRenderer::setBrailleStyle(c.brailleStyle.value());
 
         // loadFromEntry("color_schemes", c.colorschemes); // NB: This is always loaded lazily
         loadFromEntry("input_mapping", c.inputMappings);
@@ -3027,14 +3095,14 @@ void YAMLConfigReader::loadFromEntry(YAML::Node const& node,
             for (auto const& modeNode: frozenDecModes)
             {
                 auto const modeNumber = std::stoi(modeNode.first.as<string>());
-                if (!vtbackend::isValidDECMode(modeNumber))
+                auto const mode = vtbackend::fromDECModeNum(static_cast<unsigned>(modeNumber));
+                if (!mode)
                 {
                     logger()("Invalid frozen_dec_modes entry: {} (Invalid DEC mode number).", modeNumber);
                     continue;
                 }
-                auto const mode = static_cast<vtbackend::DECMode>(modeNumber);
                 auto const frozenState = modeNode.second.as<bool>();
-                where[mode] = frozenState;
+                where[*mode] = frozenState;
             }
         }
         else
@@ -3363,6 +3431,8 @@ void YAMLConfigReader::loadFromEntry(YAML::Node const& node, std::string const& 
         loadGuarded(keeper, "restart_hung", where.keeper.restartHung);
         loadKeeperRestartPolicy(keeper, where.keeper.restartPolicy);
     }
+
+    loadFromEntry(child, "extensions", where.extensions);
 }
 
 void YAMLConfigReader::loadKeeperRestartPolicy(YAML::Node const& keeper,
@@ -3915,6 +3985,27 @@ namespace
     }
 } // namespace
 
+std::optional<std::filesystem::path> YAMLConfigReader::readExtensionModulePath(YAML::Node const& settings,
+                                                                               std::string_view name,
+                                                                               std::string_view keyPath) const
+{
+    // A path that is given must name a module: falling back to the bundled extension of the same name
+    // would run something else than the file asked for.
+    auto const path = settings["path"];
+    if (!path)
+        return std::filesystem::path {};
+    auto const text = scalarText(path);
+    auto resolved = text.empty() ? std::filesystem::path {} : resolvedPath(text);
+    if (resolved.empty())
+    {
+        errorLog()("Skipping extension '{}' of {}: its 'path' must be a file name.", name, keyPath);
+        return std::nullopt;
+    }
+    if (resolved.is_relative())
+        resolved = (declaringDirectory() / resolved).lexically_normal();
+    return resolved;
+}
+
 std::optional<ExtensionConfig> YAMLConfigReader::readExtension(std::string name,
                                                                YAML::Node const& settings,
                                                                std::string_view keyPath) const
@@ -3931,28 +4022,17 @@ std::optional<ExtensionConfig> YAMLConfigReader::readExtension(std::string name,
         return std::nullopt;
     }
 
-    // A path that is given must name a module: falling back to the bundled extension of the same name
-    // would run something else than the file asked for.
-    if (auto const path = settings["path"]; path)
-    {
-        auto const text = path.IsScalar() ? path.as<std::string>() : std::string {};
-        extension.path = text.empty() ? std::filesystem::path {} : resolvedPath(text);
-        if (extension.path.empty())
-        {
-            errorLog()(
-                "Skipping extension '{}' of {}: its 'path' must be a file name.", extension.name, keyPath);
-            return std::nullopt;
-        }
-        if (extension.path.is_relative())
-            extension.path = (declaringDirectory() / extension.path).lexically_normal();
-    }
+    if (auto path = readExtensionModulePath(settings, extension.name, keyPath))
+        extension.path = *std::move(path);
+    else
+        return std::nullopt;
 
     if (auto const values = settings["config"]; values)
         readExtensionConfigValues(values, extension, keyPath);
 
     if (auto const runCommand = settings["run_command"]; runCommand)
     {
-        auto const token = runCommand.IsScalar() ? runCommand.as<std::string>() : std::string {};
+        auto const token = scalarText(runCommand);
         if (auto const permission = permissionFromToken(token))
             extension.runCommand = *permission;
         else
@@ -3965,45 +4045,290 @@ std::optional<ExtensionConfig> YAMLConfigReader::readExtension(std::string name,
     return extension;
 }
 
+std::optional<DaemonExtensionConfig> YAMLConfigReader::readDaemonExtension(std::string name,
+                                                                           YAML::Node const& settings,
+                                                                           std::string_view keyPath) const
+{
+    auto extension = DaemonExtensionConfig {};
+    extension.name = std::move(name);
+    if (settings.IsNull()) // `<name>:` alone: the bundled extension, with the defaults.
+        return extension;
+    if (!settings.IsMap())
+    {
+        errorLog()("Skipping extension '{}' of {}: expected a map of path, autostart and config.",
+                   extension.name,
+                   keyPath);
+        return std::nullopt;
+    }
+
+    if (auto path = readExtensionModulePath(settings, extension.name, keyPath))
+        extension.path = *std::move(path);
+    else
+        return std::nullopt;
+
+    // The YAML boolean stops here: inside, it is DaemonExtensionAutostart.
+    if (auto const autostart = settings["autostart"]; autostart && !autostart.IsNull())
+    {
+        auto value = false;
+        if (autostart.IsScalar() && YAML::convert<bool>::decode(autostart, value))
+            extension.autostart =
+                value ? DaemonExtensionAutostart::AtDaemonStart : DaemonExtensionAutostart::OnDemand;
+        else
+            errorLog()("Unknown autostart '{}' of extension '{}' of {}; expected true or false. Starting it "
+                       "on demand.",
+                       YAML::Dump(autostart),
+                       extension.name,
+                       keyPath);
+    }
+
+    if (auto const config = settings["config"]; config && !config.IsNull())
+    {
+        if (!config.IsMap())
+        {
+            errorLog()("Skipping extension '{}' of {}: its 'config' must be a map.", extension.name, keyPath);
+            return std::nullopt;
+        }
+        auto json = yamlToJson(config);
+        if (!json)
+        {
+            errorLog()("Skipping extension '{}' of {}: its 'config' {}.",
+                       extension.name,
+                       keyPath,
+                       json.error() == YamlToJsonError::TooDeep
+                           ? "nests too deeply"
+                           : "holds a key that is no text, a key given twice, or a number JSON cannot spell");
+            return std::nullopt;
+        }
+        extension.configJson = *std::move(json);
+    }
+
+    if (auto const programs = settings["programs"]; programs && !programs.IsNull())
+        extension.programs = readDaemonExtensionPrograms(programs, extension.name, keyPath);
+    if (auto const sets = settings["env_sets"]; sets && !sets.IsNull())
+        extension.environmentSets = readDaemonExtensionEnvironmentSets(sets, extension.name, keyPath);
+    return extension;
+}
+
+std::vector<DaemonExtensionProgram> YAMLConfigReader::readDaemonExtensionPrograms(
+    YAML::Node const& programs, std::string_view name, std::string_view keyPath) const
+{
+    auto result = std::vector<DaemonExtensionProgram> {};
+    if (!programs.IsMap())
+    {
+        errorLog()("Ignoring the 'programs' of extension '{}' of {}: expected a map from a program's name to "
+                   "its executable.",
+                   name,
+                   keyPath);
+        return result;
+    }
+    for (auto const& item: programs)
+    {
+        auto program = scalarText(item.first);
+        // A name with a separator is a path already, which no PATH search would have found by that name.
+        if (program.empty() || program.find_first_of("/\\") != std::string::npos)
+        {
+            errorLog()("Skipping a program of extension '{}' of {}: its name must be a program name, without "
+                       "a path separator.",
+                       name,
+                       keyPath);
+            continue;
+        }
+        if (std::ranges::contains(result, program, &DaemonExtensionProgram::name))
+        {
+            errorLog()(
+                "Skipping program '{}' of extension '{}' of {}: it is given twice; the first one stands.",
+                program,
+                name,
+                keyPath);
+            continue;
+        }
+        auto const text = scalarText(item.second);
+        auto const path = text.empty() ? std::filesystem::path {} : resolvedPath(text);
+        // Absolute only: a relative one would be looked up on the very PATH this setting is there to bypass.
+        if (!path.is_absolute())
+        {
+            errorLog()(
+                "Skipping program '{}' of extension '{}' of {}: its executable must be an absolute path "
+                "or start with '~/' (or '~\\' on Windows).",
+                program,
+                name,
+                keyPath);
+            continue;
+        }
+#ifdef _WIN32
+        // The host runs only an .exe for an extension (vtpty::windowsImageName, the rule it refuses by): a
+        // script such as an npm shim's tool.cmd would be refused only when the extension first runs it.
+        if (!vtpty::windowsImageName(core::pathToUtf8(path.filename())))
+            errorLog()(
+                "Program '{}' of extension '{}' of {}: '{}' is not an .exe, and Windows runs only an .exe "
+                "for an extension, so it will be refused when run. Point it at the program's .exe.",
+                program,
+                name,
+                keyPath,
+                core::pathToUtf8(path));
+#endif
+        result.push_back(
+            DaemonExtensionProgram { .name = std::move(program), .path = path.lexically_normal() });
+    }
+    return result;
+}
+
+std::vector<DaemonEnvironmentSet> YAMLConfigReader::readDaemonExtensionEnvironmentSets(
+    YAML::Node const& sets, std::string_view name, std::string_view keyPath) const
+{
+    auto result = std::vector<DaemonEnvironmentSet> {};
+    if (!sets.IsMap())
+    {
+        errorLog()("Ignoring the 'env_sets' of extension '{}' of {}: expected a map from a set's name to its "
+                   "variables.",
+                   name,
+                   keyPath);
+        return result;
+    }
+    for (auto const& item: sets)
+    {
+        auto set = scalarText(item.first);
+        if (!vtpty::isName(set))
+        {
+            errorLog()(
+                "Skipping env set '{}' of extension '{}' of {}: its name must start with a letter or digit, "
+                "then hold only letters, digits, '.', '_' or '-', and be at most 64 characters.",
+                set,
+                name,
+                keyPath);
+            continue;
+        }
+        if (std::ranges::contains(result, set, &DaemonEnvironmentSet::name))
+        {
+            errorLog()(
+                "Skipping env set '{}' of extension '{}' of {}: it is given twice; the first one stands.",
+                set,
+                name,
+                keyPath);
+            continue;
+        }
+        if (!item.second.IsMap())
+        {
+            errorLog()(
+                "Skipping env set '{}' of extension '{}' of {}: expected a map from a variable's name to "
+                "its value.",
+                set,
+                name,
+                keyPath);
+            continue;
+        }
+        auto variables = std::vector<DaemonEnvironmentVariable> {};
+        for (auto const& variable: item.second)
+        {
+            auto const variableName = scalarText(variable.first);
+            if (!vtpty::isEnvironmentVariableName(variableName))
+            {
+                errorLog()(
+                    "Skipping variable '{}' of set '{}' of extension '{}' of {}: its name must start with a "
+                    "letter or '_', then hold only letters, digits or '_'; the set is kept without it.",
+                    variableName,
+                    set,
+                    name,
+                    keyPath);
+                continue;
+            }
+            if (!variable.second.IsScalar())
+            {
+                errorLog()(
+                    "Skipping variable '{}' of set '{}' of extension '{}' of {}: its value is not a text; "
+                    "the set is kept without it.",
+                    variableName,
+                    set,
+                    name,
+                    keyPath);
+                continue;
+            }
+            if (std::ranges::contains(variables, variableName, &DaemonEnvironmentVariable::name))
+            {
+                errorLog()("Skipping variable '{}' of set '{}' of extension '{}' of {}: it is given twice; "
+                           "the first one stands.",
+                           variableName,
+                           set,
+                           name,
+                           keyPath);
+                continue;
+            }
+            variables.push_back(DaemonEnvironmentVariable { .name = variableName,
+                                                            .value = variable.second.as<std::string>() });
+        }
+        result.push_back(DaemonEnvironmentSet { .name = std::move(set), .variables = std::move(variables) });
+    }
+    return result;
+}
+
+namespace
+{
+    /// Reads a map from an extension's name to its settings into @p where, as the profile's `extensions` and
+    /// the daemon's `daemon.extensions` both are: an entry named by no text, or by a name already read, costs
+    /// only itself; a value that is no map is ignored whole.
+    /// @tparam Extension One extension's configuration, with a `name`.
+    /// @param child The `extensions` node, present.
+    /// @param keyPath Where it is, as a message names it.
+    /// @param where The extensions read; cleared first when @p child holds a map, or nothing.
+    /// @param read Reads one extension: `(name, node, keyPath)` to an optional of it.
+    template <typename Extension, typename Read>
+    void loadExtensionMap(YAML::Node const& child,
+                          std::string const& keyPath,
+                          std::vector<Extension>& where,
+                          Read const& read)
+    {
+        if (child.IsNull()) // `extensions:` with nothing under it: none.
+        {
+            where.clear();
+            return;
+        }
+        if (!child.IsMap()) // Ignored whole: what was there stays.
+        {
+            errorLog()("Ignoring {}: expected a map from an extension's name to its settings.", keyPath);
+            return;
+        }
+        where.clear();
+        for (auto const& item: child)
+        {
+            if (!item.first.IsScalar() || item.first.as<std::string>().empty())
+            {
+                errorLog()("Skipping an extension of {}: its name must be a non-empty text.", keyPath);
+                continue;
+            }
+            auto name = item.first.as<std::string>();
+            if (std::ranges::contains(where, name, &Extension::name))
+            {
+                errorLog()("Skipping extension '{}' of {}: it is declared twice; the first one stands.",
+                           name,
+                           keyPath);
+                continue;
+            }
+            if (auto extension = read(std::move(name), item.second, keyPath))
+                where.push_back(*std::move(extension));
+        }
+    }
+} // namespace
+
+void YAMLConfigReader::loadFromEntry(YAML::Node const& node,
+                                     std::string const& entry,
+                                     std::vector<DaemonExtensionConfig>& where) const
+{
+    if (auto const child = node[entry])
+        loadExtensionMap(
+            child, keyPathTo(node, entry), where, [&](auto name, auto const& value, auto const& keyPath) {
+                return readDaemonExtension(std::move(name), value, keyPath);
+            });
+}
+
 void YAMLConfigReader::loadFromEntry(YAML::Node const& node,
                                      std::string const& entry,
                                      std::vector<ExtensionConfig>& where) const
 {
-    auto const child = node[entry];
-    if (!child)
-        return;
-    if (child.IsNull()) // `extensions:` with nothing under it: none.
-    {
-        where.clear();
-        return;
-    }
-    auto const keyPath = keyPathTo(node, entry);
-    if (!child.IsMap()) // Ignored whole: what the profile inherited stays.
-    {
-        errorLog()("Ignoring {}: expected a map from an extension's name to its settings.", keyPath);
-        return;
-    }
-    where.clear();
-
-    for (auto const& item: child)
-    {
-        if (!item.first.IsScalar() || item.first.as<std::string>().empty())
-        {
-            errorLog()("Skipping an extension of {}: its name must be a non-empty text.", keyPath);
-            continue;
-        }
-
-        auto name = item.first.as<std::string>();
-        if (std::ranges::any_of(where, [&](ExtensionConfig const& known) { return known.name == name; }))
-        {
-            errorLog()(
-                "Skipping extension '{}' of {}: it is declared twice; the first one stands.", name, keyPath);
-            continue;
-        }
-
-        if (auto extension = readExtension(std::move(name), item.second, keyPath))
-            where.push_back(*std::move(extension));
-    }
+    if (auto const child = node[entry])
+        loadExtensionMap(
+            child, keyPathTo(node, entry), where, [&](auto name, auto const& value, auto const& keyPath) {
+                return readExtension(std::move(name), value, keyPath);
+            });
 }
 
 void YAMLConfigReader::loadFromEntry(YAML::Node const& node, std::string const& entry, MouseConfig& where)
@@ -4713,9 +5038,9 @@ void YAMLConfigReader::loadFromEntry(YAML::Node const& node, std::string const& 
 }
 void YAMLConfigReader::loadFromEntry(YAML::Node const& node,
                                      std::string const& entry,
-                                     vtrasterizer::BoxDrawingRenderer::ArcStyle& where)
+                                     vtrasterizer::BoxDrawingStyle::ArcStyle& where)
 {
-    using ArcStyle = vtrasterizer::BoxDrawingRenderer::ArcStyle;
+    using ArcStyle = vtrasterizer::BoxDrawingStyle::ArcStyle;
     if (auto const child = node[entry])
     {
         auto const styleName = core::toLower(child.as<std::string>());
@@ -4735,11 +5060,11 @@ void YAMLConfigReader::loadFromEntry(YAML::Node const& node,
 }
 void YAMLConfigReader::loadFromEntry(YAML::Node const& node,
                                      std::string const& entry,
-                                     vtrasterizer::BoxDrawingRenderer::GitDrawingsStyle& where)
+                                     vtrasterizer::BoxDrawingStyle::GitDrawingsStyle& where)
 {
     where = {};
-    using BranchStyle = vtrasterizer::BoxDrawingRenderer::GitDrawingsStyle::BranchStyle;
-    using MergeCommitStyle = vtrasterizer::BoxDrawingRenderer::GitDrawingsStyle::MergeCommitStyle;
+    using BranchStyle = vtrasterizer::BoxDrawingStyle::GitDrawingsStyle::BranchStyle;
+    using MergeCommitStyle = vtrasterizer::BoxDrawingStyle::GitDrawingsStyle::MergeCommitStyle;
 
     auto const parseBranchStyle = [&](std::string const& style) -> std::optional<BranchStyle> {
         auto const styleName = core::toLower(style);
@@ -4786,9 +5111,9 @@ void YAMLConfigReader::loadFromEntry(YAML::Node const& node,
 }
 void YAMLConfigReader::loadFromEntry(YAML::Node const& node,
                                      std::string const& entry,
-                                     vtrasterizer::BoxDrawingRenderer::BrailleStyle& where)
+                                     vtrasterizer::BoxDrawingStyle::BrailleStyle& where)
 {
-    using BrailleStyle = vtrasterizer::BoxDrawingRenderer::BrailleStyle;
+    using BrailleStyle = vtrasterizer::BoxDrawingStyle::BrailleStyle;
     if (auto const child = node[entry])
     {
         auto const styleName = core::toLower(child.as<std::string>());
@@ -5189,7 +5514,7 @@ namespace
         auto const value = node[key];
         if (!value)
             return fallback;
-        auto const token = value.IsScalar() ? value.as<std::string>() : std::string {};
+        auto const token = scalarText(value);
         if (auto const parsed = parse(token))
             return parsed;
         errorLog()("Invalid {} '{}' in action '{}'; ignoring the binding.",
@@ -5566,6 +5891,17 @@ std::optional<actions::Action> YAMLConfigReader::parseAction(YAML::Node const& n
             return std::nullopt;
         }
 
+        if (holds_alternative<actions::ExtensionAction>(action))
+        {
+            // Neither the extension nor its action has a default.
+            auto extension = node["extension"];
+            auto id = node["id"];
+            if (!extension || !extension.IsScalar() || !id || !id.IsScalar())
+                return std::nullopt;
+            return actions::ExtensionAction { .extension = extension.as<std::string>(),
+                                              .id = id.as<std::string>() };
+        }
+
         if (holds_alternative<actions::MoveToTab>(action))
         {
             // Both places count from 1, and neither has a default.
@@ -5606,7 +5942,7 @@ std::optional<actions::Action> YAMLConfigReader::parseAction(YAML::Node const& n
             // Exactly one of `name:` (a local daemon) and `host:` (a saved host); neither or both has no
             // meaning, so the binding is dropped. The two keys become a DaemonRef here and nowhere else.
             auto const textOf = [](YAML::Node const& key) {
-                return key && key.IsScalar() ? key.as<std::string>() : std::string {};
+                return scalarText(key);
             };
             auto name = textOf(node["name"]);
             // compat(0.9.0): a local daemon was named by `label:` before 0.9.0.
@@ -5956,7 +6292,8 @@ static std::string createForGlobal(Config const& c)
 /// @p writer. The single source of truth for profile serialization, shared by createForProfile
 /// (which wraps it in `profiles:`/name scopes) and createForSingleProfile (which emits it bare for a
 /// profiles/<name>.yml side file). Because it is a reflection walk, a newly-added profile field is
-/// serialized here automatically — there is nothing to hand-list.
+/// serialized here automatically — there is nothing to hand-list, but for a key whose documentation
+/// is all a generated contour.yml holds of it: emitProfileYaml() states those.
 /// @param writer The writer providing indentation and value formatting.
 /// @param doc The output buffer to append to.
 /// @param profile The profile to serialize.
@@ -6332,7 +6669,21 @@ std::string createString(Config const& c)
 
 std::string emitProfileYaml(TerminalProfile const& profile)
 {
-    return createForSingleProfile<YAMLConfigWriter>(profile);
+    // The keys a generated contour.yml only documents. A side file states them: left out, the default
+    // profile's values would replace the profile's own.
+    auto yaml = YAML::Emitter {};
+    yaml << YAML::BeginMap;
+    yaml << YAML::Key << "wm_class" << YAML::Value << YAML::DoubleQuoted << profile.wmClass.value();
+    yaml << YAML::Key << "tab_label" << YAML::Value << YAML::DoubleQuoted << profile.tabLabel.value();
+    if (!profile.frozenDecModes.value().empty())
+    {
+        yaml << YAML::Key << "frozen_dec_modes" << YAML::Value << YAML::BeginMap;
+        for (auto const& [mode, frozen]: profile.frozenDecModes.value())
+            yaml << YAML::Key << vtbackend::toDECModeNum(mode) << YAML::Value << frozen;
+        yaml << YAML::EndMap;
+    }
+    yaml << YAML::EndMap;
+    return std::format("{}\n{}\n", createForSingleProfile<YAMLConfigWriter>(profile), yaml.c_str());
 }
 
 std::string emitColorSchemeYaml(vtbackend::ColorPalette const& palette)

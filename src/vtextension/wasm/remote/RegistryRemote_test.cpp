@@ -77,7 +77,7 @@ struct RemoteRig
                               .lockdown = wasm::LockdownRequirement::AcceptUnsandboxed,
                               .compileCache = nullptr });
     std::shared_ptr<Engine> engine = [this] {
-        auto created = Engine::create(*backend, Limits);
+        auto created = Engine::create(*backend, World::StatusLine, Limits);
         REQUIRE(created.has_value());
         return std::move(*created);
     }();
@@ -98,7 +98,7 @@ struct RemoteRig
     [[nodiscard]] std::expected<std::unique_ptr<Instance>, ExtensionError> instantiate(
         CompiledExtension const& compiled)
     {
-        return Instance::create(*engine, compiled, services, clock, Limits);
+        return Instance::create(*engine, compiled, services, Limits);
     }
 
     /// @return The key every pane of these tests names its extension by.
@@ -110,7 +110,7 @@ struct RemoteRig
                                           .config = {},
                                           .placement = Placement::Segment,
                                           .runCommand = CommandPermission::Deny };
-        return registryKeyOf(spec, ExtensionWorld::StatusLine);
+        return registryKeyOf(spec, World::StatusLine);
     }
 };
 
@@ -315,8 +315,7 @@ TEST_CASE("RegistryRemote.oneRoundTripPerEntryPoint", "[vtextension][remote]")
                                       .config = {},
                                       .placement = Placement::Segment,
                                       .runCommand = CommandPermission::Deny };
-    auto compiled =
-        rig.registry.acquire(*rig.engine, registryKeyOf(spec, ExtensionWorld::StatusLine), spec.module);
+    auto compiled = rig.registry.acquire(*rig.engine, registryKeyOf(spec, World::StatusLine), spec.module);
     REQUIRE(compiled.has_value());
     rig.services.snapshot.now =
         std::chrono::sys_time<std::chrono::milliseconds> { std::chrono::hours { 25 } };

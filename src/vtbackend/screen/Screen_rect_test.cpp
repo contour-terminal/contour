@@ -15,7 +15,9 @@
 #include <libunicode/convert.h>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
+#include <algorithm>
 #include <charconv>
 #include <cstddef>
 #include <format>
@@ -954,6 +956,103 @@ TEST_CASE("DECCRA truncates a copy at the page's edge", "[screen]")
 
     CHECK(screen.grid().lineText(LineOffset(6)) == "QRSTUVjk");
     CHECK(screen.grid().lineText(LineOffset(7)) == "YZ6789rs");
+}
+
+namespace
+{
+
+/// Whether every wide character of @p line has all its cells, and every continuation cell its character.
+bool wideCharactersAreWhole(Line const& line)
+{
+    if (line.isBlank())
+        return true; // A blank line stores no cells.
+    auto const& storage = line.storage();
+    auto expected = 0; // continuation cells the character before still needs
+    for (auto const column: std::views::iota(size_t { 0 }, unbox<size_t>(line.size())))
+    {
+        auto const cell = ConstCellProxy(storage, column);
+        if (cell.isFlagEnabled(CellFlag::WideCharContinuation) != (expected > 0))
+            return false;
+        expected = expected > 0 ? expected - 1 : std::max(1, static_cast<int>(cell.width())) - 1;
+    }
+    return expected == 0;
+}
+
+} // namespace
+
+TEST_CASE("Erasing or overwriting half of a wide character erases all of it", "[screen]")
+{
+    struct Case
+    {
+        std::string_view name;
+        std::string_view sequence;
+        std::string_view line0;
+        std::string_view line1 = "0123456789";
+    };
+    // The columns of the first row, from 0: a, b, 漢 on 2 and 3, c, d, 字 on 6 and 7, e, f.
+    auto const testCase = GENERATE(
+        Case { .name = "EL 0", .sequence = "\033[1;4H\033[K", .line0 = "ab        " },
+        Case { .name = "EL 1", .sequence = "\033[1;3H\033[1K", .line0 = "    cd字ef" },
+        Case { .name = "ED 0", .sequence = "\033[1;4H\033[J", .line0 = "ab        ", .line1 = "          " },
+        Case { .name = "ECH, the left half", .sequence = "\033[1;3H\033[X", .line0 = "ab  cd字ef" },
+        Case { .name = "ECH, the right half", .sequence = "\033[1;4H\033[X", .line0 = "ab  cd字ef" },
+        Case { .name = "ECH, both ends cut", .sequence = "\033[1;4H\033[4X", .line0 = "ab      ef" },
+        Case { .name = "DECERA", .sequence = "\033[1;4;1;7$z", .line0 = "ab      ef" },
+        Case { .name = "DECSERA", .sequence = "\033[1;4;1;7${", .line0 = "ab      ef" },
+        Case { .name = "DECFRA", .sequence = "\033[42;1;4;1;7$x", .line0 = "ab **** ef" },
+        Case { .name = "DECCRA onto it", .sequence = "\033[2;1;2;4;1;1;4;1$v", .line0 = "ab 0123 ef" },
+        Case { .name = "DECCRA of its halves",
+               .sequence = "\033[1;4;1;7;1;2;1;1$v",
+               .line0 = "ab漢cd字ef",
+               .line1 = " cd 456789" },
+        Case { .name = "DECCRA overlapping itself",
+               .sequence = "\033[1;1;1;4;1;1;4;1$v",
+               .line0 = "ab ab漢 ef" },
+        Case { .name = "SL", .sequence = "\033[3 @", .line0 = " cd字ef   ", .line1 = "3456789   " },
+        Case { .name = "SL between margins",
+               .sequence = "\033[?69h\033[4;7s\033[ @",
+               .line0 = "ab cd   ef",
+               .line1 = "012456 789" },
+        Case { .name = "SR between margins",
+               .sequence = "\033[?69h\033[4;7s\033[ A",
+               .line0 = "ab   cd ef",
+               .line1 = "012 345789" },
+        Case { .name = "DECSEL 0", .sequence = "\033[1;4H\033[?K", .line0 = "ab        " },
+        Case { .name = "DECSEL 1", .sequence = "\033[1;3H\033[?1K", .line0 = "    cd字ef" },
+        // ISO protection routes the plain erases through the selective ones.
+        Case { .name = "EL 0 under SPA", .sequence = "\033V\033[1;4H\033[K", .line0 = "ab        " });
+    CAPTURE(testCase.name);
+
+    auto mock = MockTerm { PageSize { LineCount(2), ColumnCount(10) } };
+    auto const& grid = mock.terminal.primaryScreen().grid();
+    mock.writeToScreen("ab漢cd字ef\r\n0123456789");
+    REQUIRE(grid.lineAt(LineOffset(0)).toUtf8() == "ab漢cd字ef");
+
+    mock.writeToScreen(testCase.sequence);
+
+    CHECK(grid.lineAt(LineOffset(0)).toUtf8() == testCase.line0);
+    CHECK(grid.lineAt(LineOffset(1)).toUtf8() == testCase.line1);
+    CHECK(wideCharactersAreWhole(grid.lineAt(LineOffset(0))));
+    CHECK(wideCharactersAreWhole(grid.lineAt(LineOffset(1))));
+}
+
+TEST_CASE("DCH and ICH move the wide characters they do not cut", "[screen]")
+{
+    auto mock = MockTerm { PageSize { LineCount(1), ColumnCount(10) } };
+    auto const& line = mock.terminal.primaryScreen().grid().lineAt(LineOffset(0));
+    mock.writeToScreen("ab漢cd字ef\033[1;1H");
+
+    SECTION("DCH")
+    {
+        mock.writeToScreen("\033[P");
+        CHECK(line.toUtf8() == "b漢cd字ef ");
+    }
+    SECTION("ICH")
+    {
+        mock.writeToScreen("\033[@");
+        CHECK(line.toUtf8() == " ab漢cd字e");
+    }
+    CHECK(wideCharactersAreWhole(line));
 }
 
 // NOLINTEND(misc-const-correctness,readability-function-cognitive-complexity)

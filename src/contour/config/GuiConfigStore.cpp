@@ -3,6 +3,8 @@
 #include <contour/config/Config.hpp>
 #include <contour/config/GuiConfigStore.hpp>
 
+#include <vtpty/DurableWrite.hpp>
+
 #include <core/Utf8Path.hpp>
 
 #include <algorithm>
@@ -40,12 +42,18 @@ namespace
                                                  == index;
                                       }),
                   "SideFileLocations is indexed by SideFileKind");
+    static_assert(SideFileLocations.size() == SideFileKindCount, "every SideFileKind needs a location");
 
     [[nodiscard]] SideFileLocation const& locationOf(SideFileKind kind)
     {
         return SideFileLocations.at(static_cast<size_t>(kind));
     }
 } // namespace
+
+std::filesystem::path sideFileDirectoryOf(SideFileKind kind)
+{
+    return std::filesystem::path { locationOf(kind).directory };
+}
 
 SideFile guiSettingsFile()
 {
@@ -226,7 +234,7 @@ std::expected<void, std::string> FileGuiConfigStore::write(SideFile const& file,
 {
     if (auto const valid = checkSideFile(file); !valid)
         return valid;
-    return writeFileDurably(_fileSystem, _configDir / relativePathOf(file), bytes);
+    return vtpty::writeFileDurably(_fileSystem, _configDir / relativePathOf(file), bytes);
 }
 
 std::expected<void, std::string> FileGuiConfigStore::remove(SideFile const& file)

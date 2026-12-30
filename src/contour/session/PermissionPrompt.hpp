@@ -59,6 +59,8 @@ enum class RememberedIn : uint8_t
     /// Whoever asked, who is handed the answer's memory with it: the answer must outlive the session, as a
     /// switch tears the session down.
     Asker,
+    /// Nowhere: asked every time, and the prompt offers no such answer.
+    Nowhere,
 };
 
 /// What each guarded role's prompt offers, and which setting of the configuration answers it.
@@ -118,6 +120,13 @@ inline constexpr auto GuardedRoleRows = std::array {
                      .allowText = "Switch",
                      .defaultDecision = PermissionDecision::Deny,
                      .remembered = RememberedIn::Asker },
+    // Asked every time: any program's output can link to any program, under a text of its choosing.
+    GuardedRoleRow { .role = GuardedRole::RunLinkedProgram,
+                     .setting = nullptr,
+                     .denyText = "Cancel",
+                     .allowText = "Run",
+                     .defaultDecision = PermissionDecision::Deny,
+                     .remembered = RememberedIn::Nowhere },
 };
 
 static_assert(
@@ -128,7 +137,7 @@ static_assert(
         return true;
     }(),
     "GuardedRoleRows must list every guarded role in enumerator order");
-static_assert(GuardedRoleRows.size() == std::to_underlying(GuardedRole::SwitchWindow) + 1U,
+static_assert(GuardedRoleRows.size() == std::to_underlying(GuardedRole::RunLinkedProgram) + 1U,
               "GuardedRoleRows must have a row for every guarded role");
 
 /// The row of @p role.
@@ -172,6 +181,11 @@ inline constexpr std::string_view SessionRememberText = "Don't ask again in this
 /// The prompt asking whether a command runs again.
 /// @param displayedCommandLine The command line, already made safe to show.
 [[nodiscard]] PermissionPrompt rerunPrompt(std::string_view displayedCommandLine);
+
+/// The prompt asking whether the program a link names runs. It offers no box to remember the answer by: it
+/// would let the next link run another program unasked.
+/// @param path The program's path, as the link names it (made safe here).
+[[nodiscard]] PermissionPrompt runLinkedProgramPrompt(std::string_view path);
 
 /// How a daemon is named to the user, in a switch's prompt or in a notice about one: "the daemon “admin”",
 /// "the host “home”". The name is program-supplied as often as not, so it is made safe and cut first.
@@ -241,9 +255,14 @@ inline constexpr auto RepresentedAllowHold = std::chrono::milliseconds { 500 };
 /// (RepresentedAllowHold).
 inline constexpr auto AllowHeldKey = std::string_view { "allowHeld" };
 
-/// @p prompt as QML reads it (TerminalSession::pendingPermission()): `id`, `title`, `lines` (`{text, weight,
-/// style}`), `denyText`, `allowText`, `rememberText`, `rememberScope`, `initialMemory`, `defaultDecision` and
-/// `allowOnce`, every enum as its underlying int.
+/// @p line as QML reads it, every enum as its underlying int: what each entry of a prompt's `lines` is.
+/// @param line One line of a prompt's detail.
+/// @return `{text, weight, style}`.
+[[nodiscard]] QVariantMap promptLineMap(PromptLine const& line);
+
+/// @p prompt as QML reads it (TerminalSession::pendingPermission()): `id`, `title`, `lines`
+/// (promptLineMap()), `denyText`, `allowText`, `rememberText`, `rememberScope`, `initialMemory`,
+/// `defaultDecision` and `allowOnce`, every enum as its underlying int.
 /// @param prompt The question.
 /// @param questionId The id an answer to it names.
 /// @return The map.

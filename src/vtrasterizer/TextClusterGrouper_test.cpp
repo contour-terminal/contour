@@ -203,6 +203,31 @@ static ostream& operator<<(std::ostream& os, TextClusterGroup const& group)
 } // namespace std
 // }}}
 
+TEST_CASE("TextClusterGrouper.forceGroupStart: closes the group that is still open")
+{
+    // What TextRenderer does for the first cell of scaled text (OSC 66) that follows ordinary text.
+    auto recorder = EventRecorder {};
+    auto grouper = TextClusterGrouper { recorder };
+    auto constexpr Color = 0x102030_rgb;
+    auto const cellAt = [](int column) {
+        return CellLocation { .line = LineOffset(0), .column = ColumnOffset(column) };
+    };
+
+    grouper.beginFrame();
+    grouper.renderCell(cellAt(0), U"a", 1, Color, TextStyle::Regular, {});
+    grouper.forceGroupStart();
+    grouper.renderCell(cellAt(1), U"H", 1, Color, TextStyle::Regular, {});
+    grouper.endFrame();
+
+    REQUIRE(recorder.events.size() == 2);
+    auto const& before = std::get<TextClusterGroup>(recorder.events[0]);
+    auto const& after = std::get<TextClusterGroup>(recorder.events[1]);
+    CHECK(before.codepoints == U"a");
+    CHECK(before.initialPenPosition == cellAt(0));
+    CHECK(after.codepoints == U"H");
+    CHECK(after.initialPenPosition == cellAt(1));
+}
+
 TEST_CASE("TextClusterGrouper.renderLine")
 {
     // Here, we want to make sure that the text grouping does not
@@ -234,6 +259,22 @@ TEST_CASE("TextClusterGrouper.renderLine")
     CHECK(clusterGroup2.initialPenPosition == CellLocation { LineOffset(0), ColumnOffset(7) });
     CHECK(clusterGroup2.style == TextStyle::Regular);
     CHECK(clusterGroup2.color == RGBColor { 0xF0, 0x80, 0x40 });
+}
+
+TEST_CASE("TextClusterGrouper routes unassigned legacy computing codepoints to font shaping",
+          "[legacy-computing]")
+{
+    auto recorder = EventRecorder {};
+    auto grouper = TextClusterGrouper(recorder);
+
+    grouper.beginFrame();
+    grouper.renderLine(
+        U"\U0001CCFD", LineOffset(0), RGBColor { 0xF0, 0x80, 0x40 }, TextStyle::Regular, LineFlag::None);
+    grouper.endFrame();
+
+    REQUIRE(recorder.events.size() == 1);
+    REQUIRE(std::holds_alternative<TextClusterGroup>(recorder.events.front()));
+    CHECK(std::get<TextClusterGroup>(recorder.events.front()).codepoints == U"\U0001CCFD");
 }
 
 TEST_CASE("TextClusterGrouper.renderLine.DoubleWhitespace")

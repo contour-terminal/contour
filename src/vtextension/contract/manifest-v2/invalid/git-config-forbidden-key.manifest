@@ -1,0 +1,6 @@
+# A git configuration key that runs a program is refused, whatever its value.
+name = environment
+version = 2
+command-env GIT_CONFIG_COUNT = 1
+command-env GIT_CONFIG_KEY_0 = core.sshCommand
+command-env GIT_CONFIG_VALUE_0 = ssh

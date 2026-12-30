@@ -100,7 +100,7 @@ struct RegistryFixture
     FakeWasmBackend fake;
     core::platform::ManualClock clock {};
     std::shared_ptr<Engine> engine = [this] {
-        auto created = Engine::create(fake, Limits);
+        auto created = Engine::create(fake, World::StatusLine, Limits);
         REQUIRE(created.has_value());
         return std::move(*created);
     }();
@@ -110,9 +110,8 @@ struct RegistryFixture
     [[nodiscard]] std::shared_ptr<CompiledExtension> acquire(ConfigMap config = {})
     {
         auto const spec = minimalSpec(std::move(config));
-        auto compiled = registry.acquire(*engine,
-                                         registryKeyOf(spec, ExtensionWorld::StatusLine),
-                                         toModule(vtextension::testing::MinimalModule));
+        auto compiled = registry.acquire(
+            *engine, registryKeyOf(spec, World::StatusLine), toModule(vtextension::testing::MinimalModule));
         REQUIRE(compiled.has_value());
         return std::move(*compiled);
     }
@@ -208,29 +207,27 @@ TEST_CASE("ExtensionRegistry.differentConfigGetsItsOwnEntry", "[vtextension][reg
 
 TEST_CASE("ExtensionRegistry.keyOfConfigIgnoresItsOrder", "[vtextension][registry]")
 {
-    auto const forward =
-        registryKeyOf(minimalSpec({ { "a", "1" }, { "b", "2" } }), ExtensionWorld::StatusLine);
-    auto const backward =
-        registryKeyOf(minimalSpec({ { "b", "2" }, { "a", "1" } }), ExtensionWorld::StatusLine);
+    auto const forward = registryKeyOf(minimalSpec({ { "a", "1" }, { "b", "2" } }), World::StatusLine);
+    auto const backward = registryKeyOf(minimalSpec({ { "b", "2" }, { "a", "1" } }), World::StatusLine);
     CHECK(forward == backward);
     CHECK(forward.configDigest.size() == 64);
     CHECK(forward.moduleDigest.size() == 64);
 
     // A field's bytes cannot slide into its neighbour's: each is length-prefixed.
-    auto const joined = registryKeyOf(minimalSpec({ { "ab", "" } }), ExtensionWorld::StatusLine);
-    auto const split = registryKeyOf(minimalSpec({ { "a", "b" } }), ExtensionWorld::StatusLine);
+    auto const joined = registryKeyOf(minimalSpec({ { "ab", "" } }), World::StatusLine);
+    auto const split = registryKeyOf(minimalSpec({ { "a", "b" } }), World::StatusLine);
     CHECK(joined.configDigest != split.configDigest);
 
     auto allowed = minimalSpec({});
     allowed.runCommand = CommandPermission::Allow;
-    CHECK(registryKeyOf(allowed, ExtensionWorld::StatusLine).configDigest
-          != registryKeyOf(minimalSpec({}), ExtensionWorld::StatusLine).configDigest);
+    CHECK(registryKeyOf(allowed, World::StatusLine).configDigest
+          != registryKeyOf(minimalSpec({}), World::StatusLine).configDigest);
 
     // The module's identity names no module bytes: a changed module under it reaches the same host.
     auto changed = minimalSpec({});
     changed.module = minimalModuleVariant();
-    auto const changedKey = registryKeyOf(changed, ExtensionWorld::StatusLine);
-    auto const unchangedKey = registryKeyOf(minimalSpec({}), ExtensionWorld::StatusLine);
+    auto const changedKey = registryKeyOf(changed, World::StatusLine);
+    auto const unchangedKey = registryKeyOf(minimalSpec({}), World::StatusLine);
     CHECK(changedKey.moduleDigest != unchangedKey.moduleDigest);
     CHECK(moduleIdentityOf(changedKey) == moduleIdentityOf(unchangedKey));
 }
@@ -240,12 +237,11 @@ TEST_CASE("ExtensionRegistry.anEntryIsPerEngine", "[vtextension][registry]")
     // An entry loaded on another engine is one this engine cannot run.
     auto fixture = RegistryFixture {};
     auto const first = fixture.acquire();
-    auto other = Engine::create(fixture.fake, Limits);
+    auto other = Engine::create(fixture.fake, World::StatusLine, Limits);
     REQUIRE(other.has_value());
     auto const spec = minimalSpec({});
-    auto const second = fixture.registry.acquire(**other,
-                                                 registryKeyOf(spec, ExtensionWorld::StatusLine),
-                                                 toModule(vtextension::testing::MinimalModule));
+    auto const second = fixture.registry.acquire(
+        **other, registryKeyOf(spec, World::StatusLine), toModule(vtextension::testing::MinimalModule));
     REQUIRE(second.has_value());
     CHECK(&(*second)->engine() == other->get());
     CHECK(*second != first);
@@ -258,7 +254,7 @@ TEST_CASE("ExtensionRegistry.aFailedLoadLeavesNoEntry", "[vtextension][registry]
     fixture.fake.loadFailure = ExtensionError::InvalidComponent;
     auto const spec = minimalSpec({});
     auto const failed = fixture.registry.acquire(*fixture.engine,
-                                                 registryKeyOf(spec, ExtensionWorld::StatusLine),
+                                                 registryKeyOf(spec, World::StatusLine),
                                                  toModule(vtextension::testing::MinimalModule));
     CHECK(failed.error() == ExtensionError::InvalidComponent);
     CHECK(fixture.registry.liveEntries() == 0);
@@ -276,7 +272,7 @@ namespace
 {
     auto const spec = minimalSpec({});
     auto const acquired = fixture.registry.acquire(*fixture.engine,
-                                                   registryKeyOf(spec, ExtensionWorld::StatusLine),
+                                                   registryKeyOf(spec, World::StatusLine),
                                                    toModule(vtextension::testing::MinimalModule));
     return acquired ? std::nullopt : std::optional { acquired.error() };
 }
@@ -355,7 +351,7 @@ TEST_CASE("Instance.anOpenBreakerRefusesBeforeInstantiating", "[vtextension][reg
         compiled->recordHostFault(*admission);
     }
     auto services = vtextension::testing::FakeHostServices {};
-    auto const instance = Instance::create(*fixture.engine, *compiled, services, fixture.clock, Limits);
+    auto const instance = Instance::create(*fixture.engine, *compiled, services, Limits);
     CHECK(instance.error() == ExtensionError::HostUnavailable);
     CHECK(fixture.fake.lastInstance == nullptr);
 }
@@ -369,8 +365,8 @@ TEST_CASE("Instance.reportsItsHostsDeathOnce", "[vtextension][registry]")
     };
     auto const compiled = fixture.acquire();
     auto services = vtextension::testing::FakeHostServices {};
-    auto const first = Instance::create(*fixture.engine, *compiled, services, fixture.clock, Limits);
-    auto const second = Instance::create(*fixture.engine, *compiled, services, fixture.clock, Limits);
+    auto const first = Instance::create(*fixture.engine, *compiled, services, Limits);
+    auto const second = Instance::create(*fixture.engine, *compiled, services, Limits);
     REQUIRE(first.has_value());
     REQUIRE(second.has_value());
 
@@ -383,7 +379,7 @@ TEST_CASE("Instance.reportsItsHostsDeathOnce", "[vtextension][registry]")
     CHECK(compiled->breaker()->faultCount() == 1);
 
     // A pane admitted after it counts the next one.
-    auto const third = Instance::create(*fixture.engine, *compiled, services, fixture.clock, Limits);
+    auto const third = Instance::create(*fixture.engine, *compiled, services, Limits);
     REQUIRE(third.has_value());
     CHECK((*third)->render({}).error() == ExtensionError::HostUnavailable);
     CHECK(compiled->breaker()->faultCount() == 2);
@@ -399,7 +395,7 @@ TEST_CASE("Instance.aTrapIsNoHostDeath", "[vtextension][registry]")
     };
     auto const compiled = fixture.acquire();
     auto services = vtextension::testing::FakeHostServices {};
-    auto const instance = Instance::create(*fixture.engine, *compiled, services, fixture.clock, Limits);
+    auto const instance = Instance::create(*fixture.engine, *compiled, services, Limits);
     REQUIRE(instance.has_value());
     CHECK((*instance)->render({}).error() == ExtensionError::Trapped);
     CHECK(compiled->breaker()->faultCount() == 0);
@@ -414,7 +410,7 @@ struct RebuildFixture
     vtextension::testing::RunnerHarness harness;
     FakeWasmBackend fake;
     vtextension::testing::ManualScheduler scheduler { fake };
-    EngineProvider engines { fake, Limits };
+    EngineProvider engines { fake, World::StatusLine, Limits };
     core::platform::ManualClock clock {};
     ExtensionRegistry registry { clock, Limits };
     core::async::testing::ManualExecutor builds;
@@ -512,10 +508,8 @@ TEST_CASE("ExtensionRuntime.configurationReloadedResetsEveryBreaker", "[vtextens
     auto const engine = runtime.sessionServices().engines.acquire();
     REQUIRE(engine.has_value());
     auto const spec = minimalSpec({});
-    auto const compiled =
-        runtime.sessionServices().registry.acquire(**engine,
-                                                   registryKeyOf(spec, ExtensionWorld::StatusLine),
-                                                   toModule(vtextension::testing::MinimalModule));
+    auto const compiled = runtime.sessionServices().registry.acquire(
+        **engine, registryKeyOf(spec, World::StatusLine), toModule(vtextension::testing::MinimalModule));
     REQUIRE(compiled.has_value());
     for ([[maybe_unused]] auto const fault: std::views::iota(0, 3))
     {
@@ -541,10 +535,10 @@ TEST_CASE("registry drop races instantiate", "[vtextension][registry][threading]
         auto dropper = std::jthread { [&first] { first.reset(); } };
         auto const spec = minimalSpec({});
         auto const second = fixture.registry.acquire(*fixture.engine,
-                                                     registryKeyOf(spec, ExtensionWorld::StatusLine),
+                                                     registryKeyOf(spec, World::StatusLine),
                                                      toModule(vtextension::testing::MinimalModule));
         REQUIRE(second);
-        auto const instance = Instance::create(*fixture.engine, **second, services, fixture.clock, Limits);
+        auto const instance = Instance::create(*fixture.engine, **second, services, Limits);
         CHECK(instance);
         dropper.join();
         CHECK(fixture.registry.liveEntries() <= 1);
@@ -563,7 +557,7 @@ TEST_CASE("ExtensionRegistry.concurrentAcquiresLoadOnce", "[vtextension][registr
             threads.emplace_back([&fixture, &results, index] {
                 auto const spec = minimalSpec({});
                 auto compiled = fixture.registry.acquire(*fixture.engine,
-                                                         registryKeyOf(spec, ExtensionWorld::StatusLine),
+                                                         registryKeyOf(spec, World::StatusLine),
                                                          toModule(vtextension::testing::MinimalModule));
                 if (compiled)
                     results[static_cast<std::size_t>(index)] = std::move(*compiled);
@@ -642,7 +636,7 @@ struct SharedLoad
     auto const acquire = [&fixture] {
         auto const spec = minimalSpec({});
         return fixture.registry.acquire(*fixture.engine,
-                                        registryKeyOf(spec, ExtensionWorld::StatusLine),
+                                        registryKeyOf(spec, World::StatusLine),
                                         toModule(vtextension::testing::MinimalModule));
     };
 

@@ -155,6 +155,34 @@ namespace
         return layout;
     }
 
+    /// The tabs of @p workspace that a daemon-scoped extension draws, each with who draws it: a tab is served
+    /// when one of its panes' sessions is.
+    /// @param workspace The workspace.
+    /// @param host Where each session says who draws it.
+    [[nodiscard]] std::vector<proto::WireServedTab> servedTabsOf(vtworkspace::Workspace& workspace,
+                                                                 SessionHost const& host)
+    {
+        auto served = std::vector<proto::WireServedTab> {};
+        for (auto const tabIndex: std::views::iota(0, workspace.tabCount()))
+        {
+            auto const* tab = workspace.tabAt(tabIndex);
+            if (tab == nullptr)
+                continue;
+            auto const sessions = tab->leafSessions();
+            for (auto const session: sessions)
+                if (auto const* by = host.servedBy(session))
+                {
+                    served.push_back(proto::WireServedTab {
+                        .tabId = tab->id().value,
+                        .mark = proto::WireServedMark { .extension = by->extension,
+                                                        .title = by->title,
+                                                        .moduleDigest = by->moduleDigest } });
+                    break;
+                }
+        }
+        return served;
+    }
+
     /// Whether a record went into a frame or would have overspent its budget.
     enum class RecordFit : uint8_t
     {
@@ -412,6 +440,7 @@ NativeSession::~NativeSession()
 {
     _upgradeLink->session = nullptr;
     _host.noteClientDetached(this, _detachKind);
+    _host.forgetActionOrigin(_id);
     // Beside the count it mirrors, so that the event and connectedClients() never disagree; only for a
     // connection that was told attached.
     if (_phase == ConnectionPhase::Viewing)
@@ -447,9 +476,9 @@ void NativeSession::send(uint64_t serial, proto::DecodedPdu const& pdu, uint64_t
         // lets the drain — which is spawned onto the loop, not resumed inline — empty the queue
         // between frames. An attach that walked every pane pushing whole grids therefore had to
         // fit its entire payload under the bound at once, and two scrollback-heavy panes did not.
-        // Snapshots now go through @ref streamSnapshots, which waits for room before every piece,
-        // so the only producer left on this path is the incremental one, whose frames are small
-        // by construction.
+        // Snapshots now go through @ref streamSnapshots and pictures through @ref sendImages, which wait
+        // for room before every piece, so the only producer left on this path is the incremental one,
+        // whose frames are small by construction.
         errorLog()("{}: {}; disconnecting", _id, _writer.describeRefusal());
         _closed = true;
         // The queue closes _connection too. A close resumes a parked read at once, which can end
@@ -1047,6 +1076,124 @@ void NativeSession::sessionPermissionRequested(SessionId session, proto::Permiss
     send(0, proto::DecodedPdu { request });
 }
 
+ConsentDelivery NativeSession::daemonExtensionRequested(proto::ExtensionPermissionRequest const& request,
+                                                        ConsentOffer offer)
+{
+    if (!asksDaemonConsent() || _closed)
+        return ConsentDelivery::NotSent;
+    auto const sent = std::ranges::any_of(_consentTickets, [&](ConsentTicket const& ticket) {
+        return ticket.names(request.name, request.grantDigest);
+    });
+    if (sent && offer == ConsentOffer::IfNotSent)
+        return ConsentDelivery::NotSent;
+    if (!sent)
+        _consentTickets.push_back(ConsentTicket { request.name, request.grantDigest });
+    send(0, proto::DecodedPdu { request });
+    return ConsentDelivery::Sent;
+}
+
+void NativeSession::daemonExtensionSettled(proto::ExtensionPermissionSettled const& settled)
+{
+    auto const dropped = std::erase_if(_consentTickets, [&](ConsentTicket const& ticket) {
+        return ticket.names(settled.name, settled.grantDigest);
+    });
+    if (dropped != 0 && !_closed)
+        send(0, proto::DecodedPdu { settled });
+}
+
+void NativeSession::extensionPresenceChanged(proto::ExtensionPresence const& presence)
+{
+    if (showsExtensionPresence() && !_closed)
+        send(0, proto::DecodedPdu { presence });
+}
+
+void NativeSession::revealPane(SessionId session)
+{
+    if (showsExtensionPresence() && !_closed)
+        send(0, proto::DecodedPdu { proto::RevealPane { .session = session.value } });
+}
+
+LinkOpening NativeSession::linkOpening() const noexcept
+{
+    return _negotiated.has_value() && _negotiated->shared.contains(proto::Capability::UrlOpen)
+               ? LinkOpening::Able
+               : LinkOpening::Unable;
+}
+
+void NativeSession::openUrl(std::string_view url)
+{
+    if (linkOpening() == LinkOpening::Able && !_closed)
+        send(0, proto::DecodedPdu { proto::OpenUrl { .url = std::string(url) } });
+}
+
+void NativeSession::invokeExtensionAction(proto::InvokeExtensionAction const& invoke)
+{
+    if (!showsExtensionPresence())
+    {
+        sessionLog()("{}: dropping an extension invocation from a client without a palette for it", _id);
+        return;
+    }
+    if (_host.invokeExtensionAction(_id, invoke.extension, invoke.action) != InvocationEffect::AskAgain)
+        return;
+    // Asked again here only: the invoking window. One that did not prove the consent key is sent nothing.
+    for (auto const& request: _host.pendingDaemonExtensionRequests())
+        if (request.name == invoke.extension)
+            std::ignore = daemonExtensionRequested(request, ConsentOffer::Again);
+}
+
+void NativeSession::acceptConsentProof(proto::ConsentProof const& proof)
+{
+    auto const& gate = _services.handshake.consent;
+    // One proof per connection, against the nonce of its own hello: a second, or one nobody asked for, counts
+    // for nothing. Not an error a peer can fill the log with: a debug line, as any ignored PDU.
+    if (!gate || !_consentNonce || _consentStanding != ConsentStanding::Unproven)
+    {
+        connectionLog()("{}: ignoring a consent proof nothing asked for", _id);
+        return;
+    }
+    auto const context = ConsentContext { .daemonInstance = _host.instance(), .socket = gate->socket };
+    if (checkConsentProof(gate->key, context, *_consentNonce, proof.mac) != ConsentProofCheck::Proven)
+    {
+        _consentStanding = ConsentStanding::Refused;
+        errorLog()(
+            "{}: refusing a wrong consent proof: this connection is asked no daemon extension's question",
+            _id);
+        return;
+    }
+    _consentStanding = ConsentStanding::Proven;
+    connectionLog()("{}: proved the consent key: asked the daemon extensions' questions", _id);
+    for (auto const& request: _host.pendingDaemonExtensionRequests())
+        std::ignore = daemonExtensionRequested(request, ConsentOffer::IfNotSent);
+}
+
+void NativeSession::answerDaemonExtension(proto::ExtensionPermissionReply const& reply)
+{
+    // Only a window may grant: a connection that cannot show the question, or was never sent it, records
+    // nothing, whatever it names.
+    if (!asksDaemonConsent())
+    {
+        errorLog()("{}: ignoring a daemon extension reply from a client that cannot be asked", _id);
+        return;
+    }
+    auto const ticket = std::ranges::find_if(_consentTickets, [&](ConsentTicket const& held) {
+        return held.names(reply.name, reply.grantDigest);
+    });
+    if (ticket == _consentTickets.end())
+    {
+        errorLog()("{}: ignoring a daemon extension reply to a question it was not sent", _id);
+        return;
+    }
+    auto const answer = grantStateOf(reply.grantState);
+    if (!answer || *answer == GrantState::Pending)
+    {
+        errorLog()("{}: ignoring a daemon extension reply with answer {}", _id, reply.grantState);
+        return;
+    }
+    auto spent = std::move(*ticket);
+    _consentTickets.erase(ticket);
+    _host.answerDaemonExtension(std::move(spent), *answer);
+}
+
 void NativeSession::emitSessionEvent(proto::SessionEventPdu const& event)
 {
     if (_phase != ConnectionPhase::Viewing || _closed)
@@ -1085,7 +1232,10 @@ void NativeSession::sendWorkspaceLayout(vtworkspace::Workspace& workspace)
     // Asked before the layout goes out, and streamed after it: the client has the pane by then.
     if (workspace.id().value == _selectedWorkspace)
         requestArrivedSnapshots(workspace);
-    sendLayout(serializeLayout(workspace, _host.objects(), controlSpelling()));
+    auto layout = serializeLayout(workspace, _host.objects(), controlSpelling());
+    if (showsExtensionPresence())
+        layout.served = servedTabsOf(workspace, _host);
+    sendLayout(std::move(layout));
     announceWorkspaceMeta(workspace);
 }
 
@@ -1093,6 +1243,10 @@ void NativeSession::sendLayout(proto::LayoutState layout)
 {
     if (_negotiated.has_value() && _negotiated->shared.contains(proto::Capability::TabEditAcks))
         layout.servedEdit = _servedEdit;
+    // The served tabs follow the served edit: a window that marks them shares TabEditAcks too, which
+    // ExtensionPresence requires (proto::CapabilityRequirementTable); any other window is sent no list.
+    if (!showsExtensionPresence())
+        layout.served.clear();
     send(0, proto::DecodedPdu { std::move(layout) });
 }
 
@@ -1209,6 +1363,7 @@ void NativeSession::refreshSelection()
     {
         _selectedWorkspace = 0;
         _selectedTabs = SelectedTabs::NeverHeld;
+        _host.noteSelected(*this);
         forgetUnmirroredSessions();
         announcePanes();
         return;
@@ -2153,6 +2308,55 @@ core::async::Task<void> NativeSession::streamSnapshots(SpawnedFlowClaim claim)
     }
 }
 
+core::async::Task<void> NativeSession::sendImages(SpawnedFlowClaim claim)
+{
+    // Given back as the body ends, for the reason streamSnapshots gives its claim back so.
+    auto const held = std::move(claim);
+    while (!_imageRequests.empty() && !_closed)
+    {
+        auto const request = _imageRequests.front();
+        _imageRequests.pop_front();
+        // One picture may be larger than the send queue's bound, which takes a frame of any size only while
+        // nothing else waits, and nothing after it until it is on its way out. So each has the queue to
+        // itself: a screen of two pictures asks for both at once, and that is no client too slow to read.
+        co_await core::net::pollUntil(&_loop, [this] {
+            return _closed || _writer.failure().has_value() || _writer.queuedBytes() == 0;
+        });
+        if (!_closed)
+            sendImage(request);
+    }
+}
+
+std::shared_ptr<vtbackend::Image const> NativeSession::requestedImage(proto::FetchImage const& fetch) const
+{
+    // Image ids are per-session ImagePool counters (each starts at 1), so the
+    // SAME numeric id names different images in different sessions. The lookup
+    // must be scoped to the session the requested cell belongs to — scanning
+    // every followed session and returning the first match paints the wrong
+    // picture whenever two sessions minted the same id.
+    auto* terminal = _host.terminal(SessionId { fetch.session });
+    return terminal != nullptr ? terminal->imagePool().findImageById(vtbackend::ImageId { fetch.imageId })
+                               : nullptr;
+}
+
+void NativeSession::sendImage(ImageRequest const& request)
+{
+    auto const image = requestedImage(request.fetch);
+    if (!image)
+    {
+        send(request.serial, proto::DecodedPdu { proto::ImageGone { .imageId = request.fetch.imageId } });
+        return;
+    }
+    auto data = proto::ImageData {};
+    data.imageId = request.fetch.imageId;
+    data.format = std::to_underlying(image->format());
+    data.width = unbox<uint32_t>(image->width());
+    data.height = unbox<uint32_t>(image->height());
+    data.data.assign(reinterpret_cast<std::byte const*>(image->data().data()),
+                     reinterpret_cast<std::byte const*>(image->data().data() + image->data().size()));
+    send(request.serial, proto::DecodedPdu { std::move(data) });
+}
+
 core::async::Task<void> NativeSession::sendSnapshotPieces(proto::Delta delta, SessionId session)
 {
     // The rows are the only part of a snapshot that grows without bound; everything else is one
@@ -2333,27 +2537,16 @@ void NativeSession::handlePdu(proto::DecodedFrame const& frame)
     }
     if (auto const* fetch = std::get_if<proto::FetchImage>(&frame.pdu))
     {
-        // Image ids are per-session ImagePool counters (each starts at 1), so the
-        // SAME numeric id names different images in different sessions. The lookup
-        // must be scoped to the session the requested cell belongs to — scanning
-        // every followed session and returning the first match paints the wrong
-        // picture whenever two sessions minted the same id.
-        auto* terminal = _host.terminal(SessionId { fetch->session });
-        if (terminal != nullptr)
-            if (auto const image = terminal->imagePool().findImageById(vtbackend::ImageId { fetch->imageId }))
-            {
-                auto data = proto::ImageData {};
-                data.imageId = fetch->imageId;
-                data.format = std::to_underlying(image->format());
-                data.width = unbox<uint32_t>(image->width());
-                data.height = unbox<uint32_t>(image->height());
-                data.data.assign(
-                    reinterpret_cast<std::byte const*>(image->data().data()),
-                    reinterpret_cast<std::byte const*>(image->data().data() + image->data().size()));
-                send(frame.serial, proto::DecodedPdu { data });
-                return;
-            }
-        send(frame.serial, proto::DecodedPdu { proto::ImageGone { .imageId = fetch->imageId } });
+        auto const request = ImageRequest { .serial = frame.serial, .fetch = *fetch };
+        if (!requestedImage(*fetch))
+        {
+            sendImage(request); // small, so nothing to wait for
+            return;
+        }
+        _imageRequests.push_back(request);
+        // Claimed before the spawn, for the reason requestSnapshot claims the streamer before its own.
+        if (_imageSender == ImageSender::Idle)
+            _loop.spawn(sendImages(claimImageSender()));
         return;
     }
     // Layout-authoring verbs (F2): route to the model. The resulting ModelEvents
@@ -2381,10 +2574,14 @@ void NativeSession::handlePdu(proto::DecodedFrame const& frame)
             leaf != nullptr)
         {
             model.setActivePane(tab->id(), leaf->id());
-            _host.splitActivePane(tab->id(),
-                                  static_cast<vtworkspace::SplitState>(split->orientation),
-                                  proto::fromWireRatio(split->ratio),
-                                  spawnRequest(split->profileName, SessionId { split->session }));
+            // The protocol has no refusal for a split: one that fails pushes no layout, and is logged.
+            if (auto const created =
+                    _host.splitActivePane(tab->id(),
+                                          static_cast<vtworkspace::SplitState>(split->orientation),
+                                          proto::fromWireRatio(split->ratio),
+                                          spawnRequest(split->profileName, SessionId { split->session }));
+                !created)
+                errorLog()("{}: ignoring {}: {}", _id, proto::describe(frame.pdu), describe(created.error()));
         }
         return;
     }
@@ -2436,6 +2633,21 @@ void NativeSession::handlePdu(proto::DecodedFrame const& frame)
         _host.closeSession(vtworkspace::SessionId { close->session });
         return;
     }
+    if (auto const* reply = std::get_if<proto::ExtensionPermissionReply>(&frame.pdu))
+    {
+        answerDaemonExtension(*reply);
+        return;
+    }
+    if (auto const* proof = std::get_if<proto::ConsentProof>(&frame.pdu))
+    {
+        acceptConsentProof(*proof);
+        return;
+    }
+    if (auto const* invoke = std::get_if<proto::InvokeExtensionAction>(&frame.pdu))
+    {
+        invokeExtensionAction(*invoke);
+        return;
+    }
     if (auto const* reply = std::get_if<proto::PermissionReply>(&frame.pdu))
     {
         // Read, never cast: a byte no answer has records nothing, and leaves the question open.
@@ -2480,7 +2692,7 @@ NativeSession::TabVerb NativeSession::serveTabVerb(proto::DecodedFrame const& fr
         }
         // Applied to the model, so the layout push that reaches every client, this one included, is the
         // answer: the dragged tab's sessions move into the target tab and none is spawned or closed.
-        if (auto const merged = applyTabMerge(_host.model(), *merge); !merged)
+        if (auto const merged = _host.mergeTabIntoSplit(*merge); !merged)
         {
             errorLog()("{}: ignoring {}: {}", _id, proto::describe(frame.pdu), describe(merged.error()));
             // Said, so the user whose drop did nothing is told: no layout push follows a refusal.
@@ -2503,13 +2715,16 @@ NativeSession::TabVerb NativeSession::serveTabVerb(proto::DecodedFrame const& fr
         // open names this request, so the client can tell its move landed.
         _servingMove = frame.serial;
         auto const moved =
-            applyMoveNode(_host.model(),
-                          *move,
-                          MoveWorkspaceHooks { .create = [this] { return _host.createEmptyWorkspace().id(); },
-                                               .discard =
-                                                   [this](vtworkspace::WorkspaceId workspace) {
-                                                       _host.discardWorkspace(workspace);
-                                                   } });
+            readMoveNode(_host.model(), *move).and_then([this](NodeMoveRequest const& request) {
+                return _host.moveNode(
+                    request.source,
+                    request.target,
+                    MoveWorkspaceHooks { .create = [this] { return _host.createEmptyWorkspace().id(); },
+                                         .discard =
+                                             [this](vtworkspace::WorkspaceId workspace) {
+                                                 _host.discardWorkspace(workspace);
+                                             } });
+            });
         _servingMove = 0;
         if (!moved)
         {
@@ -3144,6 +3359,15 @@ bool NativeSession::completeHandshake(proto::DecodedFrame const& frame)
         proto::Negotiated { .version = *agreed,
                             .peerCapabilities = hello->capabilities,
                             .shared = proto::intersect(policy.capabilities, hello->capabilities) };
+    // A window that can be asked a daemon extension's question must first prove it read the daemon's consent
+    // key: a fresh nonce for it to answer, and no question nor answer until it has.
+    if (policy.consent && hello->role == proto::ConnectionRole::Attach
+        && negotiated.shared.contains(proto::Capability::DaemonExtensionConsent))
+    {
+        auto& nonce = _consentNonce.emplace();
+        policy.consent->random.get().fill(nonce);
+        reply.consentNonce = nonce;
+    }
     switch (hello->role)
     {
         case proto::ConnectionRole::Attach:
@@ -3270,6 +3494,9 @@ void NativeSession::attachClient(uint64_t serial,
     send(serial, proto::DecodedPdu { std::move(reply) });
     _negotiated = std::move(negotiated);
     _phase = ConnectionPhase::Viewing;
+    // Published again now that what the client can do is known (linkOpening()): the attach plan published
+    // the selection before the handshake's outcome was kept.
+    _host.noteSelected(*this);
     // The role is stated once, whatever it is, so a window never has to assume one; a change is sent as it
     // happens.
     if (summarizesPanes())
@@ -3339,6 +3566,11 @@ void NativeSession::attachClient(uint64_t serial,
     for (auto const& request: _host.pendingPermissionRequests())
         if (asks(request) && mirrorsSession(SessionId { request.session }))
             send(0, proto::DecodedPdu { request });
+    // A daemon-scoped extension's question belongs to no pane: every window that can answer it is asked.
+    for (auto const& request: _host.pendingDaemonExtensionRequests())
+        std::ignore = daemonExtensionRequested(request, ConsentOffer::IfNotSent);
+    // The daemon-scoped extensions' palette rows, to a client with a palette for them.
+    extensionPresenceChanged(_host.extensionPresence());
 }
 
 std::vector<WorkspaceSummary> NativeSession::workspaceSummaries() const
@@ -3472,6 +3704,13 @@ NativeSession::SpawnedFlowClaim NativeSession::claimRoomWaiter()
                               [](NativeSession& self) noexcept { self._roomWaiter = RoomWaiter::Idle; } };
 }
 
+NativeSession::SpawnedFlowClaim NativeSession::claimImageSender()
+{
+    _imageSender = ImageSender::Sending;
+    return SpawnedFlowClaim { *this,
+                              [](NativeSession& self) noexcept { self._imageSender = ImageSender::Idle; } };
+}
+
 /// An awaiter, so its three members carry the names the coroutine machinery calls them by.
 struct NativeSession::SpawnedFlowsEnded
 {
@@ -3543,7 +3782,7 @@ core::async::Task<void> NativeSession::run()
     // run() returns (the unique_ptr goes out of scope immediately after the
     // co_await). Flows spawned before the disconnect may still hold `this` --
     // flushes parked until their deadlines, superseded ones included, or not
-    // started yet; the snapshot streamer; the waiter for send room -- so this
+    // started yet; the snapshot streamer; the waiter for send room; the image sender -- so this
     // barrier MUST remain the last thing run() does before it lets go of `this`.
     // Any refactoring that moves logic after this point opens a use-after-free
     // workspace on every one of them.
@@ -3570,7 +3809,7 @@ core::async::Task<void> NativeSession::run()
 bool NativeSession::spawnedFlowsEnded() const noexcept
 {
     return _flushesInFlight == 0 && !_streamingSession && _roomWaiter == RoomWaiter::Idle
-           && _layoutBatch == LayoutBatch::Closed;
+           && _layoutBatch == LayoutBatch::Closed && _imageSender == ImageSender::Idle;
 }
 
 core::async::Task<void> serveNativeClient(core::net::EventLoop* loop,

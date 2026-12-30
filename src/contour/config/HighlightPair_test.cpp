@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 
 using contour::config::HighlightPair;
 using contour::config::legibleHighlight;
@@ -109,4 +110,44 @@ TEST_CASE("legibleHighlight: extreme inputs read", "[chrometokens][highlight]")
     // Saturated yellow under white keeps its hue with black text.
     auto const yellow = legibleHighlight({ .fill = RGBColor { 0xFF, 0xFF, 0x00 }, .text = White });
     CHECK(hueGap(yellow.fill, RGBColor { 0xFF, 0xFF, 0x00 }) <= HueToleranceDegrees);
+}
+
+TEST_CASE("onAccentPairOf: white on the accent wherever a shade of it lets white read", "[highlight]")
+{
+    using contour::config::AccentShadeLimitPoints;
+    using contour::config::onAccentPairOf;
+    // The platforms' own accents: macOS's light and dark blue and red, Windows' blue, GNOME's blue and red.
+    for (auto const accent: { RGBColor { 0x00, 0x7A, 0xFF },
+                              RGBColor { 0x0A, 0x84, 0xFF },
+                              RGBColor { 0xFF, 0x3B, 0x30 },
+                              RGBColor { 0xFF, 0x45, 0x3A },
+                              RGBColor { 0x00, 0x67, 0xC0 },
+                              RGBColor { 0x35, 0x84, 0xE4 },
+                              RGBColor { 0xE0, 0x1B, 0x24 } })
+    {
+        CAPTURE(accent.red, accent.green, accent.blue);
+        auto const pair = onAccentPairOf(accent);
+        CHECK(pair.text == White);
+        CHECK(contrastRatio(pair.text, pair.fill) >= MinimumTextContrast);
+        // A shade of the accent, not another hue.
+        CHECK(std::abs(hueOf(pair.fill) - hueOf(accent)) <= HueToleranceDegrees);
+    }
+    // An accent white already reads on is kept as it is.
+    CHECK(onAccentPairOf(RGBColor { 0x00, 0x58, 0xD0 }).fill == RGBColor { 0x00, 0x58, 0xD0 });
+    // A yellow too light for white keeps its fill, under black.
+    auto const yellow = onAccentPairOf(RGBColor { 0xFF, 0xCC, 0x00 });
+    CHECK(yellow.fill == RGBColor { 0xFF, 0xCC, 0x00 });
+    CHECK(yellow.text == Black);
+    // Every fill, every hue and lightness: the ink reads at 4.5:1.
+    for (auto const r: { 0x00, 0x40, 0x80, 0xC0, 0xFF })
+        for (auto const g: { 0x00, 0x40, 0x80, 0xC0, 0xFF })
+            for (auto const b: { 0x00, 0x40, 0x80, 0xC0, 0xFF })
+            {
+                auto const accent =
+                    RGBColor { static_cast<uint8_t>(r), static_cast<uint8_t>(g), static_cast<uint8_t>(b) };
+                auto const pair = onAccentPairOf(accent);
+                CAPTURE(r, g, b);
+                CHECK(contrastRatio(pair.text, pair.fill) >= MinimumTextContrast);
+            }
+    CHECK(AccentShadeLimitPoints > 0);
 }

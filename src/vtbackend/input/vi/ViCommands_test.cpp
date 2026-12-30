@@ -34,7 +34,8 @@
 // - [ ] [count] K
 // - [ ] [count] w
 // - [ ] [count] b
-// - [ ] [count] e
+// - [x] [count] e, W, E, B
+// - [x] [count] {, }
 // - [ ] 0
 // - [ ] ^
 // - [ ] $
@@ -129,6 +130,62 @@ TEST_CASE("vi.motions: |", "[vi]")
     mock.sendCharSequence("|");
     CHECK(mock.terminal.normalModeCursorPosition().line.value == 0);
     CHECK(mock.terminal.normalModeCursorPosition().column.value == 0);
+}
+
+TEST_CASE("vi.motions: l on a wide character at the right margin", "[vi]")
+{
+    auto mock = setupMockTerminal("abcd\u6F22\r\nnext",
+                                  vtbackend::PageSize { vtbackend::LineCount(2), vtbackend::ColumnCount(6) });
+    mock.sendCharSequence("4l");
+    REQUIRE(mock.terminal.normalModeCursorPosition()
+            == vtbackend::CellLocation { .line = vtbackend::LineOffset(0),
+                                         .column = vtbackend::ColumnOffset(4) });
+
+    // The character ends the line, so there is no cell to its right: on to the next line, as from any
+    // other character in the last column.
+    mock.sendCharSequence("l");
+    CHECK(mock.terminal.normalModeCursorPosition()
+          == vtbackend::CellLocation { .line = vtbackend::LineOffset(1),
+                                       .column = vtbackend::ColumnOffset(0) });
+}
+
+TEST_CASE("vi.motions: b after the page scrolled away from under the cursor", "[vi]")
+{
+    // The cursor follows its row when the page scrolls, but no further than the oldest row there is.
+    // Beyond it, `b` never returned: it stops at the top of the page, which was then below the cursor.
+    auto mock = setupMockTerminal(numberedLines(4),
+                                  vtbackend::PageSize { vtbackend::LineCount(4), vtbackend::ColumnCount(10) },
+                                  vtbackend::LineCount(5));
+    auto const cursorLine = [&] {
+        return mock.terminal.normalModeCursorPosition().line;
+    };
+
+    SECTION("history is full")
+    {
+        mock.writeToScreen("\033[4H" + std::string(9, '\n'));
+        CHECK(mock.terminal.primaryScreen().historyLineCount() == vtbackend::LineCount(5));
+        CHECK(cursorLine() == vtbackend::LineOffset(-5));
+        mock.sendCharSequence("b");
+        CHECK(cursorLine() == vtbackend::LineOffset(-5));
+    }
+
+    SECTION("alternate screen, which has no history")
+    {
+        mock.writeToScreen("\033[4H" + std::string(3, '\n'));
+        mock.sendCharSequence("gg");
+        REQUIRE(cursorLine() == vtbackend::LineOffset(-3));
+
+        // Clears the alternate screen by scrolling it.
+        mock.writeToScreen("\033[?1049h");
+        CHECK(cursorLine() == vtbackend::LineOffset(0));
+        mock.sendCharSequence("b");
+        CHECK(cursorLine() == vtbackend::LineOffset(0));
+
+        mock.writeToScreen("\033[4H" + std::string(2, '\n'));
+        CHECK(cursorLine() == vtbackend::LineOffset(0));
+        mock.sendCharSequence("b");
+        CHECK(cursorLine() == vtbackend::LineOffset(0));
+    }
 }
 
 TEST_CASE("vi.motions: [count] j", "[vi]")
@@ -437,6 +494,73 @@ TEST_CASE("vi.motion: t{char}", "[vi]")
 
     mock.sendCharSequence("t "); // jump to the char before first space character, which is `e`.
     REQUIRE(mock.terminal.normalModeCursorPosition() == 0_lineOffset + 13_columnOffset);
+}
+
+TEST_CASE("vi.motions: counted word motions", "[vi]")
+{
+    // Only e uses the configured delimiters. The capital motions take "two.three" as one WORD.
+    auto const run = [](std::string_view keys) {
+        auto mock = setupMockTerminal("one  two.three four five");
+        mock.terminal.setWordDelimiters(" .");
+        mock.sendCharSequence(keys);
+        return mock.terminal.normalModeCursorPosition();
+    };
+    CHECK(run("3e") == 0_lineOffset + 13_columnOffset);
+    CHECK(run("3W") == 0_lineOffset + 20_columnOffset);
+    CHECK(run("3E") == 0_lineOffset + 18_columnOffset);
+    CHECK(run("$3B") == 0_lineOffset + 5_columnOffset);
+    CHECK(run("3e") == run("eee"));
+    CHECK(run("3W") == run("WWW"));
+    CHECK(run("3E") == run("EEE"));
+    CHECK(run("$3B") == run("$BBB"));
+}
+
+TEST_CASE("vi.motions: counted words keep wide glyphs whole at the margin", "[vi]")
+{
+    auto mock = setupMockTerminal(
+        "ab 界字 x漢\r\nnext", vtbackend::PageSize { vtbackend::LineCount(2), vtbackend::ColumnCount(11) });
+    mock.sendCharSequence("2E");
+    CHECK(mock.terminal.normalModeCursorPosition() == 0_lineOffset + 5_columnOffset);
+    mock.sendCharSequence("9E");
+    CHECK(mock.terminal.normalModeCursorPosition() == 0_lineOffset + 9_columnOffset);
+    mock.sendCharSequence("2B");
+    CHECK(mock.terminal.normalModeCursorPosition() == 0_lineOffset + 3_columnOffset);
+    mock.sendCharSequence("02W");
+    CHECK(mock.terminal.normalModeCursorPosition() == 0_lineOffset + 8_columnOffset);
+}
+
+TEST_CASE("vi.motions: counted paragraphs skip consecutive blank lines", "[vi]")
+{
+    auto mock = setupMockTerminal("one\r\ntwo\r\n\r\n\r\nthree\r\n\r\nfour\r\nfive",
+                                  vtbackend::PageSize { vtbackend::LineCount(5), vtbackend::ColumnCount(20) },
+                                  vtbackend::LineCount(5));
+    REQUIRE(mock.terminal.primaryScreen().historyLineCount() == vtbackend::LineCount(3));
+
+    // The blank rows are -1, 0 and 2. A counted motion adds only its final target to the jump list.
+    mock.sendCharSequence("Ggg2}");
+    CHECK(mock.terminal.normalModeCursorPosition() == 2_lineOffset + 0_columnOffset);
+    mock.sendCharSequence("''");
+    CHECK(mock.terminal.normalModeCursorPosition() == 4_lineOffset + 0_columnOffset);
+    mock.sendCharSequence("2{");
+    CHECK(mock.terminal.normalModeCursorPosition() == 0_lineOffset + 0_columnOffset);
+
+    mock.sendCharSequence("gg}}");
+    CHECK(mock.terminal.normalModeCursorPosition() == 2_lineOffset + 0_columnOffset);
+    mock.sendCharSequence("G{{");
+    CHECK(mock.terminal.normalModeCursorPosition() == 0_lineOffset + 0_columnOffset);
+    mock.sendCharSequence("9{");
+    CHECK(mock.terminal.normalModeCursorPosition() == -3_lineOffset + 0_columnOffset);
+    mock.sendCharSequence("9}");
+    CHECK(mock.terminal.normalModeCursorPosition() == 4_lineOffset + 0_columnOffset);
+}
+
+TEST_CASE("vi.motions: counted word ends apply to selections and operators", "[vi]")
+{
+    auto mock = setupMockTerminal("one two three four");
+    mock.sendCharSequence("y3e");
+    CHECK(mock.clipboardData == "one two three");
+    mock.sendCharSequence("v3E");
+    CHECK(mock.terminal.extractSelectionText() == "one two three");
 }
 
 TEST_CASE("vi.motion: b", "[vi]")
@@ -845,6 +969,50 @@ TEST_CASE("vi.mark: `[m` and `]m` visit user marks and prompt marks alike", "[vi
     CHECK(mock.terminal.normalModeCursorPosition().line == vtbackend::LineOffset(3));
 }
 
+TEST_CASE("vi.mark: `]m` leaves the marked line from any column", "[vi][semanticblocks]")
+{
+    auto mock = setupMockTerminal("line 0\r\nline 1\r\nline 2\r\nline 3\r\nline 4\r\nline 5");
+    auto& screen = mock.terminal.currentScreen();
+    for (auto const line: { 0, 2, 4 })
+        screen.setLogicalLineFlags(vtbackend::LineOffset(line), vtbackend::LineFlag::UserMark, true);
+
+    mock.sendCharSequence("l");
+    REQUIRE(mock.terminal.normalModeCursorPosition() == 0_lineOffset + 1_columnOffset);
+
+    SECTION("]m")
+    {
+        mock.sendCharSequence("]m");
+        CHECK(mock.terminal.normalModeCursorPosition() == 2_lineOffset + 0_columnOffset);
+    }
+
+    SECTION("2]m")
+    {
+        mock.sendCharSequence("2]m");
+        CHECK(mock.terminal.normalModeCursorPosition() == 4_lineOffset + 0_columnOffset);
+    }
+}
+
+TEST_CASE("vi.motions: [[ and ]] from a column other than the first", "[vi]")
+{
+    auto mock = setupMockTerminal("{\r\na\r\n{\r\nb\r\n{\r\nccc");
+
+    SECTION("]] leaves the line it starts on")
+    {
+        mock.sendCharSequence("l"); // `{` alone on its line: the cursor goes to the blank after it
+        REQUIRE(mock.terminal.normalModeCursorPosition() == 0_lineOffset + 1_columnOffset);
+        mock.sendCharSequence("]]");
+        CHECK(mock.terminal.normalModeCursorPosition() == 2_lineOffset + 0_columnOffset);
+    }
+
+    SECTION("2[[ goes past the first one")
+    {
+        mock.sendCharSequence("5jl");
+        REQUIRE(mock.terminal.normalModeCursorPosition() == 5_lineOffset + 1_columnOffset);
+        mock.sendCharSequence("2[[");
+        CHECK(mock.terminal.normalModeCursorPosition() == 2_lineOffset + 0_columnOffset);
+    }
+}
+
 TEST_CASE("vi.mark: `vim` spans between a prompt mark and a user mark", "[vi][semanticblocks]")
 {
     // The text object walks up from the cursor and down from it; each walk stops at either kind of mark.
@@ -1236,3 +1404,77 @@ TEST_CASE("vi.link: ]x skips paths on the alternate screen unless enabled", "[vi
     CHECK(viCursor(term) == at(0, 2));
 }
 // }}}
+
+TEST_CASE("vi.motions: F and T stop at the start of the oldest row", "[vi]")
+{
+    // Nothing is left of the first column of the oldest row, and looking on there never ended.
+    auto mock = setupMockTerminal("hello world");
+    auto const motion = GENERATE("Fz", "Tz", "4Fl");
+    CAPTURE(motion);
+
+    mock.sendCharSequence("$");
+    auto const before = mock.terminal.normalModeCursorPosition();
+    REQUIRE(before == 0_lineOffset + 10_columnOffset);
+
+    mock.sendCharSequence(motion);
+    CHECK(mock.terminal.normalModeCursorPosition() == before);
+
+    SECTION("a character in the first column is found")
+    {
+        mock.sendCharSequence("Fh");
+        CHECK(mock.terminal.normalModeCursorPosition() == 0_lineOffset + 0_columnOffset);
+    }
+
+    SECTION("from the first column there is nowhere to go")
+    {
+        mock.sendCharSequence("0Fh");
+        CHECK(mock.terminal.normalModeCursorPosition() == 0_lineOffset + 0_columnOffset);
+    }
+}
+
+TEST_CASE("vi.visual: a resize ends visual mode", "[vi]")
+{
+    // The selection names columns the narrower page no longer has: drawing its extent in the status line and
+    // copying it both read past the end of the row, which ends the process.
+    auto mock = setupMockTerminal(
+        "hello wide world", vtbackend::PageSize { vtbackend::LineCount(6), vtbackend::ColumnCount(20) });
+    auto const mode = GENERATE("v", "V", "\x16");
+    CAPTURE(mode);
+
+    mock.sendCharSequence("$");
+    if (std::string_view { mode } == "\x16")
+        mock.terminal.inputHandler().setMode(vtbackend::ViMode::VisualBlock);
+    else
+        mock.sendCharSequence(mode);
+    REQUIRE(mock.terminal.selectionAvailable());
+
+    mock.terminal.resizeScreen(vtbackend::PageSize { vtbackend::LineCount(7), vtbackend::ColumnCount(5) });
+    mock.terminal.refreshRenderBuffer();
+
+    CHECK(mock.terminal.inputHandler().mode() == vtbackend::ViMode::Normal);
+    CHECK_FALSE(mock.terminal.selectionAvailable());
+
+    mock.sendCharSequence("y");
+}
+
+TEST_CASE("vi.visual: the status line it shows does not end visual mode", "[vi]")
+{
+    // Entering the mode shows the indicator status line, which takes a row from the page: a resize too.
+    auto mock = setupMockTerminal(
+        "one\r\ntwo\r\nthree", vtbackend::PageSize { vtbackend::LineCount(3), vtbackend::ColumnCount(20) });
+    mock.terminal.inputHandler().setMode(vtbackend::ViMode::Insert);
+    mock.terminal.setStatusDisplay(vtbackend::StatusDisplayType::None);
+    REQUIRE(mock.terminal.statusDisplayType() == vtbackend::StatusDisplayType::None);
+
+    auto const mode =
+        GENERATE(vtbackend::ViMode::Visual, vtbackend::ViMode::VisualLine, vtbackend::ViMode::VisualBlock);
+    CAPTURE(mode);
+    mock.terminal.inputHandler().setMode(mode);
+
+    CHECK(mock.terminal.statusDisplayType() == vtbackend::StatusDisplayType::Indicator);
+    CHECK(mock.terminal.inputHandler().mode() == mode);
+    CHECK(mock.terminal.selectionAvailable());
+
+    mock.terminal.refreshRenderBuffer();
+    mock.sendCharSequence("y");
+}

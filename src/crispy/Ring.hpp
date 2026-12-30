@@ -8,10 +8,23 @@
 #include <cassert>
 #include <iterator>
 #include <stdexcept>
+#include <type_traits>
 #include <vector>
 
 namespace crispy
 {
+
+template <typename T, typename Vector>
+class BasicRing;
+
+namespace detail
+{
+    /// The ring an iterator over elements of type @p T walks: for const elements the same ring, const.
+    template <typename T, typename Vector>
+    using RingOf = std::conditional_t<std::is_const_v<T>,
+                                      BasicRing<std::remove_const_t<T>, Vector> const,
+                                      BasicRing<T, Vector>>;
+} // namespace detail
 
 template <typename T, typename Vector>
 struct RingIterator;
@@ -101,14 +114,10 @@ class BasicRing
     [[nodiscard]] iterator begin() noexcept { return iterator { this, 0 }; }
     [[nodiscard]] iterator end() noexcept { return iterator { this, static_cast<difference_type>(size()) }; }
 
-    [[nodiscard]] const_iterator cbegin() const noexcept
-    {
-        return const_iterator { (BasicRing<value_type const, Vector>*) this, 0 };
-    }
+    [[nodiscard]] const_iterator cbegin() const noexcept { return const_iterator { this, 0 }; }
     [[nodiscard]] const_iterator cend() const noexcept
     {
-        return const_iterator { (BasicRing<value_type const, Vector>*) this,
-                                static_cast<difference_type>(size()) };
+        return const_iterator { this, static_cast<difference_type>(size()) };
     }
 
     [[nodiscard]] const_iterator begin() const noexcept { return cbegin(); }
@@ -208,10 +217,11 @@ struct RingIterator
     using reference = T&;
     // NOLINTEND(readability-identifier-naming)
 
-    BasicRing<T, Vector>* ring {};
+    detail::RingOf<T, Vector>* ring {};
     difference_type current {};
 
-    RingIterator(BasicRing<T, Vector>* aRing, difference_type aCurrent): ring { aRing }, current { aCurrent }
+    RingIterator(detail::RingOf<T, Vector>* aRing, difference_type aCurrent):
+        ring { aRing }, current { aCurrent }
     {
     }
 
@@ -301,10 +311,10 @@ struct RingReverseIterator
     using reference = T&;
     // NOLINTEND(readability-identifier-naming)
 
-    BasicRing<T, Vector>* ring;
+    detail::RingOf<T, Vector>* ring;
     difference_type current;
 
-    RingReverseIterator(BasicRing<T, Vector>* aRing, difference_type aCurrent):
+    RingReverseIterator(detail::RingOf<T, Vector>* aRing, difference_type aCurrent):
         ring { aRing }, current { aCurrent }
     {
     }
@@ -395,14 +405,13 @@ BasicRing<T, Vector>::reverse_iterator BasicRing<T, Vector>::rend() noexcept
 template <typename T, typename Vector>
 BasicRing<T, Vector>::const_reverse_iterator BasicRing<T, Vector>::rbegin() const noexcept
 {
-    return const_reverse_iterator { (BasicRing<T const, Vector>*) this, 0 };
+    return const_reverse_iterator { this, 0 };
 }
 
 template <typename T, typename Vector>
 BasicRing<T, Vector>::const_reverse_iterator BasicRing<T, Vector>::rend() const noexcept
 {
-    return const_reverse_iterator { (BasicRing<T const, Vector>*) this,
-                                    static_cast<difference_type>(size()) };
+    return const_reverse_iterator { this, static_cast<difference_type>(size()) };
 }
 
 template <typename T, typename Vector>

@@ -5,9 +5,14 @@
 #include <vtbackend/testing/StateHandover.hpp>
 #include <vtbackend/vt/DesktopNotification.hpp>
 
+#include <core/Escape.hpp>
+#include <core/log/LogSink.hpp>
+
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <format>
 #include <memory>
@@ -154,6 +159,45 @@ TEST_CASE("the in-flight tail lets go of a large sequence's memory once it ends"
     REQUIRE(source->terminal.inFlightTailCapacity() >= size_t { 64 } * 4096);
     source->writeToScreen("\033\\"sv);
     CHECK(source->terminal.inFlightTailCapacity() <= InFlightTailRetainedCapacity);
+}
+
+TEST_CASE("a refused restore names the check that refused it", "[Handover]")
+{
+    auto source = std::make_unique<MockTerm<>>(scenarioSettings());
+    source->writeToScreen("some text\r\nand more\033[c"sv);
+    auto const good = decodeTerminalState(encodeTerminalState(source->terminal.captureState()));
+    REQUIRE(good.has_value());
+
+    struct Refusal
+    {
+        std::string_view check;
+        void (*tamper)(TerminalState&);
+    };
+    constexpr auto Refusals = std::array {
+        Refusal { "macro running", [](TerminalState& s) { s.macros.running = { 1 }; } },
+        Refusal { "color palette save stack", [](TerminalState& s) { s.colors.saved.resize(64); } },
+        Refusal { "scroll offset beyond the history",
+                  [](TerminalState& s) { s.paging.scrollOffset = ScrollOffset(1000); } },
+        Refusal { "main display margin",
+                  [](TerminalState& s) { s.margins.mainDisplay.vertical.to = LineOffset(500); } },
+        Refusal { "input generator", [](TerminalState& s) { s.input.consumedBytes = -1; } },
+        // Past validateRestore(): a page the cursor is not on, which only staging reads.
+        Refusal { "page 1", [](TerminalState& s) { s.pages[1].grid.pageSize.lines = LineCount(0); } },
+    };
+    for (auto const& refusal: Refusals)
+    {
+        DYNAMIC_SECTION(refusal.check)
+        {
+            auto bad = *good;
+            refusal.tamper(bad);
+            auto const settings = settingsFor(bad, scenarioSettings());
+            REQUIRE(settings.has_value());
+            auto target = std::make_unique<MockTerm<>>(*settings);
+            auto capture = core::log::ScopedCapture { "error" };
+            CHECK_FALSE(target->terminal.restoreState(bad).has_value());
+            CHECK(capture.contains(std::format("Terminal state refused: {}", refusal.check)));
+        }
+    }
 }
 
 TEST_CASE("a restore refuses a value that points outside what it indexes", "[Handover]")
@@ -541,4 +585,29 @@ TEST_CASE("a screen that logged an image dropped for want of a cell size does no
     auto target = handOver(*source);
 
     CHECK(target->terminal.captureState().pages.front().cellSizeDropLog == CellSizeDropLog::Logged);
+}
+
+TEST_CASE("kitty keyboard flags the protocol does not define do not keep a terminal from handing over",
+          "[Handover]")
+{
+    struct Case
+    {
+        std::string_view sequence;
+        std::string_view flags;
+    };
+    auto const [sequence, flags] = GENERATE(Case { .sequence = "\033[>32u", .flags = "\033[?0u" },
+                                            Case { .sequence = "\033[>33u", .flags = "\033[?1u" },
+                                            Case { .sequence = "\033[=255u", .flags = "\033[?31u" },
+                                            Case { .sequence = "\033[=255;2u", .flags = "\033[?31u" });
+    CAPTURE(core::escape(sequence));
+    auto const setup = test::HandoverSetup {};
+    auto const source = setup.makeTerminal();
+
+    source->writeToScreen(sequence);
+    source->writeToScreen("\033[?u");
+    CHECK(source->terminal.peekInput() == flags);
+
+    auto const mismatch = test::findHandoverMismatch(sequence, setup);
+    INFO((mismatch ? mismatch->what : std::string {}));
+    CHECK_FALSE(mismatch.has_value());
 }

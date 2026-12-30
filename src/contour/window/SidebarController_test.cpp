@@ -47,9 +47,9 @@ using contour::config::SidebarVisibility;
 using contour::config::TabPlacement;
 using contour::window::BarCentre;
 
-/// Gives @p app the sidebar the Native2026 edition ships: shown, with the tabs in it. The test app itself
-/// runs the Classic defaults.
-void useNativeSidebarDefaults(contour::test::TestApp& app)
+/// Gives @p app the sidebar shown with the tabs in it, as the Native2026 edition has it once the user opened
+/// it. The test app itself runs the Classic defaults.
+void useOpenSidebar(contour::test::TestApp& app)
 {
     app.app().config().sidebar = contour::config::SidebarConfig { .visibility = SidebarVisibility::Shown };
     app.app().config().tabPlacement = TabPlacement::Sidebar;
@@ -435,21 +435,42 @@ TEST_CASE("a window starts with the configured sidebar when nothing was chosen",
         CHECK(window.controller->titleBand().centre == BarCentre::Tabs);
     }
 
-    useNativeSidebarDefaults(app);
-    auto window = contour::test::ScopedController { app.manager() };
-    auto& controller = *window.controller;
+    SECTION("the Native2026 defaults hide it, the tabs in the band, until the user opens it")
+    {
+        auto const& defaults = contour::config::editionDefaults(contour::config::DefaultsEdition::Native2026);
+        app.app().config().sidebar =
+            contour::config::SidebarConfig { .visibility = defaults.sidebarVisibility };
+        app.app().config().tabPlacement = defaults.tabPlacement;
+        auto window = contour::test::ScopedController { app.manager() };
+        CHECK(window.controller->sidebarVisibility() == asQml(SidebarVisibility::Hidden));
+        CHECK(window.controller->sidebarWidth() == 0);
+        CHECK(window.controller->titleBand().centre == BarCentre::ChipAndTabs);
 
-    // The newest edition's defaults: the sidebar shown, the tabs in it.
-    CHECK(controller.sidebarVisibility() == asQml(SidebarVisibility::Shown));
-    CHECK(controller.tabPlacement() == static_cast<int>(TabPlacement::Sidebar));
-    CHECK(controller.sidebarWidth() == metrics.tokens.width);
-    CHECK(controller.titleBand().centre == BarCentre::Breadcrumb);
+        window.controller->toggleSidebar();
+        CHECK(window.controller->sidebarWidth() == metrics.tokens.width);
+        CHECK(window.controller->titleBand().centre == BarCentre::Breadcrumb);
+
+        // Remembered: the next window opens with it.
+        auto next = contour::test::ScopedController { app.manager() };
+        CHECK(next.controller->sidebarVisibility() == asQml(SidebarVisibility::Shown));
+    }
+
+    SECTION("a configuration that shows it, with the tabs in it")
+    {
+        useOpenSidebar(app);
+        auto window = contour::test::ScopedController { app.manager() };
+        auto& controller = *window.controller;
+        CHECK(controller.sidebarVisibility() == asQml(SidebarVisibility::Shown));
+        CHECK(controller.tabPlacement() == static_cast<int>(TabPlacement::Sidebar));
+        CHECK(controller.sidebarWidth() == metrics.tokens.width);
+        CHECK(controller.titleBand().centre == BarCentre::Breadcrumb);
+    }
 }
 
 TEST_CASE("GuiState sidebar prefs win over the config default", "[contour][sidebar][controller]")
 {
     auto app = contour::test::TestApp {};
-    useNativeSidebarDefaults(app);
+    useOpenSidebar(app);
     auto const metrics = app.app().sidebarMetrics();
     auto const remembered = metrics.tokens.minWidth + 11;
     app.guiState().state.sidebar = SidebarPrefs { .visibility = SidebarVisibility::Hidden,
@@ -472,7 +493,7 @@ TEST_CASE("chrome width is the sidebar width when shown, 0 when hidden (window)"
           "[contour][sidebar][controller]")
 {
     auto app = contour::test::TestApp {};
-    useNativeSidebarDefaults(app);
+    useOpenSidebar(app);
     auto window = contour::test::ScopedController { app.manager() };
     auto& controller = *window.controller;
     auto widthChanges = QSignalSpy { &controller, &contour::window::WindowController::sidebarWidthChanged };
@@ -492,7 +513,7 @@ TEST_CASE("chrome width is the sidebar width when shown, 0 when hidden (window)"
 TEST_CASE("a sidebar change is remembered", "[contour][sidebar][controller]")
 {
     auto app = contour::test::TestApp {};
-    useNativeSidebarDefaults(app);
+    useOpenSidebar(app);
     auto const metrics = app.app().sidebarMetrics();
     auto window = contour::test::ScopedController { app.manager() };
     auto& controller = *window.controller;

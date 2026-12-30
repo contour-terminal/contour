@@ -44,7 +44,7 @@ link-time optimization options for the toolchain.
 | all | whole-program optimization (`/GL` + `/LTCG` on MSVC, `-flto=auto` on GCC, ThinLTO on Clang) | smaller, faster code |
 | Windows | `/Ob2`, `/Gw /Gy`, `/OPT:REF /OPT:ICF` | full inlining, dead code and duplicate functions removed |
 | Windows | `/guard:cf` (compile and link) | Control Flow Guard |
-| Windows | `/CETCOMPAT` | compatible with CET user-mode shadow stacks |
+| Windows | `/CETCOMPAT` | compatible with CET user-mode shadow stacks; not on a program that links Wasmtime (below) |
 | Linux | `-fPIE`, `-pie` | a position-independent executable (ASLR) |
 | Linux | `-fstack-protector-strong`, `-fstack-clash-protection` | stack smashing and stack clash detection |
 | Linux | `-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3` | fortified C library calls |
@@ -53,6 +53,21 @@ link-time optimization options for the toolchain.
 | macOS | thin LTO (also for the Objective-C and Objective-C++ sources), `-Wl,-dead_strip` | smaller, faster code |
 
 The macOS hardened runtime already exists for notarization and is not part of this.
+
+### Shadow stacks and Wasmtime
+
+`contour-extension-host.exe`, and every test that links Wasmtime, is linked with `/CETCOMPAT:NO`
+(`contour_wasmtime` in `cmake/ContourThirdParties.cmake`). A guest's trap reaches Wasmtime's vectored exception
+handler, which resumes the thread at the trap handler of the frame that entered the guest. That address is on no
+shadow stack, so in a process that enforces them Windows refuses it and ends the process. `contour.exe` links no
+Wasmtime and keeps the marking.
+
+### Test programs without link-time optimization
+
+On Windows the own sources of the largest test programs (`_contour_targets_without_ipo` in
+`cmake/ProductionBuild.cmake`) are compiled without `/GL`. Optimizing them as a whole took the linker out of memory
+on the 16 GB runner (`C1002: compiler is out of heap space in pass 2`). Contour's libraries are optimized in them
+as in the programs that ship.
 
 ### Position-independent code
 
@@ -99,8 +114,9 @@ AppImage, which has none, runs it as a CI step), and its self-test, `check_produ
 everywhere. It reads the build's `compile_commands.json` and the linked
 binary:
 
-- every first-party translation unit carries each flag of the manifest `production-build.json`; no third-party
-  translation unit carries one;
+- every first-party translation unit carries each flag of the manifest `production-build.json`, except that those of
+  the manifest's `targets_without_ipo` must not carry the link-time optimization flag; no third-party translation unit
+  carries one;
 - the binary has the properties the flags are for: Control Flow Guard, CET compatibility and ASLR on Windows; a PIE with
   RELRO, immediate binding and the stack protector on Linux.
 

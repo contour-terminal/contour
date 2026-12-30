@@ -132,10 +132,12 @@ TEST_CASE("surface.otherRowsKeepToday", "[titlebandsurface]")
 {
     for (auto const style: std::views::iota(size_t { 0 }, contour::config::detail::ChromeStyleCount))
     {
-        // The rows with a band material of their own are tested above; the Terminal row has none.
+        // The rows with a band material of their own are tested above, and the Terminal row's resting band
+        // below.
         if (static_cast<ChromeStyle>(style) == ChromeStyle::MacOS
             || static_cast<ChromeStyle>(style) == ChromeStyle::ContourLinux
-            || static_cast<ChromeStyle>(style) == ChromeStyle::Fluent)
+            || static_cast<ChromeStyle>(style) == ChromeStyle::Fluent
+            || static_cast<ChromeStyle>(style) == ChromeStyle::Terminal)
             continue;
         for (auto const material: std::views::iota(size_t { 0 }, contour::config::MaterialCount))
             for (auto const frame: std::views::iota(size_t { 0 }, WindowFrameCount))
@@ -311,4 +313,31 @@ TEST_CASE("tint.legibility", "[titlebandsurface]")
             CHECK(vtbackend::contrastRatio(*tint, labelOver(*tint, chrome)) >= 4.5);
         }
     }
+}
+
+TEST_CASE("TitleBandSurface: the Terminal row's band is its scheme bar, whatever else holds", "[titleband]")
+{
+    // Its every ink is chosen against the scheme's bar, so the band paints that bar in every frame, mode,
+    // centre and density -- never the palette's window colour or the bare band's background.
+    for (auto const frame: { WindowFrame::ClientBand, WindowFrame::NativeFrame })
+        for (auto const mode: { WindowMode::Windowed, WindowMode::FullScreen })
+            for (auto const density:
+                 { contour::config::ChromeDensity::Comfortable, contour::config::ChromeDensity::Minimal })
+                for (auto const centre: { BarCentre::Empty, BarCentre::Tabs, BarCentre::Title })
+                {
+                    auto const surface = resolveTitleBandSurface(TitleBandSurfaceInputs {
+                        .style = ChromeStyle::Terminal,
+                        .material = Material::None,
+                        .frame = frame,
+                        .mode = mode,
+                        .centre = centre,
+                        .density = density,
+                    });
+                    CHECK(surface.fill == BandFill::SchemeBar);
+                    CHECK(surface.backdrop == BandBackdrop::Client);
+                }
+    CHECK(restingBandFillOf(ChromeStyle::Terminal) == BandFill::SchemeBar);
+    // The other rows rest on the palette, as they always have.
+    for (auto const style: { ChromeStyle::MacOS, ChromeStyle::Fluent, ChromeStyle::ContourLinux })
+        CHECK(restingBandFillOf(style) == BandFill::Palette);
 }

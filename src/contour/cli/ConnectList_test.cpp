@@ -17,9 +17,9 @@ using contour::cli::connectRows;
 using contour::cli::DaemonRunState;
 using contour::cli::describeLocalDaemon;
 using contour::cli::initialSelection;
-using contour::cli::ListFormat;
 using contour::cli::LocalDaemonState;
 using contour::cli::renderTargetList;
+using contour::cli::ReportOutput;
 using contour::cli::rowForQuickSelect;
 using contour::config::HostEntry;
 
@@ -155,11 +155,11 @@ TEST_CASE("ConnectList.render prints text and JSON", "[contour][connect]")
 {
     auto const hosts = savedHosts();
     auto const rows = connectRows({ hosts, { DaemonRunState::NotRunning, std::nullopt } }, "star");
-    CHECK(renderTargetList(rows, ListFormat::Text) == "starfive\tssh://me@starfive\n");
-    CHECK(renderTargetList(rows, ListFormat::Json)
+    CHECK(renderTargetList(rows, ReportOutput::Text) == "starfive\tssh://me@starfive\n");
+    CHECK(renderTargetList(rows, ReportOutput::Json)
           == "[{\"target\":\"starfive\",\"kind\":\"saved-host\",\"title\":\"starfive\","
              "\"detail\":\"ssh://me@starfive\",\"tag\":\"SSH\"}]\n");
-    CHECK(renderTargetList({}, ListFormat::Json) == "[]\n");
+    CHECK(renderTargetList({}, ReportOutput::Json) == "[]\n");
 }
 
 TEST_CASE("ConnectList.discovered daemons get a labelled row under this computer", "[contour][connect]")

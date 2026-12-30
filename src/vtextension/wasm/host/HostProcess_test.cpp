@@ -508,9 +508,16 @@ TEST_CASE("HostProcess.raisedFlagAndWakeInterrupt", "[vtextension][host]")
     auto const raisedAt = std::chrono::steady_clock::now();
     serving.parent.page.raise(ServingHost::InstanceSlot);
     std::ignore = serving.parent.wake.signal();
-    CHECK(serving.receiveOnLane()
-          == proto::Pdu { proto::CallResult { .failure = CallFailure::Interrupted, .argv = {} } });
+    auto const answer = serving.receiveOnLane();
     CHECK(std::chrono::steady_clock::now() - raisedAt < std::chrono::seconds { 1 });
+    auto const* const result = std::get_if<proto::CallResult>(&answer);
+    REQUIRE(result != nullptr);
+    CHECK(result->failure == CallFailure::Interrupted);
+    CHECK(result->argv.empty());
+    // The host process reports what the guest spent, which spun for 50 ms at least: its deadline is CPU time
+    // out of process as in.
+    CHECK(result->guestCpuNanoseconds
+          >= static_cast<uint64_t>(std::chrono::nanoseconds { std::chrono::milliseconds { 10 } }.count()));
 }
 
 TEST_CASE("HostProcess.wakeWithoutAFlagInterruptsNothing", "[vtextension][host]")
@@ -521,8 +528,11 @@ TEST_CASE("HostProcess.wakeWithoutAFlagInterruptsNothing", "[vtextension][host]"
     std::ignore = serving.parent.wake.signal();
     std::this_thread::sleep_for(std::chrono::milliseconds { 50 });
     serving.call("add", { 2, 3 });
-    CHECK(serving.receiveOnLane()
-          == proto::Pdu { proto::CallResult { .failure = std::nullopt, .argv = { 5 } } });
+    auto const answer = serving.receiveOnLane();
+    auto const* const result = std::get_if<proto::CallResult>(&answer);
+    REQUIRE(result != nullptr);
+    CHECK_FALSE(result->failure.has_value());
+    CHECK(result->argv == std::vector<uint32_t> { 5 });
 }
 
 TEST_CASE("HostProcess.servesOverAdoptedEndpoints", "[vtextension][host]")

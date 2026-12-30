@@ -149,7 +149,7 @@ TEST_CASE("the input method is bypassed only for an Option key acting as Alt", "
     // No other platform has a keystroke to keep from its input method.
     for (auto const kind: { KeyboardPlatformKind::Xkb, KeyboardPlatformKind::Win32 })
         CHECK(contour::input::makeKeyboardPlatform(
-                  kind, { .optionAsAlt = OptionAsAlt::Both }, *contour::input::makeXkbKeyboardLayout(nullptr))
+                  kind, { .optionAsAlt = OptionAsAlt::Both }, *contour::input::makeXkbKeyboardLayout({}))
                   ->inputMethodRouteFor({ .modifiers = MacLeftOption, .virtualKey = 0 })
               == InputMethodRoute::ToInputMethod);
 }
@@ -228,4 +228,15 @@ TEST_CASE("the input method is bypassed for the chords macOS's input context swa
           == InputMethodRoute::ToInputMethod);
     CHECK(platform->inputMethodRouteFor({ .modifiers = 0, .virtualKey = MacKeyDownArrow })
           == InputMethodRoute::ToInputMethod);
+}
+
+TEST_CASE("the base layout key is the US ANSI key at the Carbon key code's position",
+          "[input][platform][mac]")
+{
+    auto const layout = contour::input::makeMacUsAnsiKeyboardLayout();
+
+    CHECK(layout->baseLayoutKeyOf({ .virtualKey = 0x08 }) == U'c'); // kVK_ANSI_C
+    CHECK(layout->baseLayoutKeyOf({ .virtualKey = 0x29 }) == U';'); // kVK_ANSI_Semicolon
+    CHECK(layout->baseLayoutKeyOf({ .virtualKey = 0x7A }) == 0);    // kVK_F1
+    CHECK(layout->baseLayoutKeyOf({ .virtualKey = 0x24 }) == 0);    // kVK_Return: a control character
 }

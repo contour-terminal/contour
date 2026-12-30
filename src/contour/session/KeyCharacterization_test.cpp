@@ -64,6 +64,11 @@ class RussianWin32Layout final: public contour::input::KeyboardLayout
         return key.virtualKey;
     }
 
+    [[nodiscard]] char32_t baseLayoutKeyOf(contour::input::NativeKeyCode key) const noexcept override
+    {
+        return _us->baseLayoutKeyOf(key);
+    }
+
   private:
     std::unique_ptr<contour::input::KeyboardLayout> _us = contour::input::makeWin32UsKeyboardLayout();
 };
@@ -78,18 +83,13 @@ class RussianWin32Layout final: public contour::input::KeyboardLayout
     auto const kind = row.kind;
     static auto const mac = contour::input::makeMacUsAnsiKeyboardLayout();
     static auto const win32 = contour::input::makeWin32UsKeyboardLayout();
-    // The keymap behind the Xkb rows: a US keyboard's number row is all they read.
-    static auto const keymapRows =
-        std::array { contour::input::FixedXkbKey { .keycode = 12, .group = 0, .keysym = 0x33 } };
-    static auto const xkb =
-        contour::input::makeXkbKeyboardLayout(contour::input::makeFixedXkbKeymap(keymapRows));
     switch (kind)
     {
         case KeyboardPlatformKind::Mac: return *mac;
         case KeyboardPlatformKind::Win32: return *win32;
         case KeyboardPlatformKind::Xkb: break;
     }
-    return *xkb;
+    return contour::test::xkbCharacterizationLayout();
 }
 
 /// @param encoding The encoding a row runs under.
@@ -102,6 +102,7 @@ class RussianWin32Layout final: public contour::input::KeyboardLayout
         case KeyEncoding::KittyDisambiguate: return "\033[>1u";
         case KeyEncoding::KittyReportEventTypes: return "\033[>2u";
         case KeyEncoding::KittyReportAll: return "\033[>9u";
+        case KeyEncoding::KittyAlternateKeys: return "\033[>5u";
         case KeyEncoding::Win32InputMode: return "\033[?9001h";
     }
     return {};

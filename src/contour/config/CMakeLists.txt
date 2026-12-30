@@ -23,12 +23,15 @@ add_library(contour_config STATIC
     ConfigEnumInfo.hpp
     ConfigEnumReader.hpp
     ConfigReader.hpp
+    ConfigSaveSettler.cpp ConfigSaveSettler.hpp
     ControlsStyle.hpp
+    DaemonExtensionConfig.cpp DaemonExtensionConfig.hpp
     DefaultBindings.cpp DefaultBindings.hpp
     DefaultsEdition.hpp
     DesktopButtonLayout.cpp DesktopButtonLayout.hpp
     FileOpenerTemplate.cpp FileOpenerTemplate.hpp
     FinishNotificationConfig.hpp
+    GeneratedProfile.cpp GeneratedProfile.hpp
     GlobalOverrides.cpp GlobalOverrides.hpp
     GpuSelector.cpp GpuSelector.hpp
     GuiConfigStore.cpp GuiConfigStore.hpp
@@ -79,6 +82,8 @@ target_link_libraries(contour_config PUBLIC
     vtworkspace
     ${YAML_CPP_LIBRARIES}
 )
+# Only for its glaze-free JSON string literal (vtcontrol/JsonString.hpp), in DaemonExtensionConfig.cpp.
+target_link_libraries(contour_config PRIVATE vtcontrol)
 
 target_include_directories(contour_config PUBLIC
     $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/src>

@@ -307,4 +307,59 @@ using ChordIndex = std::unordered_map<std::string, ShortcutChord>;
                                        vtbackend::Modifiers bypass,
                                        ShortcutStyle style);
 
+/// One match mode and the words a bindings list shows it under, set and unset.
+struct MatchModeWordsRow
+{
+    vtbackend::MatchModes::Flag flag; ///< The mode.
+    std::string_view whenEnabled;     ///< What a binding that needs the mode set reads as.
+    std::string_view whenDisabled;    ///< What a binding that needs it unset reads as.
+};
+
+/// The match modes in the order a bindings list names them, each in words: what `~AltScreen` and
+/// `Insert|Select` say, for a reader who never wrote an `input_mapping:`. Adding a mode is adding a row.
+constexpr inline auto MatchModeWordsTable = std::array {
+    MatchModeWordsRow {
+        vtbackend::MatchModes::AlternateScreen, "Full-screen app", "Not in a full-screen app" },
+    MatchModeWordsRow { vtbackend::MatchModes::AppCursor, "Application cursor keys", "Normal cursor keys" },
+    MatchModeWordsRow { vtbackend::MatchModes::AppKeypad, "Application keypad", "Normal keypad" },
+    MatchModeWordsRow { vtbackend::MatchModes::Insert, "Insert mode", "Vi mode" },
+    MatchModeWordsRow { vtbackend::MatchModes::Select, "Selecting", "Not selecting" },
+    MatchModeWordsRow { vtbackend::MatchModes::Search, "Searching", "Not searching" },
+    MatchModeWordsRow { vtbackend::MatchModes::Trace, "Tracing", "Not tracing" },
+    MatchModeWordsRow { vtbackend::MatchModes::BlockFocus, "A block has focus", "No block has focus" },
+};
+
+/// The modes a binding is limited to, in words: "Full-screen app", "Insert mode, Selecting".
+/// @param modes The binding's match modes.
+/// @return The words, comma-separated in the table's order; empty for a binding that applies always.
+[[nodiscard]] std::string matchModesText(vtbackend::MatchModes modes);
+
+/// One mouse button and the words a bindings list shows it under.
+struct MouseButtonWordsRow
+{
+    vtbackend::MouseButton button; ///< The button, or the wheel's direction.
+    std::string_view words;        ///< How it reads: "Left Click", "Wheel Up".
+};
+
+/// Every mouse button and wheel direction, in words.
+constexpr inline auto MouseButtonWordsTable = std::array {
+    MouseButtonWordsRow { vtbackend::MouseButton::Left, "Left Click" },
+    MouseButtonWordsRow { vtbackend::MouseButton::Right, "Right Click" },
+    MouseButtonWordsRow { vtbackend::MouseButton::Middle, "Middle Click" },
+    MouseButtonWordsRow { vtbackend::MouseButton::Release, "Release" },
+    MouseButtonWordsRow { vtbackend::MouseButton::WheelUp, "Wheel Up" },
+    MouseButtonWordsRow { vtbackend::MouseButton::WheelDown, "Wheel Down" },
+    MouseButtonWordsRow { vtbackend::MouseButton::WheelLeft, "Wheel Left" },
+    MouseButtonWordsRow { vtbackend::MouseButton::WheelRight, "Wheel Right" },
+};
+
+/// Renders a mouse chord the way a bindings list shows it: "Ctrl+Left Click", or "⌘ Left Click" in glyphs.
+/// @param modifiers The chord's modifiers.
+/// @param button    The button.
+/// @param style     How to spell the modifiers.
+/// @return The rendered chord.
+[[nodiscard]] std::string mouseChordText(vtbackend::Modifiers modifiers,
+                                         vtbackend::MouseButton button,
+                                         ShortcutStyle style);
+
 } // namespace contour::command

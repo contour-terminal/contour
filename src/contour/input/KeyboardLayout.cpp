@@ -22,6 +22,10 @@
     #include <windows.h>
 #endif
 
+#if !defined(__APPLE__) && !defined(_WIN32)
+    #include <contour/input/XkbLiveKeymap.hpp>
+#endif
+
 namespace contour::input
 {
 
@@ -194,20 +198,96 @@ namespace
         return i != Win32UsKeyCodes.end() && i->virtualKey == virtualKey ? i->codepoint : char32_t { 0 };
     }
 
+    struct Win32ScanCode
+    {
+        uint32_t scanCode;
+        char32_t codepoint;
+    };
+
+    /// The PC/AT (set 1) scan codes of the keys that carry a character on a US keyboard, sorted by code so
+    /// the lookup can bisect. Unlike a VK code a scan code names a key's position, whatever the layout, which
+    /// is what the base layout key asks for. Extended keys (0xE0-prefixed, which Qt reports with bit 8 set)
+    /// are absent and resolve to 0: none of them is a character key of the main block.
+    ///
+    /// Spelled out row by row for the same reason as Win32UsKeyCodes: the numbering follows the rows of the
+    /// original PC keyboard, not anything the keys produce. Adding a key is adding a row.
+    constexpr auto Win32UsScanCodes = std::array {
+        Win32ScanCode { .scanCode = 0x02, .codepoint = U'1' },
+        Win32ScanCode { .scanCode = 0x03, .codepoint = U'2' },
+        Win32ScanCode { .scanCode = 0x04, .codepoint = U'3' },
+        Win32ScanCode { .scanCode = 0x05, .codepoint = U'4' },
+        Win32ScanCode { .scanCode = 0x06, .codepoint = U'5' },
+        Win32ScanCode { .scanCode = 0x07, .codepoint = U'6' },
+        Win32ScanCode { .scanCode = 0x08, .codepoint = U'7' },
+        Win32ScanCode { .scanCode = 0x09, .codepoint = U'8' },
+        Win32ScanCode { .scanCode = 0x0A, .codepoint = U'9' },
+        Win32ScanCode { .scanCode = 0x0B, .codepoint = U'0' },
+        Win32ScanCode { .scanCode = 0x0C, .codepoint = U'-' },
+        Win32ScanCode { .scanCode = 0x0D, .codepoint = U'=' },
+        Win32ScanCode { .scanCode = 0x10, .codepoint = U'q' },
+        Win32ScanCode { .scanCode = 0x11, .codepoint = U'w' },
+        Win32ScanCode { .scanCode = 0x12, .codepoint = U'e' },
+        Win32ScanCode { .scanCode = 0x13, .codepoint = U'r' },
+        Win32ScanCode { .scanCode = 0x14, .codepoint = U't' },
+        Win32ScanCode { .scanCode = 0x15, .codepoint = U'y' },
+        Win32ScanCode { .scanCode = 0x16, .codepoint = U'u' },
+        Win32ScanCode { .scanCode = 0x17, .codepoint = U'i' },
+        Win32ScanCode { .scanCode = 0x18, .codepoint = U'o' },
+        Win32ScanCode { .scanCode = 0x19, .codepoint = U'p' },
+        Win32ScanCode { .scanCode = 0x1A, .codepoint = U'[' },
+        Win32ScanCode { .scanCode = 0x1B, .codepoint = U']' },
+        Win32ScanCode { .scanCode = 0x1E, .codepoint = U'a' },
+        Win32ScanCode { .scanCode = 0x1F, .codepoint = U's' },
+        Win32ScanCode { .scanCode = 0x20, .codepoint = U'd' },
+        Win32ScanCode { .scanCode = 0x21, .codepoint = U'f' },
+        Win32ScanCode { .scanCode = 0x22, .codepoint = U'g' },
+        Win32ScanCode { .scanCode = 0x23, .codepoint = U'h' },
+        Win32ScanCode { .scanCode = 0x24, .codepoint = U'j' },
+        Win32ScanCode { .scanCode = 0x25, .codepoint = U'k' },
+        Win32ScanCode { .scanCode = 0x26, .codepoint = U'l' },
+        Win32ScanCode { .scanCode = 0x27, .codepoint = U';' },
+        Win32ScanCode { .scanCode = 0x28, .codepoint = U'\'' },
+        Win32ScanCode { .scanCode = 0x29, .codepoint = U'`' },
+        Win32ScanCode { .scanCode = 0x2B, .codepoint = U'\\' },
+        Win32ScanCode { .scanCode = 0x2C, .codepoint = U'z' },
+        Win32ScanCode { .scanCode = 0x2D, .codepoint = U'x' },
+        Win32ScanCode { .scanCode = 0x2E, .codepoint = U'c' },
+        Win32ScanCode { .scanCode = 0x2F, .codepoint = U'v' },
+        Win32ScanCode { .scanCode = 0x30, .codepoint = U'b' },
+        Win32ScanCode { .scanCode = 0x31, .codepoint = U'n' },
+        Win32ScanCode { .scanCode = 0x32, .codepoint = U'm' },
+        Win32ScanCode { .scanCode = 0x33, .codepoint = U',' },
+        Win32ScanCode { .scanCode = 0x34, .codepoint = U'.' },
+        Win32ScanCode { .scanCode = 0x35, .codepoint = U'/' },
+        Win32ScanCode { .scanCode = 0x39, .codepoint = U' ' },
+    };
+
+    static_assert(std::ranges::is_sorted(Win32UsScanCodes, {}, &Win32ScanCode::scanCode),
+                  "the table is bisected, so it must stay sorted by scan code");
+
+    [[nodiscard]] char32_t usLayoutKeyOfWin32ScanCode(uint32_t scanCode) noexcept
+    {
+        auto const i = std::ranges::lower_bound(Win32UsScanCodes, scanCode, {}, &Win32ScanCode::scanCode);
+        return i != Win32UsScanCodes.end() && i->scanCode == scanCode ? i->codepoint : char32_t { 0 };
+    }
+
     /// @see makeFixedXkbKeymap
     class FixedXkbKeymap final: public XkbKeymap
     {
       public:
         explicit FixedXkbKeymap(std::span<FixedXkbKey const> keys): _keys { keys.begin(), keys.end() } {}
 
-        [[nodiscard]] uint32_t levelZeroKeysymOf(uint32_t keycode, uint32_t group) const noexcept override
+        [[nodiscard]] uint32_t keysymOf(uint32_t keycode,
+                                        uint32_t group,
+                                        ShiftLevel level) const noexcept override
         {
             // The row of the highest group not beyond the one asked for: a key with fewer groups selects
             // its last.
             auto keysym = uint32_t { 0 };
             auto best = std::optional<uint32_t> {};
             for (auto const& key: _keys)
-                if (key.keycode == keycode && key.group <= group && (!best || key.group >= *best))
+                if (key.keycode == keycode && key.level == level && key.group <= group
+                    && (!best || key.group >= *best))
                 {
                     best = key.group;
                     keysym = key.keysym;
@@ -223,13 +303,29 @@ namespace
     class XkbKeyboardLayout final: public KeyboardLayout
     {
       public:
-        explicit XkbKeyboardLayout(std::unique_ptr<XkbKeymap> keymap): _keymap { std::move(keymap) } {}
+        explicit XkbKeyboardLayout(XkbKeymaps keymaps):
+            _keymap { std::move(keymaps.active) }, _usBaseKeymap { std::move(keymaps.usBase) }
+        {
+        }
 
         [[nodiscard]] char32_t unshiftedKeyOf(NativeKeyCode key) const noexcept override
         {
             // The group is the event's own, so a switch between layouts needs no notification.
             if (_keymap)
-                if (auto const ch = keysymToCodepoint(_keymap->levelZeroKeysymOf(key.scanCode, key.group));
+                if (auto const ch =
+                        keysymToCodepoint(_keymap->keysymOf(key.scanCode, key.group, ShiftLevel::Unshifted));
+                    ch != 0)
+                    return ch;
+
+            // With no live keymap to ask (Wayland), the event's keysym is the *shifted* one while Shift is
+            // held. Where it is exactly what the US keymap types shifted on this keycode, the key is the US
+            // one, and its unshifted level is the answer: Shift+3 is '3', not '#', as the base layout key
+            // already says. A keysym the US keymap does not type there is left to the table below, and so is
+            // any keysym typed without Shift: that one is already the unshifted key.
+            if (!_keymap && _usBaseKeymap && key.shift == ShiftLevel::Shifted && key.virtualKey != 0
+                && _usBaseKeymap->keysymOf(key.scanCode, 0, ShiftLevel::Shifted) == key.virtualKey)
+                if (auto const ch =
+                        keysymToCodepoint(_usBaseKeymap->keysymOf(key.scanCode, 0, ShiftLevel::Unshifted));
                     ch != 0)
                     return ch;
 
@@ -241,8 +337,17 @@ namespace
         /// Only Windows has VK codes: a keysym must not reach ConPTY's win32-input-mode disguised as one.
         [[nodiscard]] uint32_t win32VirtualKeyOf(NativeKeyCode /*key*/) const noexcept override { return 0; }
 
+        /// The keycode is positional, so the US keymap names the key regardless of the group in force.
+        [[nodiscard]] char32_t baseLayoutKeyOf(NativeKeyCode key) const noexcept override
+        {
+            return _usBaseKeymap
+                       ? keysymToCodepoint(_usBaseKeymap->keysymOf(key.scanCode, 0, ShiftLevel::Unshifted))
+                       : char32_t { 0 };
+        }
+
       private:
         std::unique_ptr<XkbKeymap> _keymap;
+        std::unique_ptr<XkbKeymap> _usBaseKeymap;
     };
 
     /// @see makeMacUsAnsiKeyboardLayout
@@ -257,6 +362,14 @@ namespace
         /// Never a VK code: this layout reads its input as a Carbon key code, which one is not. The
         /// answer does not depend on the host platform -- only on what the value being read is.
         [[nodiscard]] uint32_t win32VirtualKeyOf(NativeKeyCode /*key*/) const noexcept override { return 0; }
+
+        /// Return, Tab and Escape carry a control character in the table, which is no key a layout types:
+        /// like the other platforms, they have no base layout key.
+        [[nodiscard]] char32_t baseLayoutKeyOf(NativeKeyCode key) const noexcept override
+        {
+            auto const ch = usLayoutKeyOfMacVirtualKey(key.virtualKey);
+            return ch >= U' ' ? ch : char32_t { 0 };
+        }
     };
 
     /// @see makeWin32UsKeyboardLayout
@@ -271,6 +384,11 @@ namespace
         [[nodiscard]] uint32_t win32VirtualKeyOf(NativeKeyCode key) const noexcept override
         {
             return key.virtualKey;
+        }
+
+        [[nodiscard]] char32_t baseLayoutKeyOf(NativeKeyCode key) const noexcept override
+        {
+            return usLayoutKeyOfWin32ScanCode(key.scanCode);
         }
     };
 
@@ -307,6 +425,11 @@ namespace
         [[nodiscard]] uint32_t win32VirtualKeyOf(NativeKeyCode key) const noexcept override
         {
             return key.virtualKey;
+        }
+
+        [[nodiscard]] char32_t baseLayoutKeyOf(NativeKeyCode key) const noexcept override
+        {
+            return _fallback->baseLayoutKeyOf(key);
         }
 
         [[nodiscard]] AltGrLevel altGrLevelOf(NativeKeyCode key, ShiftLevel shift) const noexcept override
@@ -405,6 +528,11 @@ namespace
 
         [[nodiscard]] uint32_t win32VirtualKeyOf(NativeKeyCode /*key*/) const noexcept override { return 0; }
 
+        [[nodiscard]] char32_t baseLayoutKeyOf(NativeKeyCode key) const noexcept override
+        {
+            return _fallback->baseLayoutKeyOf(key);
+        }
+
       private:
         static void onInputSourceChanged(CFNotificationCenterRef /*center*/,
                                          void* observer,
@@ -484,9 +612,9 @@ std::unique_ptr<XkbKeymap> makeFixedXkbKeymap(std::span<FixedXkbKey const> keys)
     return std::make_unique<FixedXkbKeymap>(keys);
 }
 
-std::unique_ptr<KeyboardLayout> makeXkbKeyboardLayout(std::unique_ptr<XkbKeymap> keymap)
+std::unique_ptr<KeyboardLayout> makeXkbKeyboardLayout(XkbKeymaps keymaps)
 {
-    return std::make_unique<XkbKeyboardLayout>(std::move(keymap));
+    return std::make_unique<XkbKeyboardLayout>(std::move(keymaps));
 }
 
 std::unique_ptr<KeyboardLayout> makeMacUsAnsiKeyboardLayout()
@@ -511,7 +639,11 @@ std::unique_ptr<KeyboardLayout> makePlatformKeyboardLayout()
 #elifdef _WIN32
     return std::make_unique<Win32KeyboardLayout>(makeWin32UsKeyboardLayout());
 #else
-    return makeXkbKeyboardLayout(makeLiveXkbKeymap());
+    // The US keymap is compiled from names rather than fetched, so it needs no display and Wayland has it
+    // too.
+    return makeXkbKeyboardLayout(
+        { .active = makeLiveXkbKeymap(),
+          .usBase = makeXkbKeymapFromNames({ .rules = "evdev", .model = "pc105", .layout = "us" }) });
 #endif
 }
 

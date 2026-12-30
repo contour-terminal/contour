@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <expected>
 #include <initializer_list>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -139,6 +140,20 @@ enum class Capability : uint8_t
     /// in WorkspaceMeta's colour field, in full and as a delta on each change. Without it a client does not
     /// send the PDU, and the daemon states no colour to it, so an older client's metadata is what it was.
     WorkspaceColor = 33,
+    /// The peer reads the daemon-scoped extensions' consent PDUs (ExtensionPermissionRequest, -Reply,
+    /// -Settled): a client that can ask its user in a window offers it. A client without it is never asked,
+    /// and a reply from it is ignored -- only a window may grant a daemon extension.
+    DaemonExtensionConsent = 34,
+    /// The peer reads the daemon extensions' palette PDUs (ExtensionPresence, InvokeExtensionAction,
+    /// RevealPane) and the served tabs trailing LayoutState: a client with a command palette offers it. A
+    /// client without it is never sent the extensions' rows or which tabs they serve, and an invocation from
+    /// it is dropped. It requires TabEditAcks (CapabilityRequirementTable): the served tabs are written after
+    /// LayoutState::servedEdit, so a peer offering it without TabEditAcks does not share it.
+    ExtensionPresence = 35,
+    /// The peer reads OpenUrl: a client that can open a web link on its own machine, as following a hyperlink
+    /// there does, offers it. A daemon sends a daemon extension's url-open only to such a client, and the
+    /// extension is told `not-supported-yet` for any other.
+    UrlOpen = 36,
 };
 
 /// One row of the table naming a Capability.
@@ -181,6 +196,24 @@ constexpr std::array CapabilityTable {
     CapabilityRow { .capability = Capability::LaunchFirstTab, .name = "launch-first-tab" },
     CapabilityRow { .capability = Capability::Names, .name = "names" },
     CapabilityRow { .capability = Capability::WorkspaceColor, .name = "workspace-color" },
+    CapabilityRow { .capability = Capability::DaemonExtensionConsent, .name = "daemon-extension-consent" },
+    CapabilityRow { .capability = Capability::ExtensionPresence, .name = "extension-presence" },
+    CapabilityRow { .capability = Capability::UrlOpen, .name = "url-open" },
+};
+
+/// One row of the table naming what a Capability cannot be shared without.
+struct CapabilityRequirement
+{
+    Capability capability;  ///< The dependent capability.
+    Capability requirement; ///< What must be shared as well for @ref capability to be.
+};
+
+/// Every capability that is shared only together with another. intersect() drops a dependent capability whose
+/// requirement is not shared, so that both ends of a connection agree on what the other reads.
+constexpr std::array CapabilityRequirementTable {
+    // The served tabs trail LayoutState::servedEdit, which only a TabEditAcks connection is sent.
+    CapabilityRequirement { .capability = Capability::ExtensionPresence,
+                            .requirement = Capability::TabEditAcks },
 };
 
 /// A set of capability idents. Raw idents, so a newer peer's unknown ones survive decoding and tracing.
@@ -201,10 +234,19 @@ struct CapabilitySet
     bool operator==(CapabilitySet const&) const = default;
 };
 
+/// Drops from @p set every capability whose requirement is not in it, until none is left to drop: a
+/// requirement dropped in turn drops what requires it, however long the chain (A requires B requires C).
+/// @param set The set to trim.
+/// @param requirements The requirement rows to apply; CapabilityRequirementTable for the protocol's own.
+/// @return @p set without any capability whose requirement it does not hold.
+[[nodiscard]] CapabilitySet withRequirementsMet(CapabilitySet set,
+                                                std::span<CapabilityRequirement const> requirements);
+
 /// Intersects two sets.
 /// @param a First set.
 /// @param b Second set.
-/// @return The common idents, sorted and de-duplicated.
+/// @return The common idents, sorted and de-duplicated, without any capability whose requirement
+///         (CapabilityRequirementTable) is not among them (withRequirementsMet()).
 [[nodiscard]] CapabilitySet intersect(CapabilitySet const& a, CapabilitySet const& b);
 
 /// The outcome of a successful handshake.

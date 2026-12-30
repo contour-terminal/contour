@@ -216,7 +216,7 @@ core::platform::SteadyTimePoint RemoteController::extendedByProgress(core::platf
     return std::max(deadline, lastProgress + budget.handshake + promptedSince);
 }
 
-std::expected<void, std::string> RemoteController::awaitConnected(vthost::AttachBudget budget)
+std::expected<void, std::string> RemoteController::awaitConnected(vthost::AttachBudget const& budget)
 {
     bindPromptPause(budget.pause);
     startConnecting();
@@ -273,7 +273,8 @@ std::expected<void, std::string> RemoteController::awaitConnected(vthost::Attach
     }
 }
 
-std::optional<core::platform::SteadyTimePoint> RemoteController::attachDeadline(vthost::AttachBudget budget)
+std::optional<core::platform::SteadyTimePoint> RemoteController::attachDeadline(
+    vthost::AttachBudget const& budget)
 {
     if (!_pollStartedAt)
         _pollStartedAt = _clock.now();
@@ -298,7 +299,8 @@ std::optional<core::platform::SteadyTimePoint> RemoteController::attachDeadline(
     return std::nullopt;
 }
 
-std::optional<std::chrono::milliseconds> RemoteController::untilAttachDeadline(vthost::AttachBudget budget)
+std::optional<std::chrono::milliseconds> RemoteController::untilAttachDeadline(
+    vthost::AttachBudget const& budget)
 {
     auto const deadline = attachDeadline(std::move(budget));
     if (!deadline)

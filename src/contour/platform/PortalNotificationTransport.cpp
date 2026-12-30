@@ -22,7 +22,7 @@ namespace
     constexpr auto PortalSource = DBusSignalSource {
         .service = PortalService,
         .path = PortalPath,
-        .interface = NotificationPortalInterface,
+        .interfaceName = NotificationPortalInterface,
     };
 
     // The freedesktop close reason reported for an assumed close. There is no "we guessed" reason

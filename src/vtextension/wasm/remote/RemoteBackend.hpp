@@ -5,6 +5,8 @@
 /// The backend that runs extensions in a separate host: every runtime, module and instance it hands out
 /// forwards to a host reached through an IHostConnector, over the protocol's channels.
 
+#include <core/Clock.hpp>
+
 #include <cstdint>
 #include <memory>
 
@@ -19,7 +21,11 @@ namespace vtextension::wasm::remote
 class RemoteKindState;
 
 /// @return A new kind's state, to share between every remote backend the composition root creates.
-[[nodiscard]] std::shared_ptr<RemoteKindState> makeRemoteKindState();
+/// @param clock What bounds the charge of a call's wait on its host in real time
+/// (RemoteKindState::awaitHost());
+///        must outlive the kind.
+[[nodiscard]] std::shared_ptr<RemoteKindState> makeRemoteKindState(
+    core::IClock const& clock = core::defaultSteadyClock());
 
 /// Creates a backend running every module in a host the connector starts. Modules loaded under one identity
 /// on one runtime share a host; a module of an empty identity gets a host of its own. A host that dies fails

@@ -3,6 +3,7 @@
 #include <contour/command/CommandHistory.hpp>
 #include <contour/command/CommandHistoryStore.hpp>
 #include <contour/config/ChromeTokenGroups.hpp>
+#include <contour/config/ConfigSaveSettler.hpp>
 #include <contour/config/LayoutStore.hpp>
 #include <contour/config/ScrollBarMode.hpp>
 #include <contour/config/ShellKind.hpp>
@@ -26,6 +27,7 @@
 #include <contour/window/PaneHeaderPolicy.hpp>
 #include <contour/window/PaneKey.hpp>
 #include <contour/window/SaveLayoutCheck.hpp>
+#include <contour/window/ServedChrome.hpp>
 #include <contour/window/ShellIntegrationOffer.hpp>
 #include <contour/window/SidebarDropPolicy.hpp>
 #include <contour/window/SwitcherRows.hpp>
@@ -603,12 +605,21 @@ class TerminalSessionManager: public QObject, public vtworkspace::ModelEvents
     /// a refusal is shown to that window as a notice and logged, as is a window with no daemon.
     /// @param acting The session that triggered the action.
     void upgradeDaemon(TerminalSession const& acting);
+
+    /// Invokes a daemon extension's palette row on the daemon of the window hosting @p acting
+    /// (WindowBinding::invokeExtensionAction); a window with no daemon logs it and does nothing.
+    /// @param acting The session that triggered the action.
+    /// @param extension What the daemon's configuration calls the extension.
+    /// @param id The declared action's id; empty for the row that asks for a grant or restarts.
+    void invokeExtensionAction(TerminalSession const& acting,
+                               std::string const& extension,
+                               std::string const& id);
     /// @}
 
     /// Re-reads the master configuration from disk once (picking up any GUI side-file changes) into
     /// the app's configuration -- what the next new tab is built from -- and pushes it to every live
-    /// session, each under its own profile. Every reload goes through here: the settings page's
-    /// Save/Delete, the live_config file watcher, and the ReloadConfig and ResetConfig actions.
+    /// session, each under its own profile. For the settings page's Save/Delete, the ReloadConfig and
+    /// ResetConfig actions, and a file live_config found saved with an error: it says why in every window.
     /// @return Why the file could not be read; the app's configuration and the sessions are then
     ///         left as they were.
     [[nodiscard]] std::expected<void, std::string> reloadAllSessions();
@@ -738,11 +749,14 @@ class TerminalSessionManager: public QObject, public vtworkspace::ModelEvents
     /// @param beforeLeafSeed Invoked (when set) with each leaf pane immediately before its backing
     ///                 session is created — the hook attach mode uses to bind the pane about to be born
     ///                 to a specific remote session (via vthost::client::WireLayout::leafSession).
+    /// @param activation Whether each tab realized becomes @p window's active one: a daemon's tab the
+    ///                 daemon did not activate is realized in the background (contour::remote).
     /// @return false if @p layout has no tabs (nothing to apply); true otherwise.
     bool applyLayoutToWindow(vtworkspace::WorkspaceId window,
                              config::Layout const& layout,
                              std::optional<vtbackend::PageSize> pageSize = std::nullopt,
-                             std::function<void(config::LayoutPane const&)> const& beforeLeafSeed = {});
+                             std::function<void(config::LayoutPane const&)> const& beforeLeafSeed = {},
+                             vtworkspace::TabActivation activation = vtworkspace::TabActivation::Activate);
 
     // Keyboard tab navigation/reordering. Every entry point takes the ACTING session (the one that
     // received the keybinding) and targets that session's hosting window, so a keybinding in any
@@ -883,6 +897,12 @@ class TerminalSessionManager: public QObject, public vtworkspace::ModelEvents
     /// @param hostSession Its id there.
     [[nodiscard]] TerminalSession* sessionForHostId(window::HostIdentity const& host,
                                                     uint64_t hostSession) const;
+
+    /// The session a pane of @p binding's windows shows for the daemon session @p hostSession.
+    /// @param binding The link the windows are bound to.
+    /// @param hostSession The daemon's id of the session (@see hostSessionIdOf).
+    /// @return The session; null when no pane of those windows shows it (yet).
+    [[nodiscard]] TerminalSession* sessionShownBy(WindowBinding const& binding, uint64_t hostSession) const;
 
     /// The drag payload of the pane showing @p session.
     /// @return The payload; std::nullopt for a session no pane shows, or one the host has no id for yet.
@@ -1437,6 +1457,13 @@ class TerminalSessionManager: public QObject, public vtworkspace::ModelEvents
     /// @param session The session whose echo changed.
     void noteInputEchoChanged(TerminalSession const& session);
 
+    /// Tells every pane of @p tab which daemon-scoped extension draws it, as the daemon's layout says, and
+    /// repaints the tab's marker (WindowController::Roles::ServedByRole and ServedStripRole) when that
+    /// changed. GUI thread.
+    /// @param tab A tab of this manager's model.
+    /// @param mark Who draws it; nullopt for a tab whose panes run programs.
+    void noteServedTab(vtworkspace::Tab const& tab, std::optional<window::ServedMark> const& mark);
+
     /// Moves the OS's secure input to what window::desiredSecureInput says for the configured mode, whether
     /// one of our windows has focus, and the focused session's echo. Called at every change of the three:
     /// focus (session or window), an echo change, a session's removal, a reload. GUI thread.
@@ -1663,6 +1690,11 @@ class TerminalSessionManager: public QObject, public vtworkspace::ModelEvents
     [[nodiscard]] std::optional<SwitchTarget> daemonTargetOf(vtworkspace::WorkspaceId window) const;
 
     /// @param window A window of this manager.
+    /// @return The daemon extensions and their palette rows of @p window's daemon
+    ///         (WindowBinding::extensionPresence); empty for a window no binding serves.
+    [[nodiscard]] vthost::proto::ExtensionPresence extensionPresenceOf(vtworkspace::WorkspaceId window) const;
+
+    /// @param window A window of this manager.
     /// @return What the location chip calls @p window's daemon (window::locationDaemonName, from
     ///         daemonTargetOf() and hostLabelOf()); the host label for a window attached to a host that is
     ///         no daemon (a tmux attach); empty for a window whose sessions run in-process.
@@ -1705,6 +1737,12 @@ class TerminalSessionManager: public QObject, public vtworkspace::ModelEvents
     /// @return What @p window's drift badge shows: its own daemon's drift (WindowBinding::daemonDrift); null
     ///         for a local window.
     [[nodiscard]] window::DaemonDriftModel* daemonDriftOf(vtworkspace::WorkspaceId window) const noexcept;
+
+    /// @param window A window of this manager.
+    /// @return What @p window's consent dialog shows: its own daemon's extensions' questions
+    ///         (WindowBinding::daemonExtensionConsent); null for a local window.
+    [[nodiscard]] window::DaemonExtensionConsentModel* daemonExtensionConsentOf(
+        vtworkspace::WorkspaceId window) const noexcept;
 
     /// @param session A session of this manager.
     /// @return The remote host the window holding @p session is attached to; empty for a local window, and
@@ -2045,15 +2083,23 @@ class TerminalSessionManager: public QObject, public vtworkspace::ModelEvents
                                std::optional<vtpty::Process::ExecInfo> const& command,
                                SessionRole role);
 
-    /// Starts watching the configuration file when live_config asks for it; called as sessions are
-    /// created, because the file is not loaded yet when the manager is constructed. One watcher for
-    /// the whole app, so a save is read once rather than once per session.
-    void watchConfigFile();
+    /// Starts or stops watching the configuration's files, as live_config asks; called as sessions are
+    /// created, because the file is not loaded yet when the manager is constructed, and after a reload.
+    /// One watcher for the whole app, so a save is read once rather than once per session.
+    void followLiveConfig();
 
-    /// The watcher's change notification: watches the path again (an editor that saves by replacing
-    /// the file makes the watcher drop it) and schedules one reload.
-    /// @param path The file that changed.
-    void onConfigFileChanged(QString const& path);
+    /// One look at the configuration's files after a change was notified: loads them once their save is
+    /// finished (config::ConfigSaveSettler), or looks again shortly.
+    void lookAtConfigFiles();
+
+    /// Watches the configuration's files from anew, then reads them. The watcher may still follow a file
+    /// that an editor moved away and replaced. Only while _configWatch is there.
+    /// @return What the files hold.
+    [[nodiscard]] std::optional<config::ConfigFileContents> rewatchConfigFiles();
+
+    /// Makes @p loaded the app's configuration and gives it to every session and window.
+    /// @param loaded The configuration just read.
+    void applyLoadedConfig(config::Config loaded);
 
     /// Closes @p window if a tab transplant just emptied it — an empty window (no tabs) is not a valid
     /// state. Called after a cross-window tab move; MUST run after the transplant so removeWindow (via
@@ -2576,11 +2622,19 @@ class TerminalSessionManager: public QObject, public vtworkspace::ModelEvents
     /// done in the constructor because the configured capacity is not known that early — see there.
     bool _commandHistoryLoaded = false;
     std::chrono::seconds _earlyExitThreshold;
-    /// The live_config watcher, created by watchConfigFile() once the configuration is loaded.
-    std::unique_ptr<QFileSystemWatcher> _configFileWatcher;
-    /// Coalesces the change notifications of one save -- an editor writing in steps, and platforms
-    /// that report a write as several changes -- into one reload.
-    QTimer _configReloadTimer;
+    /// What live_config needs: who notifies of a change, and when a changed file is ready to be loaded.
+    struct ConfigWatch
+    {
+        QFileSystemWatcher watcher;
+        config::ConfigSaveSettler saves;
+
+        /// @param settler The settler, which knows what the configuration in use was loaded from.
+        explicit ConfigWatch(config::ConfigSaveSettler settler): saves { std::move(settler) } {}
+    };
+    /// There while live_config is on. @see followLiveConfig
+    std::unique_ptr<ConfigWatch> _configWatch;
+    /// Runs lookAtConfigFiles() after a change notification, and again while a save is under way.
+    QTimer _configLookTimer;
     // The process-wide "focused display". Session->display ownership lives on the pane tree; this is only
     // The single session that currently holds terminal (VT) focus across all windows, or nullptr.
     // setFocusedSession() is the only mutator that NOTIFIES (the symmetric focus-out/focus-in pair);

@@ -206,17 +206,17 @@ TEST_CASE("SharedObject.checkRefusesAWrongSize", "[vtextension]")
     // 32: less.
     auto const large = createSharedObject(32 * KiB, SharedObjectUse::GuestMemory);
     REQUIRE(large.has_value());
-    auto const small = createSharedObject(4 * KiB, SharedObjectUse::GuestMemory);
-    REQUIRE(small.has_value());
+    auto const smaller = createSharedObject(4 * KiB, SharedObjectUse::GuestMemory);
+    REQUIRE(smaller.has_value());
     CHECK(SharedMapping::map(large->get(), 4 * KiB, MapAccess::ReadOnly)
           == std::unexpected(SharedObjectError::WrongSize));
-    CHECK(SharedMapping::map(small->get(), 32 * KiB, MapAccess::ReadOnly)
+    CHECK(SharedMapping::map(smaller->get(), 32 * KiB, MapAccess::ReadOnly)
           == std::unexpected(SharedObjectError::WrongSize));
-    CHECK(SharedMapping::map(small->get(), 4 * KiB, MapAccess::ReadOnly).has_value());
+    CHECK(SharedMapping::map(smaller->get(), 4 * KiB, MapAccess::ReadOnly).has_value());
 #ifndef _WIN32
     CHECK(checkSharedObjectSize(large->get(), 4 * KiB) == std::unexpected(SharedObjectError::WrongSize));
-    CHECK(checkSharedObjectSize(small->get(), 32 * KiB) == std::unexpected(SharedObjectError::WrongSize));
-    CHECK(checkSharedObjectSize(small->get(), 4 * KiB).has_value());
+    CHECK(checkSharedObjectSize(smaller->get(), 32 * KiB) == std::unexpected(SharedObjectError::WrongSize));
+    CHECK(checkSharedObjectSize(smaller->get(), 4 * KiB).has_value());
     // What names no object cannot be asked.
     CHECK(checkSharedObjectSize(-1, 4 * KiB) == std::unexpected(SharedObjectError::Io));
 #endif

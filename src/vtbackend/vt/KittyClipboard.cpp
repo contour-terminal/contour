@@ -37,6 +37,8 @@ namespace
             packet.mimeType = core::base64::decode(value);
         else if (key == "id")
             packet.id = value;
+        else if (key == "status")
+            return std::unexpected(Error::Reply);
         // Unknown keys -- `name`, `pw`, and whatever the protocol grows next -- are ignored rather
         // than rejected, so that a packet carrying one still does the part we understand.
 

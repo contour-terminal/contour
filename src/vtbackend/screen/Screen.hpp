@@ -639,16 +639,41 @@ class Screen final: public SequenceHandler, public capabilities::StaticDatabase
 
     /// Erases every multi-cell block overlapping @p line between @p from and @p to inclusive.
     ///
-    /// A block cannot survive a sideways shift. insertChars()/deleteChars() move one line's cells and
-    /// know nothing about MulticellContinuation, so a shift carries a head sideways while the rows it
-    /// owns stay put -- leaving cells multicellBlockAt() can no longer resolve and that no later erase
-    /// can reach. Destroying each overlapping block whole beforehand is the same rule writing over one
-    /// follows, and the only way a shift can leave the grid consistent.
-    ///
-    /// @param line the line whose cells are about to move.
-    /// @param from leftmost column the shift touches.
-    /// @param to rightmost column the shift touches, inclusive.
+    /// @param line the line whose cells are about to change.
+    /// @param from leftmost column of the range.
+    /// @param to rightmost column of the range, inclusive.
     void eraseMulticellBlocksInRange(LineOffset line, ColumnOffset from, ColumnOffset to);
+
+    /// Erases the multi-cell block of @p line that lies on both sides of the left edge of @p column, if
+    /// there is one: a wide character whose other half is about to be erased, overwritten or moved.
+    /// @param line   The line about to change.
+    /// @param column The first column on the right side of the edge; the page's edges cut nothing.
+    void eraseMulticellBlockAcross(LineOffset line, ColumnOffset column);
+
+    /// Erases what a sideways shift of the cells of @p line between @p from and @p to inclusive cannot move
+    /// whole: the wide characters at the three edges it cuts the line at, and every block taller than the
+    /// line.
+    ///
+    /// A tall block cannot survive a sideways shift, which moves one line's cells and knows nothing about
+    /// MulticellContinuation: it would carry a head sideways while the rows it owns stay put -- leaving cells
+    /// multicellBlockAt() can no longer resolve and that no later erase can reach. Destroying each such block
+    /// whole beforehand is the same rule writing over one follows.
+    ///
+    /// @param line The line whose cells are about to move.
+    /// @param from Leftmost column the shift touches.
+    /// @param to   Rightmost column the shift touches, inclusive.
+    /// @param cut  The column that parts the cells that move from those that go.
+    void eraseMulticellBlocksCutByShift(LineOffset line,
+                                        ColumnOffset from,
+                                        ColumnOffset to,
+                                        ColumnOffset cut);
+
+    /// Erases what cells written into @p line left of a wide character on either side of the left edge of
+    /// @p edge: a head without its other half, or that half without a head. The counterpart of
+    /// eraseMulticellBlockAcross() for a write whose source must not change before it is read.
+    /// @param line The line that was written.
+    /// @param edge The first column on the right side of the edge; the page's edges cut nothing.
+    void eraseCutWideCharAt(LineOffset line, ColumnOffset edge);
 
     /// @return whether @p cell could be part of a multi-cell block, and so is worth resolving.
     ///
@@ -884,6 +909,10 @@ class Screen final: public SequenceHandler, public capabilities::StaticDatabase
     /// Asked before the standard sets, so a font loaded under `B` takes `ESC ( B` over.
     /// @return Whether the sequence designated a soft font.
     [[nodiscard]] bool tryDesignateSoftFont(Sequence const& seq);
+
+    /// @param mode A DEC private mode, as DECSET/DECRST name it.
+    /// @return Whether this terminal's SequenceAllowance lets the application set or reset @p mode.
+    [[nodiscard]] bool admitsDECMode(unsigned mode) const noexcept;
     void singleShiftSelect(CharsetTable table);
     void requestPixelSize(RequestPixelSize area);
     void requestCharacterSize(RequestPixelSize area);
@@ -2254,7 +2283,7 @@ class Screen final: public SequenceHandler, public capabilities::StaticDatabase
 #endif
 
     /// Not captured: a constant.
-    std::string_view _name;
+    std::string _name; ///< Owned, as the names of most pages are built at run time.
 
     /// Controls whether DECCARA/DECRARA operate on the full rectangle (true) or stream (false).
     bool _rectangularAttributeMode = true;

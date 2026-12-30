@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <vtpty/DetachedProcess.hpp>
+#include <vtpty/DirectoryHandle.hpp>
 #include <vtpty/MockPty.hpp>
 #include <vtpty/Process.hpp>
 #include <vtpty/ProcessPlacement.hpp>
@@ -7,10 +8,12 @@
 #include <vtpty/test/PtyReading.hpp>
 
 #include <core/Environment.hpp>
+#include <core/Utf8Path.hpp>
 #include <core/platform/Clock.hpp>
 #include <core/testing/ScopedTempDir.hpp>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <cerrno>
@@ -34,6 +37,8 @@
 #include <vector>
 
 #ifndef _WIN32
+    #include <vtpty/PreparedSpawn.hpp>
+    #include <vtpty/SpawnSpec.hpp>
     #include <vtpty/UnixPty.hpp>
 
     #include <sys/wait.h>
@@ -66,9 +71,10 @@ class UnstartablePty final: public vtpty::MockPty
 /// @return A Process for a shell on @p pty, not yet started.
 vtpty::Process shellOn(std::unique_ptr<vtpty::Pty> pty)
 {
-    return vtpty::Process {
-        execInfo("/bin/sh"), std::move(pty), /*escapeSandbox=*/false, std::make_shared<vtpty::NoPlacement>()
-    };
+    return vtpty::Process { execInfo("/bin/sh"),
+                            std::move(pty),
+                            vtpty::SandboxEscape::Contained,
+                            std::make_shared<vtpty::NoPlacement>() };
 }
 
 auto constexpr PageSize = vtpty::PageSize { vtpty::LineCount(24), vtpty::ColumnCount(80) };
@@ -141,7 +147,7 @@ vtpty::Process shellRunning(std::vector<std::string> arguments,
 {
     return vtpty::Process { execInfo("/bin/sh", std::move(arguments)),
                             vtpty::createPty(PageSize, std::nullopt),
-                            /*escapeSandbox=*/false,
+                            vtpty::SandboxEscape::Contained,
                             std::move(placement),
                             hangupGrace };
 }
@@ -158,6 +164,27 @@ class KillOnExit
     KillOnExit(KillOnExit&&) = delete;
     KillOnExit& operator=(KillOnExit&&) = delete;
     ~KillOnExit() { _process.terminate(vtpty::Process::TerminationHint::Kill); }
+
+  private:
+    vtpty::Process& _process;
+};
+
+/// Hangs up @p process's child and closes its pty when it goes out of scope, so that a failed check ends
+/// the test instead of leaving ~Process waiting on a child that is still writing to a pty nobody reads.
+/// Declare it right after the start: it then runs before the Process is destroyed.
+class HangUpOnExit
+{
+  public:
+    explicit HangUpOnExit(vtpty::Process& process): _process { process } {}
+    HangUpOnExit(HangUpOnExit const&) = delete;
+    HangUpOnExit& operator=(HangUpOnExit const&) = delete;
+    HangUpOnExit(HangUpOnExit&&) = delete;
+    HangUpOnExit& operator=(HangUpOnExit&&) = delete;
+    ~HangUpOnExit()
+    {
+        _process.terminate(vtpty::Process::TerminationHint::Hangup);
+        _process.pty().close();
+    }
 
   private:
     vtpty::Process& _process;
@@ -242,6 +269,7 @@ TEST_CASE("Process.withChild", "[process]")
     // is asked about, signalled and waited for.
     auto process = shellRunning({ "-c", "exec sleep 30" }, std::make_shared<vtpty::NoPlacement>());
     REQUIRE(process.start().has_value());
+    auto const processHangUp = HangUpOnExit { process };
     CHECK(process.alive());
     CHECK_FALSE(process.checkStatus().has_value());
 
@@ -264,6 +292,7 @@ TEST_CASE("Process.foregroundProcessName", "[process]")
     {
         auto process = shellRunning({ "-c", "exec sleep 30" }, std::make_shared<vtpty::NoPlacement>());
         REQUIRE(process.start().has_value());
+        auto const processHangUp = HangUpOnExit { process };
         // The shell execs sleep; until it has, the name is the shell's.
         auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds { 5 };
         auto name = process.foregroundProcessName();
@@ -286,6 +315,7 @@ TEST_CASE("Process.killEndsAChildThatRefusesToEnd", "[process]")
     auto process = shellRunning({ "-c", "trap '' HUP TERM; echo ready; exec sleep 30" },
                                 std::make_shared<vtpty::NoPlacement>());
     REQUIRE(process.start().has_value());
+    auto const processHangUp = HangUpOnExit { process };
     REQUIRE(printed(process, "ready"));
 
     process.terminate(vtpty::Process::TerminationHint::Hangup);
@@ -312,6 +342,7 @@ TEST_CASE("Process.closeEndsAChildThatIgnoresTheHangup", "[process]")
                                 std::make_shared<vtpty::NoPlacement>(),
                                 vtpty::HangupGrace { .duration = grace, .clock = clock });
     REQUIRE(process.start().has_value());
+    auto const processHangUp = HangUpOnExit { process };
     REQUIRE(printed(process, "ready"));
     auto waiting = std::future<void> {};
     auto const killOnExit = KillOnExit { process };
@@ -330,6 +361,33 @@ TEST_CASE("Process.closeEndsAChildThatIgnoresTheHangup", "[process]")
     CHECK(signalled->signum == SIGKILL);
 }
 
+TEST_CASE("Process.destructionEndsAChildThatIgnoresTheHangup", "[process]")
+{
+    // Freeing a Process that was never closed -- a session's last reference dropped -- waits for its child as
+    // close() does: hung up, then killed once the grace has passed, never waited for for good.
+    auto const grace = 50ms;
+    auto clock = core::platform::ManualClock {};
+    auto process = std::optional<vtpty::Process> {};
+    process.emplace(execInfo("/bin/sh", { "-c", "trap '' HUP TERM; echo ready; exec sleep 30" }),
+                    vtpty::createPty(PageSize, std::nullopt),
+                    vtpty::SandboxEscape::Contained,
+                    std::make_shared<vtpty::NoPlacement>(),
+                    vtpty::HangupGrace { .duration = grace, .clock = clock });
+    REQUIRE(process->start().has_value());
+    REQUIRE(printed(*process, "ready"));
+    auto const child = process->crossing().child;
+    REQUIRE(child.has_value());
+
+    auto const destroyed = std::async(std::launch::async, [&process] { process.reset(); });
+    std::this_thread::sleep_for(5 * grace); // time enough for a grace kept on any clock but its own
+    CHECK(destroyed.wait_for(0s) == std::future_status::timeout);
+    clock.advance(grace);
+    auto const ended = destroyed.wait_for(30s) == std::future_status::ready;
+    if (!ended)
+        ::kill(static_cast<pid_t>(child->pid), SIGKILL); // so that the test ends, failed
+    CHECK(ended);
+}
+
 TEST_CASE("Process.closeGivesAChildTheGraceToEndOnTheHangup", "[process]")
 {
     // The grace is the child's: one that takes a moment to end on the hangup -- a shell saving its
@@ -341,7 +399,7 @@ TEST_CASE("Process.closeGivesAChildTheGraceToEndOnTheHangup", "[process]")
         execInfo("/bin/sh",
                  { "-c", "trap 'sleep 0.5; exit 7' HUP; echo ready; while :; do sleep 0.01; done" }),
         vtpty::createPty(PageSize, std::nullopt),
-        /*escapeSandbox=*/false,
+        vtpty::SandboxEscape::Contained,
         std::make_shared<vtpty::NoPlacement>(),
         vtpty::HangupGrace { .duration = 200ms, .clock = clock });
     REQUIRE(process->start().has_value());
@@ -373,6 +431,7 @@ TEST_CASE("Process.parkedUntilReleased", "[process][placement]")
     auto process = shellRunning({ "-c", "printf ready; exec sleep 30" }, placement);
     auto const dropOnExit = DropOnExit { *placement };
     REQUIRE(process.start().has_value());
+    auto const processHangUp = HangUpOnExit { process };
     REQUIRE(placement->pids().size() == 1);
     auto const pid = placement->pids().front();
     #ifdef __linux__
@@ -396,6 +455,7 @@ TEST_CASE("Process.releasedWhenThePlacementDropsIt", "[process][placement]")
     auto placement = std::make_shared<RecordingPlacement>();
     auto process = shellRunning({ "-c", "printf ready; exec sleep 30" }, placement);
     REQUIRE(process.start().has_value());
+    auto const processHangUp = HangUpOnExit { process };
     placement->drop();
     CHECK(printed(process, "ready"));
     (void) hangUp(process);
@@ -410,7 +470,9 @@ TEST_CASE("Process.concurrentSpawnsDoNotWaitOnEachOther", "[process][placement]"
     auto second = shellRunning({ "-c", "printf second; exec sleep 30" }, placement);
     auto const dropOnExit = DropOnExit { *placement };
     REQUIRE(first.start().has_value());
+    auto const firstHangUp = HangUpOnExit { first };
     REQUIRE(second.start().has_value());
+    auto const secondHangUp = HangUpOnExit { second };
     auto const pids = placement->pids();
     REQUIRE(pids.size() == 2);
 
@@ -435,6 +497,7 @@ TEST_CASE("Process.spawnSettlesOnceTheChildHasItsTerminal", "[process][placement
     CHECK(process.spawnProgress() == vtpty::Process::SpawnProgress::Settled); // no child yet
     auto const dropOnExit = DropOnExit { *placement };
     REQUIRE(process.start().has_value());
+    auto const processHangUp = HangUpOnExit { process };
     REQUIRE(placement->pids().size() == 1);
     CHECK(process.spawnProgress() == vtpty::Process::SpawnProgress::InProgress);
 
@@ -457,10 +520,12 @@ TEST_CASE("Process.workingDirectoryIsTheOneTheChildStartsIn", "[process][placeme
     auto exec = execInfo("/bin/sh", { "-c", "printf ready; exec sleep 30" });
     exec.workingDirectory = start;
     auto placement = std::make_shared<RecordingPlacement>();
-    auto process =
-        vtpty::Process { exec, vtpty::createPty(PageSize, std::nullopt), /*escapeSandbox=*/false, placement };
+    auto process = vtpty::Process {
+        exec, vtpty::createPty(PageSize, std::nullopt), vtpty::SandboxEscape::Contained, placement
+    };
     auto const dropOnExit = DropOnExit { *placement };
     REQUIRE(process.start().has_value());
+    auto const processHangUp = HangUpOnExit { process };
     REQUIRE(placement->pids().size() == 1);
     REQUIRE(process.spawnProgress() == vtpty::Process::SpawnProgress::InProgress);
     CHECK(std::filesystem::path { process.workingDirectory() } == start);
@@ -484,6 +549,7 @@ TEST_CASE("Process.terminateWhileParked", "[process][placement]")
     auto process = shellRunning({ "-c", "exec sleep 30" }, placement);
     auto const dropOnExit = DropOnExit { *placement };
     REQUIRE(process.start().has_value());
+    auto const processHangUp = HangUpOnExit { process };
 
     CHECK(endedByHangup(hangUp(process)));
 
@@ -508,6 +574,7 @@ TEST_CASE("Process.readsAProgramThatNamesNoneAsACommandLine", "[process]")
     // as a POSIX shell reads one, its words ahead of the configured arguments.
     auto process = running(R"(/bin/sh -c 'printf "<%s>" "$0" "$@"' zero)", { "one two" });
     REQUIRE(process.start().has_value());
+    auto const processHangUp = HangUpOnExit { process };
     CHECK(printed(process, "<zero><one two>"));
     (void) hangUp(process);
 }
@@ -523,6 +590,7 @@ TEST_CASE("Process.runsAProgramPathWithSpacesAsItIs", "[process]")
 
     auto process = running(program.string(), { "-c", "printf 'ran as %s' it-is" });
     REQUIRE(process.start().has_value());
+    auto const processHangUp = HangUpOnExit { process };
     CHECK(printed(process, "ran as it-is"));
     (void) hangUp(process);
 }
@@ -540,6 +608,7 @@ TEST_CASE("Process.runsARelativeProgramFromItsWorkingDirectory", "[process]")
     exec.workingDirectory = directory.path();
     auto process = vtpty::testing::unplacedProcess(exec, PageSize);
     REQUIRE(process.start().has_value());
+    auto const processHangUp = HangUpOnExit { process };
     CHECK(printed(process, "ran as it-is"));
     (void) hangUp(process);
 }
@@ -552,8 +621,215 @@ TEST_CASE("Process.saysWhyItCannotEnterItsWorkingDirectory", "[process]")
     exec.workingDirectory = directory.path() / "no-such-directory";
     auto process = vtpty::testing::unplacedProcess(exec, PageSize);
     REQUIRE(process.start().has_value());
+    auto const processHangUp = HangUpOnExit { process };
     CHECK(printed(process, "no-such-directory\". No such file or directory"));
     (void) hangUp(process);
+}
+
+TEST_CASE("Process.a spawn by directory handle starts there even after the path is replaced",
+          "[process][trampoline]")
+{
+    // The handle is opened on `d`; then `d` moves away and a symlink to /tmp takes its name. A child entered
+    // by the path would start in /tmp; entered by the handle it starts where `d` went.
+    auto const scratch = core::testing::ScopedTempDir { "contour-process" };
+    auto const original = scratch.path() / "d";
+    auto const moved = scratch.path() / "moved";
+    std::filesystem::create_directory(original);
+    auto opened = vtpty::nativeDirectoryOpener().open(original.string());
+    REQUIRE(opened.has_value());
+    std::filesystem::rename(original, moved);
+    std::filesystem::create_directory_symlink("/tmp", original);
+
+    auto exec = execInfo("/bin/sh", { "-c", "printf '<%s>' \"$(pwd -P)\"" });
+    exec.workingDirectory = original;
+    exec.directory = std::make_shared<vtpty::DirectoryHandle const>(std::move(*opened));
+    auto process = vtpty::testing::unplacedProcess(exec, PageSize);
+    REQUIRE(process.start().has_value());
+    auto const processHangUp = HangUpOnExit { process };
+    CHECK(printed(process, std::format("<{}>", std::filesystem::canonical(moved).string())));
+    (void) hangUp(process);
+}
+
+TEST_CASE("Process.a program planted in a held directory is never found on the PATH", "[process][trampoline]")
+{
+    // An agent writes in its worktree: an `sh` it drops there, or in a directory a relative PATH entry names,
+    // must not run in place of the real one when the PATH has an empty entry (the working directory, as
+    // execvp() reads it) or a relative one. The program is found before the spawn, on absolute entries only,
+    // and the trampoline execs that path.
+    auto const scratch = core::testing::ScopedTempDir { "contour-process" };
+    auto const marker = scratch.path() / "planted-ran";
+    for (auto const& planted:
+         { scratch.path() / "sh", scratch.path() / "bin" / "sh", scratch.path() / "only-planted" })
+    {
+        std::filesystem::create_directories(planted.parent_path());
+        std::ofstream { planted } << std::format("#!/bin/sh\n: > '{}'\nprintf planted\n", marker.string());
+        std::filesystem::permissions(planted, std::filesystem::perms::owner_all);
+    }
+    auto opened = vtpty::nativeDirectoryOpener().open(scratch.path().string());
+    REQUIRE(opened.has_value());
+    auto const handle = std::make_shared<vtpty::DirectoryHandle const>(std::move(*opened));
+    auto const path = GENERATE(as<std::string> {}, ":/usr/bin:/bin", "bin:/usr/bin:/bin");
+    CAPTURE(path);
+
+    SECTION("the real program runs")
+    {
+        auto exec = execInfo("sh", { "-c", "printf 'ran %s' real" });
+        exec.workingDirectory = scratch.path();
+        exec.directory = handle;
+        exec.env["PATH"] = path;
+        auto process = vtpty::testing::unplacedProcess(exec, PageSize);
+        REQUIRE(process.start().has_value());
+        auto const processHangUp = HangUpOnExit { process };
+        CHECK(printed(process, "ran real"));
+        (void) hangUp(process);
+    }
+    SECTION("one only the directory has is not found")
+    {
+        auto exec = execInfo("only-planted", {});
+        exec.workingDirectory = scratch.path();
+        exec.directory = handle;
+        exec.env["PATH"] = path;
+        auto process = vtpty::testing::unplacedProcess(exec, PageSize);
+        auto const started = process.start();
+        auto const processHangUp = HangUpOnExit { process };
+        REQUIRE_FALSE(started.has_value());
+        CHECK(started.error().error == vtpty::StartError::SpawnFailed);
+    }
+    CHECK_FALSE(std::filesystem::exists(marker));
+}
+
+TEST_CASE("Process.a handle that holds no directory starts nothing", "[process][trampoline]")
+{
+    // Never the path in its place: a spawn told to start in a directory held open does, or fails.
+    auto exec = execInfo("/bin/sh", { "-c", "exit 0" });
+    exec.workingDirectory = "/tmp";
+    exec.directory = std::make_shared<vtpty::DirectoryHandle const>(vtpty::DirectoryHandle::unbacked("/tmp"));
+    auto process = vtpty::testing::unplacedProcess(exec, PageSize);
+    auto const started = process.start();
+    auto const processHangUp = HangUpOnExit { process };
+    REQUIRE_FALSE(started.has_value());
+    CHECK(started.error().error == vtpty::StartError::SpawnFailed);
+}
+
+TEST_CASE("Process.a directory removed since it was opened starts nothing", "[process][trampoline]")
+{
+    // Removed and made again at its name: the handle names a directory no path reaches any more.
+    auto const scratch = core::testing::ScopedTempDir { "contour-process" };
+    auto const worktree = scratch.path() / "worktree";
+    std::filesystem::create_directory(worktree);
+    auto opened = vtpty::nativeDirectoryOpener().open(worktree.string());
+    REQUIRE(opened.has_value());
+    std::filesystem::remove(worktree);
+    std::filesystem::create_directory(worktree);
+    auto const handle = std::make_shared<vtpty::DirectoryHandle const>(std::move(*opened));
+    CHECK(handle->isRemoved());
+
+    auto exec = execInfo("/bin/sh", { "-c", "exit 0" });
+    exec.workingDirectory = worktree;
+    exec.directory = handle;
+    auto process = vtpty::testing::unplacedProcess(exec, PageSize);
+    auto const started = process.start();
+    auto const processHangUp = HangUpOnExit { process };
+    REQUIRE_FALSE(started.has_value());
+    CHECK(started.error().error == vtpty::StartError::DirectoryMissing);
+}
+
+// A spawn refused after its pty started -- here for a handle that holds no directory -- closes it: a started
+// pty with no program on it would read nothing forever, and its pane would stay open and silent.
+TEST_CASE("Process.a start refused after its pty started closes it", "[process][trampoline]")
+{
+    auto exec = execInfo("/bin/sh", { "-c", "exit 0" });
+    exec.directory = std::make_shared<vtpty::DirectoryHandle const>(vtpty::DirectoryHandle::unbacked("/tmp"));
+    auto process = vtpty::testing::unplacedProcess(exec, PageSize);
+    auto const started = process.start();
+    REQUIRE_FALSE(started.has_value());
+    CHECK(process.pty().isClosed());
+}
+
+// A held-directory spawn runs its program or nothing: an executable that cannot be executed does not fall
+// back to the login shell, which would run in the directory under an environment meant for the program.
+TEST_CASE("Process.a held-directory program that cannot be executed starts no login shell",
+          "[process][trampoline]")
+{
+    auto const scratch = core::testing::ScopedTempDir { "contour-process" };
+    auto const program = scratch.path() / "not-a-program";
+    std::ofstream { program } << "\x01\x02 neither a binary nor a script\n";
+    std::filesystem::permissions(program, std::filesystem::perms::owner_all);
+    auto opened = vtpty::nativeDirectoryOpener().open(scratch.path().string());
+    REQUIRE(opened.has_value());
+
+    auto exec = execInfo(program.string(), {});
+    exec.workingDirectory = scratch.path();
+    exec.directory = std::make_shared<vtpty::DirectoryHandle const>(std::move(*opened));
+    auto process = vtpty::testing::unplacedProcess(exec, PageSize);
+    REQUIRE(process.start().has_value());
+    auto const processHangUp = HangUpOnExit { process };
+    auto const text = vtpty::testing::readUntil(
+        process, [](std::string_view output) { return output.contains("Out of luck"); });
+    CHECK(text.contains("Failed to spawn " + program.string()));
+    CHECK(text.contains("Out of luck"));
+    CHECK_FALSE(text.contains("Trying login shell"));
+    (void) hangUp(process);
+}
+
+TEST_CASE("Process.lets the directory it was started in go", "[process][trampoline]")
+{
+    auto const directory = core::testing::ScopedTempDir { "contour-process" };
+    auto opened = vtpty::nativeDirectoryOpener().open(directory.path().string());
+    REQUIRE(opened.has_value());
+    auto const handle = std::make_shared<vtpty::DirectoryHandle const>(std::move(*opened));
+    CHECK_FALSE(handle->isRemoved());
+    auto exec = execInfo("/bin/sh", { "-c", "printf ready" });
+    exec.directory = handle;
+    auto process = vtpty::testing::unplacedProcess(exec, PageSize);
+    REQUIRE(handle.use_count() == 3); // this test's, exec's, and the process's
+    REQUIRE(process.start().has_value());
+    auto const processHangUp = HangUpOnExit { process };
+    CHECK(handle.use_count() == 2);
+    CHECK(printed(process, "ready"));
+    (void) hangUp(process);
+}
+
+TEST_CASE("Process.a held directory is entered only on this machine's trampoline", "[process]")
+{
+    // flatpak-spawn runs the program on the host, and can be handed only the path.
+    CHECK(vtpty::heldDirectorySpawnOn(vtpty::ProgramHost::ThisMachine)
+          == vtpty::HeldDirectorySpawn::Supported);
+    CHECK(vtpty::heldDirectorySpawnOn(vtpty::ProgramHost::SandboxHost)
+          == vtpty::HeldDirectorySpawn::Unsupported);
+    CHECK(vtpty::Process::heldDirectorySpawn(vtpty::SandboxEscape::Escapes)
+          == vtpty::heldDirectorySpawnOn(vtpty::Process::programHost(vtpty::SandboxEscape::Escapes)));
+}
+
+TEST_CASE("Process.a terminal launch carries at most 11 descriptors", "[process][trampoline]")
+{
+    // What a PTY keeper is handed for a terminal launch: the trampoline's slots and its spec socket, then the
+    // four descriptors the keeper keeps, then the executable -- within keeper::Spawn::MaxDescriptors (12).
+    constexpr auto KeptByTheKeeper = std::size_t { 4 };
+    constexpr auto MostDescriptors = vtpty::TerminalLaunchSlotCount + 1 + KeptByTheKeeper + 1;
+    static_assert(MostDescriptors == 11);
+
+    auto const directory = core::testing::ScopedTempDir { "contour-process" };
+    auto opened = vtpty::nativeDirectoryOpener().open(directory.path().string());
+    REQUIRE(opened.has_value());
+    auto exec = execInfo("/bin/sh", { "-c", "exit 0" });
+    exec.workingDirectory = directory.path();
+    exec.directory = std::make_shared<vtpty::DirectoryHandle const>(std::move(*opened));
+    auto pty = vtpty::createPty(PageSize, std::nullopt);
+    REQUIRE(pty->start().has_value());
+    auto const prepared =
+        vtpty::prepareTrampolineSpawn(*pty, exec, vtpty::SandboxEscape::Contained, std::nullopt);
+    REQUIRE(prepared.has_value());
+    // The spec socket, and one slot per descriptor handed over -- each a terminal launch's.
+    CHECK(prepared->childFds.size() <= vtpty::TerminalLaunchSlotCount + 1);
+    auto slots = vtpty::TrampolineSlots {};
+    for (auto const& [target, copy]: prepared->childFds)
+        if (target != vtpty::SpawnSpecFd)
+            for (auto const index: std::views::iota(std::uint8_t { 0 }, vtpty::TrampolineSlotCount))
+                if (vtpty::trampolineFd(static_cast<vtpty::TrampolineSlot>(index)) == target)
+                    slots = slots.with(static_cast<vtpty::TrampolineSlot>(index));
+    CHECK((slots.raw() & ~vtpty::TerminalLaunchSlots.raw()) == 0);
+    CHECK(slots.has(vtpty::TrampolineSlot::WorkingDirectory));
 }
 
 TEST_CASE("Process.keepsWhatItSaidUntilItIsRead", "[process][pty]")
@@ -568,6 +844,7 @@ TEST_CASE("Process.keepsWhatItSaidUntilItIsRead", "[process][pty]")
         exec.workingDirectory = directory.path() / "no-such-directory";
         auto process = vtpty::testing::unplacedProcess(exec, PageSize);
         REQUIRE(process.start().has_value());
+        auto const processHangUp = HangUpOnExit { process };
         std::this_thread::sleep_for(200ms);
         REQUIRE(printed(process, "no-such-directory\". No such file or directory"));
         (void) hangUp(process);
@@ -582,7 +859,11 @@ TEST_CASE("Process.doesNotWaitForeverForAReaderToSayItsPiece", "[process][pty]")
     exec.workingDirectory = directory.path() / "no-such-directory";
     auto process = vtpty::testing::unplacedProcess(exec, PageSize);
     REQUIRE(process.start().has_value());
-    auto waiting = std::async(std::launch::async, [&process] { return process.wait(); });
+    // Declared before the hang-up: should the wait not end, the hang-up runs first and ends it, rather than
+    // the future's destructor waiting for it for good.
+    auto waiting = std::future<std::optional<vtpty::Process::ExitStatus>> {};
+    auto const processHangUp = HangUpOnExit { process };
+    waiting = std::async(std::launch::async, [&process] { return process.wait(); });
     REQUIRE(waiting.wait_for(30s) == std::future_status::ready);
     auto const status = waiting.get();
     REQUIRE(status.has_value());
@@ -595,6 +876,7 @@ TEST_CASE("Process.fallsBackFromAProgramThatIsNotThere", "[process]")
     // login shell instead.
     auto process = running("contour-no-such-program", {});
     REQUIRE(process.start().has_value());
+    auto const processHangUp = HangUpOnExit { process };
     CHECK(printed(process, "Failed to spawn contour-no-such-program"));
     (void) hangUp(process);
 }
@@ -616,6 +898,7 @@ TEST_CASE("Process.theShellStartsWithNoSignalBlocked", "[process]")
     // case's failure on master's Packaging for Ubuntu 26.04 job (run 43696779853).
     auto process = running("/bin/sh", { "-c", "exec grep SigBlk /proc/self/status" });
     auto const started = process.start();
+    auto const processHangUp = HangUpOnExit { process };
     REQUIRE(pthread_sigmask(SIG_SETMASK, &previous, nullptr) == 0);
     REQUIRE(started.has_value());
     CHECK(printed(process, "SigBlk:\t0000000000000000"));
@@ -866,6 +1149,7 @@ TEST_CASE("Process.adopt.reportsTheExitStatusOfItsChild", "[process][handover]")
     auto original =
         vtpty::testing::unplacedProcess(execInfo("/bin/sh", { "-c", "sleep 0.2; exit 7" }), PageSize);
     REQUIRE(original.start().has_value());
+    auto const originalHangUp = HangUpOnExit { original };
     auto* const unixPty = dynamic_cast<vtpty::UnixPty*>(&original.pty());
     REQUIRE(unixPty != nullptr);
     auto const released = unixPty->releaseHandover();
@@ -895,6 +1179,7 @@ TEST_CASE("Process.handoverChild.readsTheChildAndKeepsIt", "[process][handover]"
     auto process = vtpty::testing::unplacedProcess(execInfo("/bin/sh", { "-c", "exit 5" }), PageSize);
     CHECK_FALSE(process.handoverChild().has_value()); // none spawned yet
     REQUIRE(process.start().has_value());
+    auto const processHangUp = HangUpOnExit { process };
 
     // What releaseChild() would give up, read while the process keeps it: it still reaps its child.
     auto const child = process.handoverChild();
@@ -931,10 +1216,146 @@ TEST_CASE("Process.canAdopt.asksWithoutTakingAnything", "[process][handover]")
     // A child of ours can be adopted until it is reaped, and not after.
     auto process = vtpty::testing::unplacedProcess(execInfo("/bin/sh", { "-c", "exit 3" }), PageSize);
     REQUIRE(process.start().has_value());
+    auto const processHangUp = HangUpOnExit { process };
     auto const child = process.handoverChild();
     REQUIRE(child.has_value());
     CHECK(vtpty::Process::canAdopt(*child).has_value());
     REQUIRE(process.wait().has_value());
     CHECK_FALSE(vtpty::Process::canAdopt(*child).has_value());
+}
+#endif
+
+TEST_CASE("Process.applyCommandOverride keeps removedEnvironment and the directory", "[process]")
+{
+    auto shell = execInfo("/bin/sh", { "-l" });
+    shell.removedEnvironment = { "SHELL_WITHHELD" };
+    auto commandOverride = execInfo("tool", { "--model", "large" });
+    commandOverride.workingDirectory = "/w/repo/item";
+    commandOverride.env = { { "GIT_CONFIG_COUNT", "1" } };
+    commandOverride.removedEnvironment = { "GIT_DIR", "GH_REPO" };
+    commandOverride.directory =
+        std::make_shared<vtpty::DirectoryHandle const>(vtpty::DirectoryHandle::unbacked("/w/repo/item"));
+
+    vtpty::Process::applyCommandOverride(shell, commandOverride);
+
+    CHECK(shell.program == "tool");
+    CHECK(shell.arguments == std::vector<std::string> { "--model", "large" });
+    CHECK(shell.workingDirectory == "/w/repo/item");
+    CHECK(shell.env.at("GIT_CONFIG_COUNT") == "1");
+    CHECK(shell.removedEnvironment == std::vector<std::string> { "SHELL_WITHHELD", "GIT_DIR", "GH_REPO" });
+    CHECK(shell.directory == commandOverride.directory);
+
+    // An override holding no directory leaves the shell's.
+    auto plain = execInfo("/bin/sh");
+    vtpty::Process::applyCommandOverride(shell, plain);
+    CHECK(shell.directory == commandOverride.directory);
+}
+
+#ifndef _WIN32
+TEST_CASE("Process.findsProgramOnThePathTheChildIsGiven", "[process]")
+{
+    auto const scratch = core::testing::ScopedTempDir { "contour-finds-program" };
+    auto const program = scratch.path() / "agent";
+    std::ofstream { program } << "#!/bin/sh\n";
+    std::filesystem::permissions(program, std::filesystem::perms::owner_all);
+
+    auto exec = vtpty::Process::ExecInfo {};
+    exec.program = "agent";
+    exec.env["PATH"] = scratch.path().string();
+    CHECK(vtpty::Process::findsProgram(exec));
+
+    exec.program = "not-installed-anywhere";
+    CHECK_FALSE(vtpty::Process::findsProgram(exec));
+
+    // Withheld and not set again, the inherited PATH is gone, and the program with it.
+    exec.program = "agent";
+    exec.env.clear();
+    exec.removedEnvironment = { "PATH" };
+    CHECK_FALSE(vtpty::Process::findsProgram(exec));
+}
+
+// As on Windows, a held directory's program is found by the spawn's own lookup: an executable on an absolute
+// entry of the child's PATH, never one planted in the directory.
+TEST_CASE("Process.findsProgram in a held directory finds only an executable on an absolute PATH entry",
+          "[process]")
+{
+    auto const scratch = core::testing::ScopedTempDir { "contour-finds-held-program" };
+    auto const bin = scratch.path() / "bin";
+    auto const work = scratch.path() / "work";
+    std::filesystem::create_directories(bin);
+    std::filesystem::create_directories(work);
+    for (auto const& file: { bin / "tool", work / "planted" })
+    {
+        std::ofstream { file } << "#!/bin/sh\n";
+        std::filesystem::permissions(file, std::filesystem::perms::owner_all);
+    }
+    std::ofstream { bin / "plain" } << "data\n";
+
+    auto opened = vtpty::nativeDirectoryOpener().open(work.string());
+    REQUIRE(opened.has_value());
+    auto exec = vtpty::Process::ExecInfo {};
+    exec.workingDirectory = work;
+    exec.directory = std::make_shared<vtpty::DirectoryHandle const>(std::move(*opened));
+    auto const findsUnder = [&exec](std::string program, std::string path) {
+        exec.program = std::move(program);
+        exec.env["PATH"] = std::move(path);
+        return vtpty::Process::findsProgram(exec);
+    };
+    auto const binPath = bin.string();
+    CHECK(findsUnder("tool", binPath));
+    CHECK_FALSE(findsUnder("plain", binPath));
+    CHECK_FALSE(findsUnder("planted", binPath));
+    CHECK_FALSE(findsUnder("planted", ":" + binPath));
+}
+#endif
+
+#ifdef _WIN32
+// Windows has no sandbox to escape: a held directory is entered by its verified path, under either policy.
+TEST_CASE("Process.a held directory can be entered on Windows", "[process]")
+{
+    CHECK(vtpty::Process::heldDirectorySpawn(vtpty::SandboxEscape::Contained)
+          == vtpty::HeldDirectorySpawn::Supported);
+    CHECK(vtpty::Process::heldDirectorySpawn(vtpty::SandboxEscape::Escapes)
+          == vtpty::HeldDirectorySpawn::Supported);
+}
+
+// pane-open asks whether the program is found before it opens a tab: for a held directory the answer is the
+// spawn's own lookup -- an .exe on an absolute entry of the child's PATH, never a batch file, never one in
+// the directory -- so a program the spawn would refuse is named missing rather than opened into a failing
+// tab.
+TEST_CASE("Process.findsProgram in a held directory finds only an .exe on an absolute PATH entry",
+          "[process]")
+{
+    auto const scratch = core::testing::ScopedTempDir { "contour-finds-held-program" };
+    auto const bin = scratch.path() / "bin";
+    auto const work = scratch.path() / "work";
+    std::filesystem::create_directories(bin);
+    std::filesystem::create_directories(work);
+    std::ofstream { bin / "tool.exe" } << "MZ";
+    std::ofstream { bin / "script.cmd" } << "@echo off\r\n";
+    std::ofstream { work / "planted.exe" } << "MZ";
+
+    auto opened = vtpty::nativeDirectoryOpener().open(core::pathToUtf8(work));
+    REQUIRE(opened.has_value());
+    auto exec = vtpty::Process::ExecInfo {};
+    exec.workingDirectory = work;
+    exec.directory = std::make_shared<vtpty::DirectoryHandle const>(std::move(*opened));
+    exec.env = { { "Path", core::pathToUtf8(bin) } };
+
+    auto const findsUnder = [&exec](std::string program, std::string path) {
+        exec.program = std::move(program);
+        exec.env["Path"] = std::move(path);
+        return vtpty::Process::findsProgram(exec);
+    };
+    auto const binPath = core::pathToUtf8(bin);
+    CHECK(findsUnder("tool", binPath));
+    CHECK_FALSE(findsUnder("script", binPath));
+    CHECK_FALSE(findsUnder("script.cmd", binPath));
+    CHECK_FALSE(findsUnder("planted", binPath));
+    CHECK_FALSE(findsUnder("planted", ".;" + binPath));
+
+    // A spawn without a held directory keeps its own lookup, which runs a batch file through cmd.exe.
+    exec.directory.reset();
+    CHECK(findsUnder("script.cmd", binPath));
 }
 #endif

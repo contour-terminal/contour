@@ -446,6 +446,7 @@ TerminalSession::TerminalSession(TerminalSessionManager* manager,
                 vtbackend::randomSemanticBlockTokens(),
                 app.linkDetectionServices(),
                 terminalExtensionServices(),
+                nullptr, // A window's own session hosts no daemon-scoped extension.
                 app.gitHeadServices(),
                 mediaAccess == MediaAccess::LocalFiles ? std::optional { app.kittyMediumServices() }
                                                        : std::nullopt,
@@ -470,7 +471,7 @@ TerminalSession::TerminalSession(TerminalSessionManager* manager,
                        app.hostPlatform())
     }
 {
-    // live_config is watched once, by the manager (TerminalSessionManager::reloadAllSessions), not per
+    // live_config is watched once, by the manager (TerminalSessionManager::followLiveConfig), not per
     // session: one save is one parse, and the app's configuration is updated before the sessions are.
     _musicalNotesBuffer.reserve(16);
 
@@ -537,6 +538,14 @@ void TerminalSession::setHostConnection(vthost::client::ConnectionState state)
         emit reconnectingChanged();
     if (paneState() != lastPaneState)
         emit paneStateChanged();
+}
+
+void TerminalSession::setServedMark(std::optional<window::ServedMark> mark)
+{
+    if (_hosting != SessionHosting::Remote || _servedMark == mark)
+        return;
+    _servedMark = std::move(mark);
+    emit servedChanged();
 }
 
 TerminalSession::~TerminalSession()
@@ -612,11 +621,21 @@ void TerminalSession::detachDisplay(DisplaySurface& display)
     // A size indicator still held on the display that goes would never settle: its next display's first
     // resize must read as the page, not as this burst's zoom.
     _sizeIndicatorBurst = SizeIndicatorBurst::Idle;
+    // It announces against the display that goes. The next display brings its own.
+    _announcer = std::make_unique<platform::NullAnnouncer>();
     _display = nullptr;
     // A pane nobody sees -- in another tab -- builds no frame that would take its running time back, so its
     // redraw stops here rather than waking the app once a second for good (I1). A minimised window keeps its
     // display, and is stopped by its exposure instead (wantsRunningStatusRedraw()).
     _runningStatusTimer.stop();
+}
+
+void TerminalSession::postThrough(DisplaySurface& display, std::function<void()> fun)
+{
+    display.post([owner = _postTarget, fun = std::move(fun)]() {
+        if (!owner->isWithdrawn())
+            fun();
+    });
 }
 
 display::ForcedFontDpiProvider* TerminalSession::forcedFontDpiProvider() noexcept
@@ -960,7 +979,7 @@ void TerminalSession::bufferChanged(vtbackend::ScreenType type)
     requestScrollbarMarksRefresh(); // the alternate screen shows no ticks
     // Re-check _display at dispatch: a tab switch or split collapse may have detached it (via
     // TerminalDisplay::setSession -> detachDisplay) between this post and the GUI thread running it.
-    _display->post([this, type]() {
+    postThrough(*_display, [this, type]() {
         if (_display)
             _display->bufferChanged(type);
     });
@@ -1264,6 +1283,7 @@ void TerminalSession::executeRole(GuardedRole role, PermissionDecision decision,
         case GuardedRole::BigPaste: applyPendingPaste(decision, memory); break;
         case GuardedRole::RerunCommand: applyPendingRerun(decision, memory); break;
         case GuardedRole::SwitchWindow: applyPendingSwitch(decision, memory); break;
+        case GuardedRole::RunLinkedProgram: applyPendingLinkedProgram(decision, memory); break;
     }
 }
 
@@ -1379,6 +1399,8 @@ std::optional<PermissionPrompt> TerminalSession::currentPermissionPrompt()
                 return switchWindowPrompt(SwitchTarget {}, {}, SwitchRemembering::Withheld);
             return switchWindowPrompt(
                 _pendingSwitch->target, _pendingSwitch->sourceDaemon, _pendingSwitch->remembering);
+        case GuardedRole::RunLinkedProgram:
+            return runLinkedProgramPrompt(_pendingLinkedProgram.value_or(std::string {}));
     }
     return std::nullopt;
 }
@@ -1501,7 +1523,7 @@ void TerminalSession::postPermissionRequest(GuardedRole role)
     // Allow branch runs the role's executor synchronously -- work that belongs on the GUI thread, like
     // every other guarded role's executor. The configured permission is read inside the lambda, on the
     // GUI thread, because a config reload may replace the profile under us.
-    _display->post([this, role]() { requestPermission(configuredPermissionFor(role), role); });
+    postThrough(*_display, [this, role]() { requestPermission(configuredPermissionFor(role), role); });
 }
 
 void TerminalSession::requestPermission(config::Permission allowedByConfig, GuardedRole role)
@@ -1991,7 +2013,7 @@ void TerminalSession::requestCaptureBuffer(LineCount lines, vtbackend::CaptureLi
     // step that asks about it: added here, it would be served by a click on a question that was shown before
     // it arrived -- a larger capture granted by a click on a smaller one. The configured permission is read
     // in the lambda for the reason postPermissionRequest() gives.
-    _display->post([this, lines, mode]() {
+    postThrough(*_display, [this, lines, mode]() {
         _pendingBufferCaptures.emplace_back(CaptureBufferRequest { .lines = lines, .mode = mode });
         requestPermission(configuredPermissionFor(GuardedRole::CaptureBuffer), GuardedRole::CaptureBuffer);
     });
@@ -2085,7 +2107,7 @@ void TerminalSession::setFontDef(vtbackend::FontDef const& fontDef)
     // Raised on the parser thread. The pending font is GUI-thread state -- the gate, its executor and the
     // prompt read it there -- so it is written there too, in the posted request, never here. The configured
     // permission is read in it for the reason postPermissionRequest() gives.
-    _display->post([this, fontDef]() {
+    postThrough(*_display, [this, fontDef]() {
         _pendingFontChange = fontDef;
         requestPermission(configuredPermissionFor(GuardedRole::ChangeFont), GuardedRole::ChangeFont);
     });
@@ -2158,7 +2180,7 @@ void TerminalSession::setPointerShape(std::string_view cssName)
     {
         _applicationPointerShape = std::nullopt;
         if (_display)
-            _display->post([this]() { setDefaultCursor(); });
+            postThrough(*_display, [this]() { setDefaultCursor(); });
         return;
     }
 
@@ -3000,7 +3022,7 @@ void TerminalSession::requestWindowResize(LineCount lines, ColumnCount columns)
 
     sessionLog()("Application request to resize window: {}x{} cells", columns, lines);
     // Re-check _display at dispatch: pane rebinding may detach it before the GUI thread runs this.
-    _display->post([this, lines, columns]() {
+    postThrough(*_display, [this, lines, columns]() {
         if (_display)
             _display->resizeWindow(lines, columns);
     });
@@ -3010,7 +3032,7 @@ void TerminalSession::resizeTerminalToDisplaySize()
 {
     // Re-check _display at dispatch: pane rebinding may detach it before the GUI thread runs this.
     if (_display)
-        _display->post([this]() {
+        postThrough(*_display, [this]() {
             if (_display)
                 _display->resizeTerminalToDisplaySize();
         });
@@ -3023,7 +3045,7 @@ void TerminalSession::requestWindowResize(Width width, Height height)
 
     sessionLog()("Application request to resize window: {}x{} pixels", width, height);
     // Re-check _display at dispatch: pane rebinding may detach it before the GUI thread runs this.
-    _display->post([this, width, height]() {
+    postThrough(*_display, [this, width, height]() {
         if (_display)
             _display->resizeWindow(width, height);
     });
@@ -3094,12 +3116,10 @@ QString TerminalSession::title() const
     // under _stateMutex). Read the locked copy via resolvedWindowTitle() rather than the lock-free
     // windowTitle() reference, which would tear (or use-after-free on a string reallocation) against that
     // writer. Native tabs/splits make these GUI-thread title reads far more frequent.
-    auto const windowTitle = resolvedWindowTitle();
-#ifndef NDEBUG
-    return QString::fromStdString(windowTitle + " - Contour (DEBUG)");
-#else
-    return QString::fromStdString(windowTitle + " - Contour");
-#endif
+    //
+    // The session's own title, as every label inside the window shows it (pane header, tab, sidebar): only
+    // the OS window title adds the application's name (WindowController::windowTitle, window::osWindowTitle).
+    return QString::fromStdString(resolvedWindowTitle());
 }
 
 template <typename Change>
@@ -3488,7 +3508,7 @@ void TerminalSession::setTerminalProfile(string const& configProfileName)
 
     // OSC-driven profile switch (application explicitly requested it): fit the window to the new
     // profile's terminal_size, as with the {ChangeProfile} keybinding.
-    _display->post([this, name = string(configProfileName)]() {
+    postThrough(*_display, [this, name = string(configProfileName)]() {
         activateProfile(name, ProfileWindowSizePolicy::Apply);
     });
 }
@@ -3572,10 +3592,12 @@ void TerminalSession::searchBarOpened()
 
 void TerminalSession::searchBarClosed()
 {
-    // Only the bar's own visibility is dropped here -- NOT the pattern, which deliberately outlives
-    // it so F3 keeps stepping and the matches stay lit. What this ends is the tallying: nothing
-    // displays a count now, and walking the scrollback every 250 ms to compute one is the exact cost
-    // the flag exists to avoid. Told by the bar rather than inferred, because only the bar knows.
+    // Only the bar's own visibility is dropped here -- NOT the pattern: this is also how the bar is handed
+    // over to another session (SearchBar.qml's _syncOpenState), and the session left behind keeps its search
+    // for when the user returns. A dismissal ends the search as well, through endSearch(). What this ends is
+    // the tallying: nothing displays a count now, and walking the scrollback every 250 ms to compute one is
+    // the exact cost the flag exists to avoid. Told by the bar rather than inferred, because only the bar
+    // knows.
     _isSearchBarOpen.store(false, std::memory_order_relaxed);
     _searchTallyTimer.stop();
     // And the count being walked: a jump it was to make goes with it, or reopening the bar would move the
@@ -3587,6 +3609,13 @@ void TerminalSession::searchBarClosed()
     // stranded flag means screenUpdated() never posts again, so re-opening the bar would show a count
     // that no longer follows new output. Same hazard attachDisplay() heals for the cursor-moved flag.
     _searchTallyPostPending.clear(std::memory_order_release);
+}
+
+void TerminalSession::endSearch()
+{
+    // The empty pattern is the cleared search: Terminal::clearSearch() under the lock, then the summary, the
+    // focused rows and the toggles published as for any other pattern.
+    setSearchPattern(QString {});
 }
 
 void TerminalSession::searchCleared()
@@ -5487,7 +5516,7 @@ void TerminalSession::cursorPositionChanged()
     if (_cursorMovedPostPending.test_and_set(std::memory_order_acq_rel))
         return;
 
-    display->post([this]() {
+    postThrough(*display, [this]() {
         _cursorMovedPostPending.clear(std::memory_order_release);
         if (auto* target = _display)
             target->reportCursorMoved();
@@ -6654,7 +6683,7 @@ bool TerminalSession::operator()(actions::SaveScreenshot)
     // log in English, the other is shown to the user and therefore goes through tr().
     auto const notice =
         tr("Saving screenshot to %1").arg(QDir::toNativeSeparators(platform::toQString(savePath)));
-    _display->post([this, notice]() { emit showNotification(tr("Screenshot"), notice); });
+    postThrough(*_display, [this, notice]() { emit showNotification(tr("Screenshot"), notice); });
     return true;
 }
 
@@ -6664,7 +6693,7 @@ bool TerminalSession::operator()(actions::CopyScreenshot)
     sessionLog()("Saving screenshot to clipboard");
 
     auto const notice = tr("Screenshot copied to the clipboard.");
-    _display->post([this, notice]() { emit showNotification(tr("Screenshot"), notice); });
+    postThrough(*_display, [this, notice]() { emit showNotification(tr("Screenshot"), notice); });
 
     return true;
 }
@@ -7711,6 +7740,12 @@ bool TerminalSession::operator()(actions::UpgradeDaemon)
     return true;
 }
 
+bool TerminalSession::operator()(actions::ExtensionAction const& event)
+{
+    _manager->invokeExtensionAction(*this, event.extension, event.id);
+    return true;
+}
+
 bool TerminalSession::operator()(actions::SaveLayout const& event)
 {
     // Naming no layout means "ask me for one": open the save-as prompt (the mirror of a colorless
@@ -7757,6 +7792,10 @@ bool TerminalSession::reloadConfig(config::Config newConfig, string const& profi
     // clang-format on
 
     _config = std::move(newConfig);
+    // Global rather than per-profile, so it rides on the reload, not on activateProfile(). The renderer was
+    // built with the previous style and keeps it until told.
+    if (_display != nullptr)
+        _display->setBoxDrawingStyle(config::boxDrawingStyleFor(_config));
     // Passive config-file reload: keep the user's live window size (default Preserve policy). Only an
     // explicit profile switch re-fits the window to the profile's terminal_size.
     activateProfile(profileName);
@@ -8004,7 +8043,7 @@ void TerminalSession::activateProfile(string const& newProfileName, ProfileWindo
     // window's size hints, which reserve the same frame. A reload that changed neither keeps its page.
     // _display is re-checked at dispatch: pane rebinding may detach it before the GUI thread runs this.
     if (pageFrameOf(_terminal, _profile) != fittedFrame && _display != nullptr)
-        _display->post([this]() {
+        postThrough(*_display, [this]() {
             if (_display)
                 _display->refitPage();
         });
@@ -8025,7 +8064,7 @@ void TerminalSession::activateProfile(string const& newProfileName, ProfileWindo
     if (_display != nullptr && windowSizePolicy == ProfileWindowSizePolicy::Apply)
     {
         auto const configuredSize = _profile.terminalSize.value();
-        _display->post([this, configuredSize]() {
+        postThrough(*_display, [this, configuredSize]() {
             if (_display != nullptr)
                 _display->resizeWindow(configuredSize.lines, configuredSize.columns);
         });
@@ -8409,17 +8448,43 @@ void TerminalSession::followHyperlink(vtbackend::HyperlinkInfo const& hyperlink)
         return;
     }
 
-    auto args = QStringList { "config", platform::toQString(_config.configFile) };
-    if (action == LocalFileAction::Edit)
-        args << QString::fromStdString(editor);
-    args << path;
+    if (action == LocalFileAction::Run)
+    {
+        // Asked first: any output can print such a link, under a text that says something else. One at a
+        // time: a second program in place of the first would run on the answer to a question that names that.
+        if (_permissionQueue.contains(PermissionAsk { GuardedRole::RunLinkedProgram }))
+            return;
+        _pendingLinkedProgram = *localPath;
+        requestPermission(configuredPermissionFor(GuardedRole::RunLinkedProgram),
+                          GuardedRole::RunLinkedProgram);
+        return;
+    }
+    startOnLocalFile(action, *localPath, { QString::fromStdString(editor) });
+}
+
+void TerminalSession::applyPendingLinkedProgram(PermissionDecision decision, PermissionMemory memory)
+{
+    sessionLog()("applyPendingLinkedProgram: {}, {}", decision, memory);
+    concludeRole(GuardedRole::RunLinkedProgram, decision, memory);
+
+    // Taken out either way: a refused program is finished with, not still pending.
+    auto const program = std::exchange(_pendingLinkedProgram, std::nullopt);
+    if (!program || decision != PermissionDecision::Allow)
+        return;
+    startOnLocalFile(LocalFileAction::Run, *program, {});
+}
+
+void TerminalSession::startOnLocalFile(LocalFileAction action,
+                                       std::string_view path,
+                                       QStringList const& editor)
+{
+    auto const args = QStringList { "config", platform::toQString(_config.configFile) } + editor
+                      + QStringList { QString::fromStdString(std::string { path }) };
     if (auto const started =
             _app.externalLauncher().runDetached(QString::fromStdString(_app.programPath()), args);
         !started)
-        errorLog()("Could not {} \"{}\": {}.",
-                   describeAction(action),
-                   *localPath,
-                   platform::describe(started.error()));
+        errorLog()(
+            "Could not {} \"{}\": {}.", describeAction(action), path, platform::describe(started.error()));
 }
 
 // }}}

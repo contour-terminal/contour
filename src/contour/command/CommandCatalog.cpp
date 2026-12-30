@@ -3,10 +3,11 @@
 #include <contour/config/HostUrl.hpp>
 
 #include <array>
+#include <cstddef>
 #include <format>
 #include <ranges>
 #include <string>
-#include <unordered_set>
+#include <unordered_map>
 #include <variant>
 #include <vector>
 
@@ -19,7 +20,9 @@ namespace
     constexpr auto ActionCategories = std::array {
         ActionCategory { .name = "CancelSelection", .category = CommandCategory::Edit },
         ActionCategory { .name = "ChangeProfile", .category = CommandCategory::Profiles },
-        ActionCategory { .name = "ClearHistoryAndReset", .category = CommandCategory::Shell },
+        ActionCategory { .name = "ClearHistoryAndReset",
+                         .category = CommandCategory::Shell,
+                         .impact = CommandImpact::Destructive },
         ActionCategory { .name = "CopyPreviousMarkRange", .category = CommandCategory::Blocks },
         ActionCategory { .name = "CopySelection", .category = CommandCategory::Edit },
         ActionCategory { .name = "CreateDebugDump", .category = CommandCategory::Shell },
@@ -41,9 +44,12 @@ namespace
         ActionCategory { .name = "OpenSelection", .category = CommandCategory::Edit },
         ActionCategory { .name = "PasteClipboard", .category = CommandCategory::Edit },
         ActionCategory { .name = "PasteSelection", .category = CommandCategory::Edit },
-        ActionCategory { .name = "Quit", .category = CommandCategory::Contour },
+        ActionCategory {
+            .name = "Quit", .category = CommandCategory::Contour, .impact = CommandImpact::Destructive },
         ActionCategory { .name = "ReloadConfig", .category = CommandCategory::Contour },
-        ActionCategory { .name = "ResetConfig", .category = CommandCategory::Contour },
+        ActionCategory { .name = "ResetConfig",
+                         .category = CommandCategory::Contour,
+                         .impact = CommandImpact::Destructive },
         ActionCategory { .name = "ResetFontSize", .category = CommandCategory::View },
         ActionCategory { .name = "ScreenshotVT", .category = CommandCategory::Shell },
         ActionCategory { .name = "SaveScreenshot", .category = CommandCategory::Shell },
@@ -87,7 +93,8 @@ namespace
         ActionCategory { .name = "ViNormalMode", .category = CommandCategory::Shell },
         ActionCategory { .name = "WriteScreen", .category = CommandCategory::Shell },
         ActionCategory { .name = "CreateNewTab", .category = CommandCategory::Tab },
-        ActionCategory { .name = "CloseTab", .category = CommandCategory::Tab },
+        ActionCategory {
+            .name = "CloseTab", .category = CommandCategory::Tab, .impact = CommandImpact::Destructive },
         ActionCategory { .name = "MoveTabTo", .category = CommandCategory::Tab },
         ActionCategory { .name = "MoveTabToLeft", .category = CommandCategory::Tab },
         ActionCategory { .name = "MoveTabToRight", .category = CommandCategory::Tab },
@@ -98,7 +105,8 @@ namespace
         ActionCategory { .name = "RenameTab", .category = CommandCategory::Tab },
         ActionCategory { .name = "SplitVertical", .category = CommandCategory::Pane },
         ActionCategory { .name = "SplitHorizontal", .category = CommandCategory::Pane },
-        ActionCategory { .name = "ClosePane", .category = CommandCategory::Pane },
+        ActionCategory {
+            .name = "ClosePane", .category = CommandCategory::Pane, .impact = CommandImpact::Destructive },
         ActionCategory { .name = "FocusPaneLeft", .category = CommandCategory::Pane },
         ActionCategory { .name = "FocusPaneRight", .category = CommandCategory::Pane },
         ActionCategory { .name = "FocusPaneUp", .category = CommandCategory::Pane },
@@ -127,7 +135,9 @@ namespace
         ActionCategory { .name = "CopyHyperlink", .category = CommandCategory::Edit },
         ActionCategory { .name = "SetTabColor", .category = CommandCategory::Tab },
         ActionCategory { .name = "ResetTabColor", .category = CommandCategory::Tab },
-        ActionCategory { .name = "CloseAllTabs", .category = CommandCategory::Window },
+        ActionCategory { .name = "CloseAllTabs",
+                         .category = CommandCategory::Window,
+                         .impact = CommandImpact::Destructive },
         ActionCategory { .name = "SetTabBarVisibility", .category = CommandCategory::Tab },
         ActionCategory { .name = "SetTabBarPosition", .category = CommandCategory::Tab },
         ActionCategory { .name = "SpeakSelection", .category = CommandCategory::Edit },
@@ -137,10 +147,16 @@ namespace
         ActionCategory { .name = "CopyCommandLine", .category = CommandCategory::Blocks },
         ActionCategory { .name = "RerunCommand", .category = CommandCategory::Blocks },
         ActionCategory { .name = "ToggleCommandFold", .category = CommandCategory::Blocks },
-        ActionCategory { .name = "ClearToPrompt", .category = CommandCategory::Blocks },
+        ActionCategory { .name = "ClearToPrompt",
+                         .category = CommandCategory::Blocks,
+                         .impact = CommandImpact::Destructive },
         ActionCategory { .name = "OpenCommandOutput", .category = CommandCategory::Blocks },
-        ActionCategory { .name = "CloseOtherTabs", .category = CommandCategory::Tab },
-        ActionCategory { .name = "CloseTabsToRight", .category = CommandCategory::Tab },
+        ActionCategory { .name = "CloseOtherTabs",
+                         .category = CommandCategory::Tab,
+                         .impact = CommandImpact::Destructive },
+        ActionCategory { .name = "CloseTabsToRight",
+                         .category = CommandCategory::Tab,
+                         .impact = CommandImpact::Destructive },
         ActionCategory { .name = "MoveTabToNewWindow", .category = CommandCategory::Tab },
         ActionCategory { .name = "ShowAbout", .category = CommandCategory::Contour },
         ActionCategory { .name = "MinimizeWindow", .category = CommandCategory::Window },
@@ -156,7 +172,9 @@ namespace
         ActionCategory { .name = "RenameWorkspace", .category = CommandCategory::Window },
         ActionCategory { .name = "MoveWorkspaceUp", .category = CommandCategory::Window },
         ActionCategory { .name = "MoveWorkspaceDown", .category = CommandCategory::Window },
-        ActionCategory { .name = "CloseWorkspace", .category = CommandCategory::Window },
+        ActionCategory { .name = "CloseWorkspace",
+                         .category = CommandCategory::Window,
+                         .impact = CommandImpact::Destructive },
         ActionCategory { .name = "SetWorkspaceColor", .category = CommandCategory::Window },
         ActionCategory { .name = "ResetWorkspaceColor", .category = CommandCategory::Window },
         ActionCategory { .name = "GoToPane", .category = CommandCategory::Pane },
@@ -173,6 +191,7 @@ namespace
         ActionCategory { .name = "ShowSwitcher", .category = CommandCategory::Daemons },
         ActionCategory { .name = "NewDaemon", .category = CommandCategory::Daemons },
         ActionCategory { .name = "UpgradeDaemon", .category = CommandCategory::Daemons },
+        ActionCategory { .name = "ExtensionAction", .category = CommandCategory::Daemons },
     };
 
     // A missing row would make commandCategory() read past the end; a misplaced one is the test's to catch.
@@ -200,15 +219,22 @@ namespace
         auto const& entry = actions::catalogEntry(action);
         auto const arguments = commandArguments(action);
         auto const category = commandCategory(action);
+        auto const impact = commandImpact(action);
+        auto id =
+            arguments.id.empty() ? std::string(entry.name) : std::format("{}:{}", entry.name, arguments.id);
+        auto const* presentation = commandPresentation(id);
+        auto title = presentedTitle(presentation, entry.name, arguments.title);
 
         return Command {
-            .id = arguments.id.empty() ? std::string(entry.name)
-                                       : std::format("{}:{}", entry.name, arguments.id),
-            .title = splitCamelCase(entry.name) + arguments.title,
+            .id = std::move(id),
+            .title = std::move(title),
             .description = std::string(entry.documentation),
             .action = std::move(action),
             .category = category,
             .argument = argumentOf(arguments.title),
+            .placement = PalettePlacement::UnderItsAction,
+            .impact = impact,
+            .keywords = presentation != nullptr ? presentation->keywords : std::string_view {},
         };
     }
 
@@ -236,10 +262,15 @@ CommandCategory commandCategory(actions::Action const& action) noexcept
     return ActionCategories[action.index()].category;
 }
 
+CommandImpact commandImpact(actions::Action const& action) noexcept
+{
+    return ActionCategories[action.index()].impact;
+}
+
 std::vector<Command> collectCommands(std::span<CommandSource const* const> sources)
 {
     auto result = std::vector<Command> {};
-    auto seen = std::unordered_set<std::string> {};
+    auto seen = std::unordered_map<std::string, std::size_t> {}; // id -> index into result
 
     for (auto const* source: sources)
     {
@@ -248,11 +279,19 @@ std::vector<Command> collectCommands(std::span<CommandSource const* const> sourc
 
         for (auto& command: source->commands())
         {
-            // First source wins, so a source given precedence can override a later one's version of
-            // the same command (see collectCommands()'s contract).
-            if (!seen.insert(command.id).second)
+            auto const [kept, inserted] = seen.try_emplace(command.id, result.size());
+            if (inserted)
+            {
+                result.push_back(std::move(command));
                 continue;
-            result.push_back(std::move(command));
+            }
+            // First source wins, so a source given precedence can override a later one's version of the
+            // same command -- except that a row its source named itself (PalettePlacement::OnItsOwn) beats
+            // a generic one whatever their order (see collectCommands()'s contract).
+            auto& keptCommand = result[kept->second];
+            if (keptCommand.placement == PalettePlacement::UnderItsAction
+                && command.placement == PalettePlacement::OnItsOwn)
+                keptCommand = std::move(command);
         }
     }
 
@@ -349,6 +388,23 @@ namespace
         return command;
     }
 } // namespace
+
+std::vector<Command> ExtensionCommandSource::commands() const
+{
+    auto result = std::vector<Command> {};
+    for (auto const& row: _rows.extensionRows())
+    {
+        // Each row is named by its extension ("Open Panel"), so it is listed and found by that name, not
+        // under the generic Extension Action drill-in by "example open"; its description says whose it
+        // is, so a row whose title a built-in command shares can still be told apart.
+        auto command = titledCommand(actions::ExtensionAction { .extension = row.extension, .id = row.id },
+                                     row.title,
+                                     std::format(ExtensionRowDescriptionFormat, row.extension));
+        command.placement = PalettePlacement::OnItsOwn;
+        result.push_back(std::move(command));
+    }
+    return result;
+}
 
 std::vector<Command> DaemonCommandSource::commands() const
 {

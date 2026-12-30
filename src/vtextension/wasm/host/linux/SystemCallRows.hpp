@@ -96,6 +96,7 @@ enum class SystemCall : uint8_t
     ProcessVmWritev,
     Ptrace,
     Read,
+    Readv,
     Recvfrom,
     Recvmsg,
     RestartSyscall,

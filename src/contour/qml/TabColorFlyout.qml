@@ -89,7 +89,8 @@ Popup {
         windowText: systemPalette.windowText
     }
 
-    background: PopupSurface {}
+    // The row's popover, as the command palette and the menus' surfaces: its fill, radius, edge, elevation.
+    background: PopoverSurface {}
 
     contentItem: Column {
         spacing: chromeStyle.space.s4
@@ -124,16 +125,28 @@ Popup {
 
             activeFocusOnTab: true // Shift+Tab comes back here from the hex field below
 
+            // Whether a key has walked or picked in the grid since it opened. The cursor starts on the first
+            // swatch so the first key moves from somewhere, but a ring there before any key would read as the
+            // tab's colour -- on a tab that wears none.
+            property bool keyboardUsed: false
+
+            // The swatch's corner, as a menu's swatch has it: the menu's radius scaled to this larger swatch,
+            // so the two pickers draw one shape.
+            readonly property real swatchRadius: chromeStyle.size.swatchWidth > 0
+                                                 ? chromeStyle.radii.control * grid.swatchSize / chromeStyle.size.swatchWidth
+                                                 : 0
+
             // Where the keyboard is: ONE ring, which the view moves onto the current cell and sizes to it,
-            // so it frames the (smaller, centered) swatch. Hidden once Tab hands the focus to the hex
-            // field — it marks where the keys are, not a selection that outlives them.
+            // so it frames the (smaller, centered) swatch. Shown once a key has been used, and hidden once Tab
+            // hands the focus to the hex field — it marks where the keys are, not a selection that outlives
+            // them.
             highlight: Rectangle {
                 // Concentric with the swatch it frames.
-                radius: chromeStyle.radii.control + grid.ringGap
+                radius: grid.swatchRadius + grid.ringGap
                 color: "transparent"
                 border.width: 2
                 border.color: chromeStyle.colors.swatchRing
-                visible: grid.activeFocus
+                visible: grid.activeFocus && grid.keyboardUsed
             }
             highlightMoveDuration: 0
 
@@ -167,6 +180,7 @@ Popup {
                 const motion = grid.motions[event.key]
                 if (!motion)
                     return
+                grid.keyboardUsed = true
                 grid.moveCursorBy(motion)
                 event.accepted = true
             }
@@ -202,10 +216,12 @@ Popup {
                     anchors.centerIn: parent
                     width: grid.swatchSize
                     height: grid.swatchSize
-                    radius: chromeStyle.radii.control
+                    radius: grid.swatchRadius
                     color: cell.modelData
-                    border.width: chromeStyle.borderWidth
-                    border.color: palette.mid
+                    // The tab's own colour is ringed, as the menu rings its checked swatch; no other swatch
+                    // has an edge, as none in the menu does.
+                    border.width: Qt.colorEqual(cell.modelData, root.currentColor) ? chromeStyle.borderWidth : 0
+                    border.color: chromeStyle.colors.swatchRing
 
                     HoverHandler { id: swatchHover }
                     scale: swatchHover.hovered ? 1.15 : 1.0
@@ -232,6 +248,8 @@ Popup {
 
             Label {
                 text: "#"
+                font: chromeStyle.type.body
+                color: chromeStyle.colors.paletteText
                 Accessible.name: qsTr("Custom color, as hex")
                 Layout.alignment: Qt.AlignVCenter
             }
@@ -244,15 +262,23 @@ Popup {
                 maximumLength: 6
                 validator: RegularExpressionValidator { regularExpression: /[0-9A-Fa-f]{6}/ }
                 onAccepted: root.applyCustomColor()
+                font: chromeStyle.type.body
+                color: chromeStyle.colors.controlText
+                placeholderTextColor: chromeStyle.colors.paletteSecondaryText
+                // The row's field, as the find bar's and the Settings window's; focused, the row's ring.
+                background: KitFieldBackground {
+                    implicitHeight: chromeStyle.settings.control
+                    focused: hexField.activeFocus
+                }
             }
 
             // Live preview of the typed color; click it to apply.
             Rectangle {
                 Layout.preferredWidth: grid.swatchSize
                 Layout.preferredHeight: grid.swatchSize
-                radius: chromeStyle.radii.control
+                radius: grid.swatchRadius
                 border.width: chromeStyle.borderWidth
-                border.color: palette.mid
+                border.color: chromeStyle.colors.paletteSeparator
                 color: hexField.acceptableInput ? ("#" + hexField.text) : "transparent"
                 TapHandler {
                     enabled: hexField.acceptableInput
@@ -261,7 +287,8 @@ Popup {
             }
         }
 
-        Button {
+        // The kit's button, as every dialog's.
+        KitButton {
             objectName: "tabColorResetButton"
             width: grid.width
             text: qsTr("Reset Color")
@@ -280,6 +307,7 @@ Popup {
     // findIndex's -1 for "no such swatch" is what Math.max floors to 0.
     onOpened: {
         hexField.clear();
+        grid.keyboardUsed = false;
         grid.currentIndex =
             Math.max(0, root.swatchColors.findIndex(c => Qt.colorEqual(c, root.currentColor)));
         grid.forceActiveFocus();

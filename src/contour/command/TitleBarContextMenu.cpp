@@ -74,7 +74,8 @@ namespace
 
             // The rows above set a runtime override for THIS window; this is where the choice is made
             // permanent. One click away, rather than a menu that quietly forgets on restart.
-            Table::command(OpenConfiguration {}, "Settings…"),
+            // Titled by the catalogue (CommandPresentations): "Settings…", as the menu bar and the palette.
+            Table::command(OpenConfiguration {}),
         };
 
         return rows;

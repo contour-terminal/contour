@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <crispy/ThreadSanitizer.hpp>
+
 #include <QtCore/QObject>
 #include <QtCore/Qt>
 
@@ -8,18 +10,7 @@
 #include <type_traits>
 #include <utility>
 
-// Whether this translation unit is built with ThreadSanitizer: GCC says so with __SANITIZE_THREAD__,
-// clang with __has_feature(thread_sanitizer). Local to this header; undefined at its end.
-#ifdef __SANITIZE_THREAD__
-    #define CONTOUR_POSTED_CALL_TSAN
-#endif
-#ifdef __has_feature
-    #if __has_feature(thread_sanitizer)
-        #define CONTOUR_POSTED_CALL_TSAN
-    #endif
-#endif
-
-#ifdef CONTOUR_POSTED_CALL_TSAN
+#ifdef CRISPY_THREAD_SANITIZER
     #include <sanitizer/tsan_interface.h>
 #endif
 
@@ -33,7 +24,7 @@ namespace detail
     /// @param address The address both sides name.
     inline void releasedAt([[maybe_unused]] void* address) noexcept
     {
-#ifdef CONTOUR_POSTED_CALL_TSAN
+#ifdef CRISPY_THREAD_SANITIZER
         __tsan_release(address);
 #endif
     }
@@ -42,7 +33,7 @@ namespace detail
     /// @param address The address both sides name.
     inline void acquiredAt([[maybe_unused]] void* address) noexcept
     {
-#ifdef CONTOUR_POSTED_CALL_TSAN
+#ifdef CRISPY_THREAD_SANITIZER
         __tsan_acquire(address);
 #endif
     }
@@ -146,11 +137,18 @@ class PostTarget
         _target = nullptr;
     }
 
+    /// Whether the target is gone. The answer keeps only on the target's own thread, which is where it is
+    /// withdrawn: for a call on its way there by another queue than the target's, asked as it arrives.
+    /// @return Whether withdraw() was called.
+    [[nodiscard]] bool isWithdrawn() const
+    {
+        auto const lock = std::scoped_lock { _mutex };
+        return _target == nullptr;
+    }
+
   private:
-    std::mutex _mutex;
+    mutable std::mutex _mutex;
     QObject* _target; ///< Guarded by _mutex; null once withdrawn.
 };
 
 } // namespace contour::platform
-
-#undef CONTOUR_POSTED_CALL_TSAN

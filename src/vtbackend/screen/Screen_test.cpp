@@ -1164,25 +1164,51 @@ TEST_CASE("DECFI", "[screen]")
     CHECK(primaryScreen.realCursorPosition() == CellLocation { LineOffset(0), ColumnOffset(3) });
     REQUIRE("12345\n67890\nABCDE\nFGHIJ\nKLMNO\n" == primaryScreen.renderMainPageText());
 
-    // from 0,3 to 0,3, scrolling 1 left
+    // at 0,3, on the right margin but above the top one: nothing moves
     mock.writeToScreen(DECFI());
     CHECK(primaryScreen.realCursorPosition() == CellLocation { LineOffset(0), ColumnOffset(3) });
+    REQUIRE("12345\n67890\nABCDE\nFGHIJ\nKLMNO\n" == primaryScreen.renderMainPageText());
+
+    // at 4,3, on the right margin but below the bottom one: nothing moves
+    mock.writeToScreen(CUP(5, 4));
+    mock.writeToScreen(DECFI());
+    CHECK(primaryScreen.realCursorPosition() == CellLocation { LineOffset(4), ColumnOffset(3) });
+    REQUIRE("12345\n67890\nABCDE\nFGHIJ\nKLMNO\n" == primaryScreen.renderMainPageText());
+
+    // at 1,3, inside both margins: scrolling 1 left
+    mock.writeToScreen(CUP(2, 4));
+    mock.writeToScreen(DECFI());
+    CHECK(primaryScreen.realCursorPosition() == CellLocation { LineOffset(1), ColumnOffset(3) });
     REQUIRE("12345\n689 0\nACD E\nFHI J\nKLMNO\n" == primaryScreen.renderMainPageText());
 
-    // from 0,3 to 0,3, scrolling 1 left
+    // from 1,3 to 1,3, scrolling 1 left
     mock.writeToScreen(DECFI());
-    REQUIRE(primaryScreen.realCursorPosition() == CellLocation { LineOffset(0), ColumnOffset(3) });
+    REQUIRE(primaryScreen.realCursorPosition() == CellLocation { LineOffset(1), ColumnOffset(3) });
     REQUIRE("12345\n69  0\nAD  E\nFI  J\nKLMNO\n" == primaryScreen.renderMainPageText());
 
-    // from 0,3 to 0,3, scrolling 1 left (now all empty)
+    // from 1,3 to 1,3, scrolling 1 left (now all empty)
     mock.writeToScreen(DECFI());
-    REQUIRE(primaryScreen.realCursorPosition() == CellLocation { LineOffset(0), ColumnOffset(3) });
+    REQUIRE(primaryScreen.realCursorPosition() == CellLocation { LineOffset(1), ColumnOffset(3) });
     REQUIRE("12345\n6   0\nA   E\nF   J\nKLMNO\n" == primaryScreen.renderMainPageText());
 
-    // from 0,3 to 0,3, scrolling 1 left (looks just like before)
+    // from 1,3 to 1,3, scrolling 1 left (looks just like before)
     mock.writeToScreen(DECFI());
-    REQUIRE(primaryScreen.realCursorPosition() == CellLocation { LineOffset(0), ColumnOffset(3) });
+    REQUIRE(primaryScreen.realCursorPosition() == CellLocation { LineOffset(1), ColumnOffset(3) });
     REQUIRE("12345\n6   0\nA   E\nF   J\nKLMNO\n" == primaryScreen.renderMainPageText());
+}
+
+TEST_CASE("DECFI fills the new column with the current background color", "[screen]")
+{
+    auto mock = MockTerm { PageSize { LineCount(1), ColumnCount(3) } };
+    auto& screen = mock.terminal.primaryScreen();
+
+    mock.writeToScreen("abc");
+    mock.writeToScreen(SGR(41)); // red background
+    mock.writeToScreen(DECFI());
+
+    CHECK(screen.renderMainPageText() == "bc \n");
+    CHECK(screen.at(LineOffset(0), ColumnOffset(1)).backgroundColor() == defaultColor());
+    CHECK(screen.at(LineOffset(0), ColumnOffset(2)).backgroundColor() == IndexedColor::Red);
 }
 
 TEST_CASE("InsertColumns", "[screen]")
@@ -2546,6 +2572,30 @@ TEST_CASE("MoveCursorTo", "[screen]")
             CHECK(CellLocation { LineOffset(1), ColumnOffset(1) } == screen.realCursorPosition());
             CHECK('7' == (char) screen.at({ TopMargin + 0, LeftMargin + 0 }).codepoint(0));
             CHECK('I' == (char) screen.at({ TopMargin + 2, LeftMargin + 2 }).codepoint(0));
+        }
+
+        SECTION("clamped to the margins")
+        {
+            screen.moveCursorTo(LineOffset { 5 }, ColumnOffset { 5 });
+            CHECK(screen.realCursorPosition() == CellLocation { BottomMargin, RightMargin });
+        }
+
+        SECTION("moving to a column keeps the line, and stops at the right margin")
+        {
+            screen.moveCursorTo(LineOffset { 1 }, ColumnOffset { 0 });
+            screen.moveCursorToColumn(ColumnOffset { 1 });
+            CHECK(screen.realCursorPosition() == CellLocation { TopMargin + 1, LeftMargin + 1 });
+            screen.moveCursorToColumn(ColumnOffset { 5 });
+            CHECK(screen.realCursorPosition() == CellLocation { TopMargin + 1, RightMargin });
+        }
+
+        SECTION("moving to a line keeps the column, and stops at the bottom margin")
+        {
+            screen.moveCursorTo(LineOffset { 0 }, ColumnOffset { 1 });
+            screen.moveCursorToLine(LineOffset { 1 });
+            CHECK(screen.realCursorPosition() == CellLocation { TopMargin + 1, LeftMargin + 1 });
+            screen.moveCursorToLine(LineOffset { 5 });
+            CHECK(screen.realCursorPosition() == CellLocation { BottomMargin, LeftMargin + 1 });
         }
     }
 }
@@ -6136,6 +6186,39 @@ TEST_CASE("SGRSAVE and SGRRESTORE", "[screen]")
     REQUIRE(cursor.graphicsRendition.foregroundColor == IndexedColor::Red);
     REQUIRE(cursor.graphicsRendition.backgroundColor == IndexedColor::Green);
     REQUIRE(cursor.graphicsRendition.flags.contains(CellFlag::Underline));
+}
+
+TEST_CASE("SGR ignores a color that does not exist", "[screen]")
+{
+    auto mock = MockTerm { ColumnCount(8), LineCount(4) };
+    auto const& rendition = mock.terminal.currentScreen().cursor().graphicsRendition;
+
+    // Each names no color, for the foreground, the background and the underline alike.
+    auto const* const color =
+        GENERATE(";5;256", ";5;300", ":5:256", ":5:300", ":5", ";2;256;0;0", ":2::0:256:0");
+    CAPTURE(color);
+
+    // The colors in force stay, and what follows the color is still applied: neither swallowed with it,
+    // nor is any of the color's own parameters taken for an attribute.
+    mock.writeToScreen(SGR(31, 42, 1));
+    mock.writeToScreen("\033[58;5;4m");
+    mock.writeToScreen(std::format("\033[38{0};3m\033[48{0};7m\033[58{0};4m", color));
+
+    CHECK(rendition.foregroundColor == IndexedColor::Red);
+    CHECK(rendition.backgroundColor == IndexedColor::Green);
+    CHECK(rendition.underlineColor == IndexedColor::Blue);
+    CHECK(rendition.flags
+          == (CellFlags { CellFlag::Bold } | CellFlag::Italic | CellFlag::Inverse | CellFlag::Underline));
+}
+
+TEST_CASE("SGR takes the highest palette index", "[screen]")
+{
+    auto mock = MockTerm { ColumnCount(8), LineCount(4) };
+    auto const& rendition = mock.terminal.currentScreen().cursor().graphicsRendition;
+
+    mock.writeToScreen("\033[38;5;255;48:5:255m");
+    CHECK(rendition.foregroundColor == static_cast<IndexedColor>(255));
+    CHECK(rendition.backgroundColor == static_cast<IndexedColor>(255));
 }
 
 TEST_CASE("HorizontalTab.FillsCellsWithSpaces", "[screen]")

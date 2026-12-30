@@ -23,6 +23,9 @@ struct FuzzyWeights
     int leadingGap = -2;   ///< Per candidate character skipped before the FIRST match; capped below.
     int leadingGapMax = 6; ///< Most characters the leading-gap penalty is charged for.
     int gap = -1;          ///< Per candidate character skipped between two matches.
+    /// Added when the whole query is one unbroken run starting at a word start ("sett" in "Settings…"), so
+    /// that a word the user is spelling out beats a scattering of word-start hits elsewhere ("Set Tab").
+    int wordPrefix = 30;
 };
 
 /// Scores how well @p query fuzzy-matches @p candidate, case-insensitively.
@@ -30,6 +33,9 @@ struct FuzzyWeights
 /// The match is a subsequence match — every character of @p query must occur in @p candidate, in
 /// order, but not necessarily adjacently. That is what lets "sv" find "Split Vertical" and "tpz"
 /// find "Toggle Pane Zoom".
+///
+/// A query found whole at a word start also earns FuzzyWeights::wordPrefix on that alignment: typing the
+/// beginning of a word is the clearest intent a query can state.
 ///
 /// The BEST alignment is scored, not merely the first one found: word-start hits and contiguous runs
 /// are rewarded, so "spl" scores "Split Vertical" (where it is a literal prefix) above "Toggle Split

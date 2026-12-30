@@ -31,6 +31,15 @@ class RecordingWatchdog final: public IDeadlineWatchdog
 
     void disarm(WatchToken token) override { disarmed.push_back(token); }
 
+    [[nodiscard]] std::chrono::nanoseconds unspent(WatchToken /*token*/) override
+    {
+        return std::chrono::nanoseconds::zero();
+    }
+
+    [[nodiscard]] DeadlineLeft left(WatchToken /*token*/) override { return DeadlineLeft {}; }
+
+    void resumeDeadline(WatchToken token, DeadlineLeft /*left*/) override { armed.push_back(token); }
+
     std::vector<WatchToken> armed;
     std::vector<WatchToken> disarmed;
     bool failArming = false;

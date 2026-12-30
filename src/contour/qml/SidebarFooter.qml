@@ -1,10 +1,6 @@
 // vim:syntax=qml
-// The sidebar's footer: the "+" that makes a workspace where the row keeps it here (a source list's, a
-// navigation pane's, the cell tree's: chromeStyle.sidebar.addInFooter), what the panes the window lists ask
-// for (SidebarModel.footerText: the counts that are not zero, in the user's language -- a filter hides none
-// of them), and the chord that jumps to the next one that asks for the user. The counts are what the footer
-// is for: the chord is dropped when both do not fit whole (SidebarModel.footerChord), so the counts elide
-// only when they would not fit alone.
+// Counts above a named attention action. Eligibility uses the same rule as the jump, even when filtered.
+// With no target the action explains why it is unavailable; a narrow footer drops the chord, not its label.
 import QtQuick
 import Contour.Terminal
 
@@ -14,35 +10,45 @@ Item {
 
     /// The sidebar's model.
     required property var sidebar
-    /// The window's controller, which names the jump's chord and makes a workspace.
+    /// The window's controller, which names the jump's configured chord.
     required property var controller
+    readonly property alias actionButton: jumpAction
 
     readonly property string fullCounts: root.sidebar ? root.sidebar.footerText : ""
     readonly property string compactCounts: root.sidebar ? root.sidebar.footerCompactText : ""
+    readonly property bool canJump: !!root.sidebar && root.sidebar.attentionAvailable
+    readonly property string actionText: root.canJump ? qsTr("Next needing attention") : qsTr("No panes need attention")
+    readonly property string actionDescription: root.canJump
+        ? qsTr("Visits requests for input, failures, and unseen completions.\nOrdinary output and running tasks are skipped.")
+        : qsTr("No requests for input, failures, or unseen completions.\nRunning tasks and ordinary output do not need attention.")
     // The full wording whenever it fits alone (SidebarModel.footerCounts); the compact one before an ellipsis.
     readonly property string counts: root.fullFits ? root.fullCounts : root.compactCounts
     readonly property bool fullFits: root.sidebar === null || root.sidebar === undefined
         || root.sidebar.footerCounts(root.width - root.countsStart - root.inset, fullMetrics.advanceWidth)
            === SidebarRows.FooterCounts.Full
-    readonly property string jumpChord: root.controller && root.controller.shortcutText
-                                        ? root.controller.shortcutText("JumpToNextAttention") : ""
+    readonly property string jumpChord: {
+        root.shortcutRevision
+        return root.controller && root.controller.shortcutText
+            ? root.controller.shortcutText("JumpToNextAttention") : ""
+    }
+    // shortcutText is invokable: the reload signal invalidates this binding explicitly.
+    property int shortcutRevision: 0
+    Connections {
+        target: root.controller
+        ignoreUnknownSignals: true
+        function onShortcutsChanged() { ++root.shortcutRevision }
+    }
     // The footer's ends: a cell on the Terminal row, whose small spacing steps are no cells at all.
     readonly property real inset: chromeStyle.sidebar.dividerGlyph !== ""
                                   ? Math.max(chromeStyle.space.s3, chromeStyle.cellWidth) : chromeStyle.space.s3
 
     // Where the counts start, the gap the chord keeps from them, and the room both share.
-    readonly property real countsStart: addButton.visible ? addButton.x + addButton.width + root.inset
-                                                          : chromeStyle.space.s4
+    readonly property real countsStart: chromeStyle.space.s4
     readonly property real chordGap: chromeStyle.sidebar.dividerGlyph !== ""
                                      ? Math.max(chromeStyle.space.s2, chromeStyle.cellWidth) : chromeStyle.space.s2
-    /// Whether the chord has room beside the whole counts: a pure decision of the model's.
-    readonly property bool chordFits: root.sidebar !== null && root.sidebar !== undefined
-        && root.sidebar.footerChord(root.width - root.countsStart - root.inset, fullMetrics.advanceWidth,
-                                    chord.implicitWidth, root.chordGap) === SidebarRows.FooterChord.Shown
-
     TextMetrics { id: fullMetrics; font: chromeStyle.type.footnote; text: root.fullCounts }
 
-    implicitHeight: chromeStyle.sidebar.footerHeight
+    implicitHeight: countsText.height + jumpAction.height
 
     Rectangle {
         anchors.left: parent.left
@@ -52,30 +58,16 @@ Item {
         color: chromeStyle.paletteRevision < 0 ? "transparent" : chromeStyle.colors.sidebarDivider
     }
 
-    SidebarControlButton {
-        id: addButton
-        objectName: "sidebarFooterNewWorkspaceButton"
-        control: "newWorkspace"
-        visible: chromeStyle.sidebar.addInFooter
-        anchors.left: parent.left
-        anchors.leftMargin: root.inset
-        anchors.verticalCenter: parent.verticalCenter
-        extent: Math.min(chromeStyle.size.toolbarButton, root.height)
-        implicitWidth: chromeStyle.snapToCells(extent)
-        glyphColor: chromeStyle.paletteRevision < 0 ? "transparent" : chromeStyle.colors.sidebarSecondaryInk
-        accessibleName: qsTr("New workspace")
-        dropSidebar: root.sidebar
-        onClicked: if (root.controller && root.controller.newWorkspace) root.controller.newWorkspace()
-    }
-
     Text {
         id: countsText
         objectName: "sidebarFooterCounts"
         anchors.left: parent.left
         anchors.leftMargin: root.countsStart
-        anchors.right: chord.visible ? chord.left : parent.right
-        anchors.rightMargin: chord.visible ? root.chordGap : root.inset
-        anchors.verticalCenter: parent.verticalCenter
+        anchors.right: parent.right
+        anchors.rightMargin: root.inset
+        anchors.top: parent.top
+        height: visible ? chromeStyle.sidebar.footerHeight : 0
+        verticalAlignment: Text.AlignVCenter
         visible: text !== ""
         textFormat: Text.PlainText
         text: root.counts
@@ -86,17 +78,73 @@ Item {
         Accessible.name: text
     }
 
-    Text {
-        id: chord
-        objectName: "sidebarFooterChord"
+    Item {
+        id: jumpAction
+        objectName: "sidebarFooterJump"
+        anchors.left: parent.left
+        anchors.leftMargin: root.countsStart
         anchors.right: parent.right
         anchors.rightMargin: root.inset
-        anchors.verticalCenter: parent.verticalCenter
-        visible: text !== "" && root.chordFits
-        textFormat: Text.PlainText
-        text: root.jumpChord
-        font: chromeStyle.type.footnote
-        color: chromeStyle.paletteRevision < 0 ? "transparent" : chromeStyle.colors.sidebarSecondaryInk
-        Accessible.ignored: true
+        anchors.bottom: parent.bottom
+        height: chromeStyle.sidebar.footerHeight
+        enabled: root.canJump
+        activeFocusOnTab: enabled
+        Accessible.role: Accessible.Button
+        Accessible.name: root.actionText
+        Accessible.description: root.actionDescription
+        Accessible.onPressAction: activate()
+        function activate() {
+            if (root.canJump && root.controller) root.controller.jumpToNextAttention()
+        }
+        Keys.onReturnPressed: activate()
+        Keys.onEnterPressed: activate()
+        Keys.onSpacePressed: activate()
+
+        HoverHandler { id: hover }
+        TapHandler {
+            id: press
+            acceptedButtons: Qt.LeftButton
+            onTapped: jumpAction.activate()
+        }
+        Rectangle {
+            anchors.fill: parent
+            radius: chromeStyle.radii.control
+            color: press.pressed ? chromeStyle.colors.controlPressedFill
+                : hover.hovered || jumpAction.activeFocus ? chromeStyle.colors.tabHoverFill : "transparent"
+        }
+        FocusRing { shown: jumpAction.activeFocus; hostRadius: chromeStyle.radii.control }
+        Text {
+            id: actionLabel
+            objectName: "sidebarFooterJumpLabel"
+            anchors.left: parent.left
+            anchors.right: chord.visible ? chord.left : parent.right
+            anchors.rightMargin: chord.visible ? root.chordGap : 0
+            anchors.verticalCenter: parent.verticalCenter
+            text: root.actionText
+            textFormat: Text.PlainText
+            font: chromeStyle.type.footnote
+            color: root.canJump ? chromeStyle.colors.tabText : chromeStyle.colors.sidebarSecondaryInk
+            elide: Text.ElideRight
+            Accessible.ignored: true
+        }
+        Text {
+            id: chord
+            objectName: "sidebarFooterChord"
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            visible: root.canJump && text !== "" && actionLabel.implicitWidth + root.chordGap + implicitWidth <= parent.width
+            textFormat: Text.PlainText
+            text: root.jumpChord
+            font: chromeStyle.type.footnote
+            color: chromeStyle.colors.sidebarSecondaryInk
+            Accessible.ignored: true
+        }
+    }
+    // Outside the disabled action so its explanation is still available on hover.
+    KitToolTipHost {
+        anchors.fill: jumpAction
+        text: root.actionText + "\n" + root.actionDescription
+        shortcut: root.jumpChord
+        toolTipName: "sidebarFooterJumpToolTip"
     }
 }

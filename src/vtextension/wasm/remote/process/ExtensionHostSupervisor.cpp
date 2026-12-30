@@ -46,6 +46,18 @@ namespace
     /// supervisor spin.
     constexpr auto MinimumLaneLookPeriod = std::chrono::milliseconds { 1 };
 
+    /// How many times `interruptGrace` of wall time a host that reports its CPU time is given at most. Its
+    /// grace is both that much wall time and that much CPU time: a host kept off every CPU by a loaded
+    /// machine is not slow, just waiting. This bound is the backstop for the host that spends none, one
+    /// blocked in a call that no interrupt ends.
+    constexpr auto HungGraceFactor = 10;
+
+    /// @return @p spent, a process's CPU time, as the instant on the clock the CPU graces run by.
+    [[nodiscard]] core::SteadyTimePoint cpuInstant(std::chrono::nanoseconds spent) noexcept
+    {
+        return core::SteadyTimePoint { std::chrono::duration_cast<core::SteadyDuration>(spent) };
+    }
+
     /// How a process ends when the supervisor kills it: SIGKILL (9) on POSIX, KilledExitCode on Windows.
     constexpr auto KillStatuses = std::array {
         ExitStatus { .kind = ExitKind::Signalled, .value = 9 },
@@ -69,7 +81,8 @@ namespace
     {
         uint64_t key = 0;
         ProcessId processId = 0;
-        transport::HandleTarget target; ///< What handles are granted to it through.
+        transport::HandleTarget target;      ///< What handles are granted to it through.
+        std::shared_ptr<HostCpuSamples> cpu; ///< What the supervisor samples of its CPU time.
     };
 
     using LaunchResult = std::expected<LaunchedProcess, LaunchError>;
@@ -137,8 +150,13 @@ struct SupervisorMailbox::Command
 SupervisedHelper::SupervisedHelper(std::shared_ptr<SupervisorMailbox> mailbox,
                                    uint64_t key,
                                    ProcessId processId,
-                                   transport::HandleTarget target) noexcept:
-    _mailbox { std::move(mailbox) }, _key { key }, _processId { processId }, _target { std::move(target) }
+                                   transport::HandleTarget target,
+                                   std::shared_ptr<HostCpuSamples> cpu) noexcept:
+    _mailbox { std::move(mailbox) },
+    _key { key },
+    _processId { processId },
+    _target { std::move(target) },
+    _cpu { std::move(cpu) }
 {
 }
 
@@ -146,7 +164,8 @@ SupervisedHelper::SupervisedHelper(SupervisedHelper&& other) noexcept:
     _mailbox { std::move(other._mailbox) },
     _key { other._key.exchange(0) },
     _processId { std::exchange(other._processId, 0) },
-    _target { std::move(other._target) }
+    _target { std::move(other._target) },
+    _cpu { std::move(other._cpu) }
 {
 }
 
@@ -159,8 +178,21 @@ SupervisedHelper& SupervisedHelper::operator=(SupervisedHelper&& other) noexcept
         _key = other._key.exchange(0);
         _processId = std::exchange(other._processId, 0);
         _target = std::move(other._target);
+        _cpu = std::move(other._cpu);
     }
     return *this;
+}
+
+std::optional<HostCpuReading> SupervisedHelper::sampleCpu() noexcept
+{
+    if (!_cpu)
+        return std::nullopt;
+    // Read before asking: what the supervisor samples for this request is the next caller's, never this
+    // one's, whichever of the two threads runs first.
+    auto const latest = _cpu->latest();
+    if (_cpu->request() == SampleRequest::None)
+        nudge();
+    return latest;
 }
 
 SupervisedHelper::~SupervisedHelper()
@@ -245,9 +277,11 @@ std::expected<SupervisedHelper, LaunchError> SupervisorMailbox::launch(LaunchSpe
         }
     }();
     return std::move(outcome).transform([&](LaunchedProcess process) {
-        return SupervisedHelper {
-            shared_from_this(), process.key, process.processId, std::move(process.target)
-        };
+        return SupervisedHelper { shared_from_this(),
+                                  process.key,
+                                  process.processId,
+                                  std::move(process.target),
+                                  std::move(process.cpu) };
     });
 }
 
@@ -398,12 +432,22 @@ class SupervisorLoop
         Watched, ///< The set reports it.
     };
 
+    /// How far a lane's grace ran.
+    enum class GraceStage : uint8_t
+    {
+        Wall,     ///< Its host does not report CPU time: the wall-time grace is all.
+        Running,  ///< Neither the wall time nor the CPU time of the grace is spent.
+        CpuSpent, ///< The CPU time is spent; the wall time is not.
+        WallSpent ///< The wall time is spent; the CPU time is not, and the bound beyond it runs.
+    };
+
     /// What the backstop last saw of one lane, and so what its grace timer does.
     struct LaneTrack
     {
         uint64_t epoch = 0;                       ///< The arming its grace timer runs for.
         LaneArming arming = LaneArming::Disarmed; ///< Whether a grace timer runs, or is paused, for it.
         LanePlace place = LanePlace::Idle;        ///< Who it waited on: the timer is paused while the parent.
+        GraceStage stage = GraceStage::Wall;      ///< How far its grace ran.
     };
 
     /// One helper.
@@ -419,6 +463,11 @@ class SupervisorLoop
         std::shared_ptr<LaneWatchSet const> lanes;        ///< The attachment's; null: no backstop.
         std::chrono::milliseconds interruptGrace {};      ///< The attachment's.
         std::array<LaneTrack, MaxLaneChannels> tracks {}; ///< What the backstop saw of each lane.
+        /// The graces of the lanes measured in CPU time, one per lane (TimerKey::serial is the lane's index),
+        /// run on the host's CPU time as an instant: cpuInstant().
+        HostTimers cpuGrace;
+        /// What it spent of CPU time, as last sampled here (sampleCpu()): published to its holder.
+        std::shared_ptr<HostCpuSamples> cpu = std::make_shared<HostCpuSamples>();
     };
 
     void launch(LaunchCommand& command);
@@ -439,13 +488,27 @@ class SupervisorLoop
     void observeLanes();
 
     /// Brings @p helper's grace timer of lane @p index in line with @p observed.
-    void track(uint64_t key, Supervised& helper, std::size_t index, LaneObservation observed);
+    /// @param cpu What the helper spent of CPU time, sampled once for all its lanes (sampleCpu()).
+    void track(uint64_t key,
+               Supervised& helper,
+               std::size_t index,
+               LaneObservation observed,
+               std::optional<std::chrono::nanoseconds> cpu);
 
     /// Forgets every grace @p helper's lanes have, and stops watching them.
     void forgetLanes(uint64_t key, Supervised& helper) noexcept;
 
     /// Kills each helper whose timer is due.
     void expireTimers();
+
+    /// Samples the CPU time of each helper whose holder asked for a younger sample (HostCpuSamples).
+    void sampleRequested();
+
+    /// Reads @p helper's CPU time, and publishes it to its holder: the one place the supervisor reads it,
+    /// for the lanes' graces and for the holder alike. Takes the holder's request for a sample, which it
+    /// answers.
+    /// @return What it spent so far; nothing once reaped, or where the system does not tell.
+    [[nodiscard]] static std::optional<std::chrono::nanoseconds> sampleCpu(Supervised& helper) noexcept;
 
     /// Blocks until the set reports an end, a command wakes it, or the next timer is due.
     void waitForWork();
@@ -521,6 +584,7 @@ void SupervisorLoop::run()
         // What ended or fell due by now is part of this batch: a sync() returns after it.
         reapEnded(Observation::Running);
         observeLanes();
+        sampleRequested();
         expireTimers();
         reapEnded(Observation::Running);
         publish();
@@ -564,6 +628,7 @@ void SupervisorLoop::launch(LaunchCommand& command)
         return;
     }
     auto const processId = (*process)->id();
+    auto cpu = std::make_shared<HostCpuSamples>();
     _helpers.emplace(key,
                      Supervised { .process = std::move(*process),
                                   .onDeath = nullptr,
@@ -574,9 +639,11 @@ void SupervisorLoop::launch(LaunchCommand& command)
                                   .steps = {},
                                   .lanes = nullptr,
                                   .interruptGrace = {},
-                                  .tracks = {} });
-    command.launched.set_value(
-        LaunchedProcess { .key = key, .processId = processId, .target = *std::move(target) });
+                                  .tracks = {},
+                                  .cpuGrace = {},
+                                  .cpu = cpu });
+    command.launched.set_value(LaunchedProcess {
+        .key = key, .processId = processId, .target = *std::move(target), .cpu = std::move(cpu) });
 }
 
 void SupervisorLoop::refuseLaunched(uint64_t key, std::unique_ptr<IProcessHandle> process) noexcept
@@ -593,7 +660,9 @@ void SupervisorLoop::refuseLaunched(uint64_t key, std::unique_ptr<IProcessHandle
                                               .steps = {},
                                               .lanes = nullptr,
                                               .interruptGrace = {},
-                                              .tracks = {} })
+                                              .tracks = {},
+                                              .cpuGrace = {},
+                                              .cpu = std::make_shared<HostCpuSamples>() })
                         .first->second;
     killProcess(refused, KillReason::Shutdown);
 }
@@ -692,6 +761,7 @@ void SupervisorLoop::reapEnded(Observation observation)
         auto& helper = _helpers.at(key);
         _waitSet.unwatch(key);
         helper.process.reset();
+        helper.cpu->publish(std::nullopt);
         helper.steps.clear();
         _timers.disarmHelper(key);
         forgetLanes(key, helper);
@@ -721,13 +791,18 @@ void SupervisorLoop::observeLanes()
             forgetLanes(key, helper);
             continue;
         }
+        auto const cpu = sampleCpu(helper);
         for (auto const [index, lane]:
              std::views::zip(std::views::iota(std::size_t { 0 }), helper.lanes->lanes()))
-            track(key, helper, index, lane.observe());
+            track(key, helper, index, lane.observe(), cpu);
     }
 }
 
-void SupervisorLoop::track(uint64_t key, Supervised& helper, std::size_t index, LaneObservation observed)
+void SupervisorLoop::track(uint64_t key,
+                           Supervised& helper,
+                           std::size_t index,
+                           LaneObservation observed,
+                           std::optional<std::chrono::nanoseconds> cpu)
 {
     auto& tracked = helper.tracks.at(index);
     auto const timer = TimerKey { .helper = key, .serial = static_cast<uint32_t>(index) };
@@ -736,45 +811,96 @@ void SupervisorLoop::track(uint64_t key, Supervised& helper, std::size_t index, 
     {
         // The interrupted frame ended, as it should have.
         if (tracked.arming == LaneArming::Armed)
+        {
             _graceTimers.disarm(timer);
+            helper.cpuGrace.disarm(timer);
+        }
         tracked = LaneTrack {};
         return;
     }
     if (tracked.arming == LaneArming::Disarmed || tracked.epoch != observed.epoch)
     {
-        // Another frame was interrupted: its grace is its own, from when the supervisor first saw it.
+        // Another frame was interrupted: its grace is its own, from when the supervisor first saw it. It is
+        // the host's own time, as long as the host tells it.
+        helper.cpuGrace.disarm(timer);
+        if (cpu)
+        {
+            helper.cpuGrace.arm(timer, cpuInstant(*cpu), helper.interruptGrace);
+        }
         _graceTimers.arm(timer, now, helper.interruptGrace);
-        tracked =
-            LaneTrack { .epoch = observed.epoch, .arming = LaneArming::Armed, .place = LanePlace::InHelper };
+        tracked = LaneTrack { .epoch = observed.epoch,
+                              .arming = LaneArming::Armed,
+                              .place = LanePlace::InHelper,
+                              .stage = cpu ? GraceStage::Running : GraceStage::Wall };
     }
     // While the frame serves a host call, the parent is the slow one.
     auto const wasServing = tracked.place == LanePlace::ServingHost;
     auto const isServing = observed.place == LanePlace::ServingHost;
     if (isServing && !wasServing)
+    {
         _graceTimers.pause(timer, now);
+        if (cpu)
+            helper.cpuGrace.pause(timer, cpuInstant(*cpu));
+    }
     else if (!isServing && wasServing)
+    {
         _graceTimers.resume(timer, now);
+        if (cpu)
+            helper.cpuGrace.resume(timer, cpuInstant(*cpu));
+    }
     tracked.place = observed.place;
 }
 
 void SupervisorLoop::forgetLanes(uint64_t key, Supervised& helper) noexcept
 {
     _graceTimers.disarmHelper(key);
+    helper.cpuGrace = {};
     helper.lanes = nullptr;
     helper.tracks = {};
 }
 
 void SupervisorLoop::expireTimers()
 {
+    auto const stopOverdue = [this](uint64_t key, Supervised& helper) {
+        errorLog()("An extension host did not stop an interrupted call in time; it was stopped.");
+        killProcess(helper, KillReason::Grace);
+        forgetLanes(key, helper);
+        announceDeath(helper);
+    };
     for (auto const& timer: _graceTimers.expire(_clock.now()))
     {
-        auto const helper = _helpers.find(timer.helper);
-        if (helper == _helpers.end())
+        auto const found = _helpers.find(timer.helper);
+        if (found == _helpers.end())
             continue;
-        errorLog()("An extension host did not stop an interrupted call in time; it was stopped.");
-        killProcess(helper->second, KillReason::Grace);
-        forgetLanes(timer.helper, helper->second);
-        announceDeath(helper->second);
+        auto& helper = found->second;
+        auto& stage = helper.tracks.at(timer.serial).stage;
+        if (stage != GraceStage::Running)
+        {
+            stopOverdue(timer.helper, helper);
+            continue;
+        }
+        // The wall time is spent, the host's CPU time is not: it was kept waiting. It has until the bound.
+        stage = GraceStage::WallSpent;
+        _graceTimers.arm(timer, _clock.now(), helper.interruptGrace * (HungGraceFactor - 1));
+    }
+    // What a host spent of its own time; a host that does not tell any more is left to the wall-time bound.
+    for (auto& [key, helper]: _helpers)
+    {
+        if (helper.cpuGrace.armed() == 0 || !helper.process)
+            continue;
+        auto const cpu = sampleCpu(helper);
+        if (!cpu)
+            continue;
+        for (auto const& timer: helper.cpuGrace.expire(cpuInstant(*cpu)))
+        {
+            auto& stage = helper.tracks.at(timer.serial).stage;
+            if (stage == GraceStage::WallSpent)
+            {
+                stopOverdue(key, helper);
+                break;
+            }
+            stage = GraceStage::CpuSpent;
+        }
     }
     for (auto const& timer: _timers.expire(_clock.now()))
     {
@@ -796,6 +922,24 @@ void SupervisorLoop::expireTimers()
         killProcess(supervised, KillReason::StepTimeout);
         announceDeath(supervised);
     }
+}
+
+void SupervisorLoop::sampleRequested()
+{
+    // A helper whose lanes were observed in this pass was sampled there, which took its request.
+    for (auto& [key, helper]: _helpers)
+        if (helper.cpu->takeRequest() == SampleRequest::Pending)
+            std::ignore = sampleCpu(helper);
+}
+
+std::optional<std::chrono::nanoseconds> SupervisorLoop::sampleCpu(Supervised& helper) noexcept
+{
+    // Taken before the read: this sample answers every request made so far, so that sampleRequested() reads
+    // no helper twice in one pass, while a request made after the read waits for the next one.
+    std::ignore = helper.cpu->takeRequest();
+    auto const spent = helper.process ? helper.process->cpuTime() : std::nullopt;
+    helper.cpu->publish(spent);
+    return spent;
 }
 
 void SupervisorLoop::waitForWork()

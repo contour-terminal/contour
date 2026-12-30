@@ -258,3 +258,29 @@ TEST_CASE("WorkspaceDirectory: a workspace, a tab and a pane's tab are looked up
     CHECK(sessionsOf(directory.workspaces[0].tabs) == std::vector<uint64_t> { 1000, 1001, 1002 });
     CHECK(sessionsOf({}).empty());
 }
+
+TEST_CASE("an unnamed tab is named after its focused pane, not its first", "[contour][directory]")
+{
+    auto const layouts = std::vector { layoutOf(
+        1,
+        { proto::WireTab { .tabId = 1, .activePane = 6, .root = split(leaf(5), leaf(6)) },
+          // A layout that names no pane (an older daemon's) falls back to the first.
+          proto::WireTab { .tabId = 2, .root = split(leaf(7), leaf(8)) } }) };
+    auto status = TableStatus {};
+    for (auto const& [session, title]: std::array { std::pair { uint64_t { 5 }, "vim" },
+                                                    std::pair { uint64_t { 6 }, "htop" },
+                                                    std::pair { uint64_t { 7 }, "less" },
+                                                    std::pair { uint64_t { 8 }, "top" } })
+    {
+        auto pane = PaneStatus {};
+        pane.title = title;
+        status.table[session] = std::move(pane);
+    }
+    auto const directory = directoryFromLayouts(layouts, status, TableMeta {}, std::nullopt);
+    auto const& tabs = directory.workspaces.at(0).tabs;
+    REQUIRE(tabs.size() == 2);
+    CHECK(tabs[0].focused == 1);
+    CHECK(tabs[0].name == "htop");
+    CHECK(tabs[1].focused == 0);
+    CHECK(tabs[1].name == "less");
+}

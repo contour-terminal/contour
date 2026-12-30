@@ -118,8 +118,11 @@ jobs:
               -D CMAKE_CXX_COMPILER="clang++-${LLVM_VERSION}" \
               -D ENABLE_TIDY=ON \
               -D CLANG_TIDY_EXE=/usr/bin/clang-tidy-${LLVM_VERSION}
+    # `-k 0`: keep going past a failed translation unit, so one night's log names every clang-tidy error in
+    # the tree rather than only the first -- each fix otherwise cost a night to uncover the next (#2377).
+    # The step still fails when any unit did.
     - name: "build"
-      run: cmake --build build
+      run: cmake --build build -- -k 0
 
   # A scheduled run has no pull request to turn red. This keeps the one issue that stands for
   # "the nightly is failing": opened on a failed night, commented on while it stays red, closed by

@@ -384,6 +384,10 @@ void TerminalDisplay::setSession(session::TerminalSession* newSession)
         host->seedTabBarVisibility(_session->config().tabBarVisibility.value());
     }
 
+    // The session's configuration's: the style a renderer built here starts with, and the one a renderer
+    // already drawing another tab is switched to below.
+    auto const boxDrawingStyle = config::boxDrawingStyleFor(_session->config());
+
     if (!_renderer)
     {
         auto const timer = crispy::ScopedTimer(startupLog, "Renderer construction");
@@ -414,6 +418,7 @@ void TerminalDisplay::setSession(session::TerminalSession* newSession)
                 _session->app().fontLocator(profile().fonts.value().fontLocator),
                 _session->profile().hyperlinkDecoration.value().normal,
                 _session->profile().hyperlinkDecoration.value().hover,
+                boxDrawingStyle,
                 _session->config().textScalingMethod.value());
         }
         catch (std::exception const& failure)
@@ -477,6 +482,11 @@ void TerminalDisplay::setSession(session::TerminalSession* newSession)
         // grid refit so applyDisplaySizeToGrid() fits against the final cell size; setFonts() itself already
         // reflows the grid, and both steps are idempotent when nothing changed.
         setFonts(_session->profile().fonts.value());
+
+        // The box-drawing style is the session's configuration's, and the renderer keeps whatever the
+        // last-active tab's configuration set -- a reload whose profile is gone leaves a session on the
+        // configuration it ran under, which may differ from the one another tab reloaded into.
+        setBoxDrawingStyle(boxDrawingStyle);
 
         // attachDisplay() above only round-trips the session's stale page size
         // (resizeScreen(totalPageSize(), pixelSize())); for a live window the WINDOW is the size authority,
@@ -778,15 +788,20 @@ void TerminalDisplay::logDisplayInfo()
 
     Require(_renderer);
 
+    // The first frame asks on the render thread, by when the display may have left its window: read once.
+    auto* const shownIn = window();
+    if (shownIn == nullptr || shownIn->screen() == nullptr)
+        return;
+
     // clang-format off
     auto const fontSizeInPx = static_cast<int>(ceil((
         profile().fonts.value().size.pt / 72.0) * average(fontDPI())
     ));
     auto const normalScreenSize = vtbackend::ImageSize {
-        Width::cast_from(window()->screen()->size().width()),
-        Height::cast_from(window()->screen()->size().height())
+        Width::cast_from(shownIn->screen()->size().width()),
+        Height::cast_from(shownIn->screen()->size().height())
     };
-    auto const actualScreenSize = normalScreenSize * window()->effectiveDevicePixelRatio();
+    auto const actualScreenSize = normalScreenSize * shownIn->effectiveDevicePixelRatio();
     // Snapshot the mutex-guarded grid metrics and font descriptions once each, then read fields off the
     // locals: gridMetrics()/fontDescriptions() each take _reconfigMutex and deep-copy a full struct, so
     // reading them per line (5 + 2 times) would do 7 locked deep copies for one diagnostic dump.
@@ -799,8 +814,8 @@ void TerminalDisplay::logDisplayInfo()
     displayLog()("[FYI] Qt platform         : {}", QGuiApplication::platformName().toStdString());
     displayLog()("[FYI] Refresh rate        : {} Hz", refreshRate().value);
     displayLog()("[FYI] Screen size         : {}", actualScreenSize);
-    displayLog()("[FYI] Device pixel ratio  : {}", window()->devicePixelRatio());
-    displayLog()("[FYI] Effective DPR       : {}", window()->effectiveDevicePixelRatio());
+    displayLog()("[FYI] Device pixel ratio  : {}", shownIn->devicePixelRatio());
+    displayLog()("[FYI] Effective DPR       : {}", shownIn->effectiveDevicePixelRatio());
     displayLog()("[FYI] Content scale       : {}", contentScale());
     displayLog()("[FYI] Font DPI            : {} ({})", fontDPI(), fd.dpi);
     displayLog()("[FYI] Font size           : {} ({} px)", fd.size, fontSizeInPx);
@@ -2241,6 +2256,10 @@ void TerminalDisplay::setWindowNormal()
 
 void TerminalDisplay::setBlurBehind(bool enable)
 {
+    // A profile change reaches a display that is in no window yet, or no longer. Joining one configures it
+    // anew, blur included (TerminalSession::configureDisplay()).
+    if (window() == nullptr)
+        return;
     platform::setBlurBehind(window(), enable ? platform::BlurBehindWish::On : platform::BlurBehindWish::Off);
 }
 
@@ -2276,6 +2295,19 @@ void TerminalDisplay::toggleInputMethodEditorHandling()
     auto const enabled = !static_cast<bool>(flags() & Flag::ItemAcceptsInputMethod);
     displayLog()("{} IME (input method editor) handling", enabled ? "Enabling" : "Disabling");
     setFlag(Flag::ItemAcceptsInputMethod, enabled);
+}
+
+void TerminalDisplay::setBoxDrawingStyle(vtrasterizer::BoxDrawingStyle style)
+{
+    // No renderer yet: the one setSession() builds takes the style from the configuration itself. An
+    // unchanged style -- a reload that left it alone, a tab switch between sessions of one configuration --
+    // costs neither a reconfiguration nor a frame.
+    if (!_renderer || _renderer->boxDrawingStyle() == style)
+        return;
+
+    // Staged for the render thread, which applies it at the top of the next frame.
+    _renderer->setBoxDrawingStyle(style);
+    scheduleRedraw();
 }
 
 void TerminalDisplay::setHyperlinkDecoration(vtrasterizer::Decorator normal, vtrasterizer::Decorator hover)
@@ -2314,9 +2346,23 @@ void TerminalDisplay::scheduleRedraw()
         // Disarmed before update(), so a request made while the update runs queues another redraw rather
         // than being folded into this one.
         _redrawCoalescer.disarm();
+        noticeStatusLineHeight();
         if (window())
             window()->update();
     });
+}
+
+void TerminalDisplay::noticeStatusLineHeight()
+{
+    if (!_session)
+        return;
+    // Race-free to read without the state lock (Terminal::statusLineHeight).
+    auto const height = terminal().statusLineHeight();
+    if (height == _statusLineHeight)
+        return;
+    _statusLineHeight = height;
+    ++_cellGeometryRevision;
+    emit cellGeometryChanged();
 }
 
 void TerminalDisplay::renderBufferUpdated()
@@ -2375,6 +2421,34 @@ QVariantMap TerminalDisplay::rowBand(int first, int last) const
                                         static_cast<double>(metrics.pageMargin.top) / dpr,
                                         unbox<double>(metrics.cellSize.height) / dpr);
     return { { QStringLiteral("top"), band.top }, { QStringLiteral("bottom"), band.bottom } };
+}
+
+QVariantMap TerminalDisplay::statusLineBand() const
+{
+    auto const none = [] {
+        return QVariantMap { { QStringLiteral("top"), 0.0 }, { QStringLiteral("bottom"), 0.0 } };
+    };
+    if (!_renderer || !_session)
+        return none();
+    auto const height = unbox<int>(terminal().statusLineHeight());
+    if (height == 0)
+        return none();
+    // Above the main page where the status line is positioned at the top, else below it -- and there, as
+    // far down as the renderer draws it: flush with the item's bottom edge
+    // (vtrasterizer::bottomStatusLineDrop).
+    if (terminal().mainPageTopRow() > vtbackend::LineOffset(0))
+        return rowBand(0, height - 1);
+    auto const first = unbox<int>(terminal().mainPageSize().lines);
+    auto band = rowBand(first, first + height - 1);
+    auto const metrics = gridMetrics();
+    auto const dpr = devicePixelRatio();
+    auto const drop = vtrasterizer::bottomStatusLineDrop(static_cast<int>(std::lround(this->height() * dpr)),
+                                                         metrics.pageMargin.top,
+                                                         unbox<int>(metrics.cellSize.height),
+                                                         first + height);
+    for (auto const& edge: { QStringLiteral("top"), QStringLiteral("bottom") })
+        band[edge] = band.value(edge).toDouble() + (static_cast<double>(drop) / dpr);
+    return band;
 }
 
 } // namespace contour::display

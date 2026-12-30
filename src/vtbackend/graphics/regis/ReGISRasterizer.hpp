@@ -114,6 +114,19 @@ class ReGISRasterizer
                        std::span<uint8_t const> coverage) noexcept;
 
   private:
+    /// Draws a line as plotLine() does, taking its steps from a budget the caller may share between lines.
+    /// @param pen The pen.
+    /// @param from Where the line starts.
+    /// @param to Where it ends.
+    /// @param stepsLeft The steps left; the line ends early once there are none.
+    void plotLineWithin(Pen const& pen, crispy::Point from, crispy::Point to, int& stepsLeft) noexcept;
+
+    /// @param pen The pen.
+    /// @param from Where the line starts.
+    /// @param to Where it ends.
+    /// @return Whether a line paints nothing on the canvas, its shading included, by lying wholly beside it.
+    [[nodiscard]] bool isBesideCanvas(Pen const& pen, crispy::Point from, crispy::Point to) const noexcept;
+
     /// Writes @p color at (@p x, @p y) combining it per @p mode; ignores out-of-bounds pixels.
     void blend(int x, int y, RGBColor color, WritingMode mode) noexcept;
 

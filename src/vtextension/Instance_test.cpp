@@ -25,6 +25,7 @@
 #include <vtextension/CompiledExtension.hpp>
 #include <vtextension/Engine.hpp>
 #include <vtextension/Instance.hpp>
+#include <vtextension/ThreadCpuClock.hpp>
 #include <vtextension/testing/FakeWasmBackend.hpp>
 #include <vtextension/testing/Harness.hpp>
 #include <vtextension/testing/StandardStreamsCapture.hpp>
@@ -46,7 +47,7 @@ namespace
 [[nodiscard]] std::expected<std::shared_ptr<CompiledExtension>, ExtensionError> loadModule(
     wasm::IWasmBackend& backend, std::vector<std::byte> module)
 {
-    auto const engine = Engine::create(backend, ExtensionLimits {});
+    auto const engine = Engine::create(backend, vtextension::World::StatusLine, ExtensionLimits {});
     REQUIRE(engine.has_value());
     return CompiledExtension::load(**engine, wasm::ModuleIdentity {}, std::move(module), nullptr);
 }
@@ -58,7 +59,7 @@ namespace
                                                       ExtensionLimits limits = {})
 {
     auto const backend = wasm::makeDefaultBackend(wasm::BackendConfig {});
-    auto const engine = Engine::create(*backend, limits);
+    auto const engine = Engine::create(*backend, vtextension::World::StatusLine, limits);
     REQUIRE(engine.has_value());
     auto const threadGuard = vtextension::testing::preparedThread(*backend);
     auto const compiled =
@@ -66,8 +67,7 @@ namespace
     if (!compiled)
         return compiled.error();
     auto services = vtextension::testing::FakeHostServices {};
-    auto clock = core::platform::ManualClock {};
-    return errorOf(Instance::create(**engine, **compiled, services, clock, limits));
+    return errorOf(Instance::create(**engine, **compiled, services, limits));
 }
 
 } // namespace
@@ -141,7 +141,7 @@ TEST_CASE("CompiledExtension.passesHostUnavailableThrough", "[vtextension]")
 TEST_CASE("CompiledExtension.passesIdentityToTheRuntime", "[vtextension]")
 {
     auto backend = vtextension::testing::FakeWasmBackend {};
-    auto const engine = Engine::create(backend, ExtensionLimits {});
+    auto const engine = Engine::create(backend, World::StatusLine, ExtensionLimits {});
     REQUIRE(engine.has_value());
     auto const compiled = CompiledExtension::load(
         **engine, wasm::ModuleIdentity { "x" }, toModule(vtextension::testing::MinimalModule), nullptr);
@@ -159,14 +159,14 @@ TEST_CASE("Instance.hostCrashedIsHostUnavailable", "[vtextension]")
         return std::unexpected(wasm::CallFailure::HostCrashed);
     };
     auto const limits = ExtensionLimits {};
-    auto const engine = Engine::create(backend, limits);
+    auto const engine = Engine::create(backend, World::StatusLine, limits);
     REQUIRE(engine.has_value());
     auto const compiled = CompiledExtension::load(
         **engine, wasm::ModuleIdentity {}, toModule(vtextension::testing::MinimalModule), nullptr);
     REQUIRE(compiled.has_value());
     auto services = vtextension::testing::FakeHostServices {};
     auto clock = core::platform::ManualClock {};
-    auto const instance = Instance::create(**engine, **compiled, services, clock, limits);
+    auto const instance = Instance::create(**engine, **compiled, services, limits);
     REQUIRE(instance.has_value());
     CHECK(errorOf((*instance)->render(surface(80, 1))) == ExtensionError::HostUnavailable);
 }
@@ -183,14 +183,14 @@ TEST_CASE("Instance.hostCrashedOutranksAFailedHostCall", "[vtextension]")
         return std::unexpected(wasm::CallFailure::HostCrashed);
     };
     auto const limits = ExtensionLimits {};
-    auto const engine = Engine::create(backend, limits);
+    auto const engine = Engine::create(backend, World::StatusLine, limits);
     REQUIRE(engine.has_value());
     auto const compiled = CompiledExtension::load(
         **engine, wasm::ModuleIdentity {}, toModule(vtextension::testing::MinimalModule), nullptr);
     REQUIRE(compiled.has_value());
     auto services = vtextension::testing::FakeHostServices {};
     auto clock = core::platform::ManualClock {};
-    auto const instance = Instance::create(**engine, **compiled, services, clock, limits);
+    auto const instance = Instance::create(**engine, **compiled, services, limits);
     REQUIRE(instance.has_value());
     CHECK(errorOf((*instance)->render(surface(80, 1))) == ExtensionError::HostUnavailable);
 }
@@ -209,16 +209,14 @@ TEST_CASE("Instance.memoryCap.atInstantiation", "[vtextension]")
     auto limits = ExtensionLimits {};
     limits.memoryBytes = std::size_t { 32 } * 1024;
     auto const backend = wasm::makeDefaultBackend(wasm::BackendConfig {});
-    auto const engine = Engine::create(*backend, limits);
+    auto const engine = Engine::create(*backend, vtextension::World::StatusLine, limits);
     REQUIRE(engine.has_value());
     auto const threadGuard = vtextension::testing::preparedThread(*backend);
     auto const compiled = CompiledExtension::load(
         **engine, wasm::ModuleIdentity {}, toModule(vtextension::testing::MinimalModule), nullptr);
     REQUIRE(compiled.has_value());
     auto services = vtextension::testing::FakeHostServices {};
-    auto clock = core::platform::ManualClock {};
-    CHECK(errorOf(Instance::create(**engine, **compiled, services, clock, limits))
-          == ExtensionError::OutOfMemory);
+    CHECK(errorOf(Instance::create(**engine, **compiled, services, limits)) == ExtensionError::OutOfMemory);
 }
 
 TEST_CASE("Instance.malicious", "[vtextension]")
@@ -303,20 +301,26 @@ TEST_CASE("Instance.hostCallException", "[vtextension]")
 namespace
 {
 
-/// A clock that moves an hour on from every reading to the next.
-class HastyClock final: public core::platform::IClock
+/// A thread CPU clock that moves an hour on from every reading to the next.
+class HastyCpuClock final: public IThreadCpuClock
 {
   public:
-    [[nodiscard]] core::platform::SteadyTimePoint now() const noexcept override
+    [[nodiscard]] std::optional<ThreadCpuId> currentThread() const noexcept override
+    {
+        return ThreadCpuId { .value = 1 };
+    }
+
+    [[nodiscard]] std::optional<std::chrono::nanoseconds> consumed(
+        ThreadCpuId /*thread*/) const noexcept override
     {
         auto const lock = std::scoped_lock { _mutex };
-        _now += std::chrono::hours { 1 };
-        return _now;
+        _spent += std::chrono::hours { 1 };
+        return _spent;
     }
 
   private:
     mutable std::mutex _mutex;
-    mutable core::platform::SteadyTimePoint _now;
+    mutable std::chrono::nanoseconds _spent {};
 };
 
 } // namespace
@@ -326,7 +330,9 @@ TEST_CASE("Instance.deadlineSpentBeforeCommand", "[vtextension]")
     // When the call's deadline is spent by the time the guest asks for a command, the command does
     // not run, and the call fails as overrun.
     auto const backend = wasm::makeDefaultBackend(wasm::BackendConfig {});
-    auto const engine = Engine::create(*backend, ExtensionLimits {});
+    auto const cpuClock = HastyCpuClock {};
+    auto const engine =
+        Engine::create(*backend, vtextension::World::StatusLine, ExtensionLimits {}, cpuClock);
     REQUIRE(engine.has_value());
     auto const threadGuard = vtextension::testing::preparedThread(*backend);
     auto const compiled = CompiledExtension::load(
@@ -334,8 +340,7 @@ TEST_CASE("Instance.deadlineSpentBeforeCommand", "[vtextension]")
     REQUIRE(compiled.has_value());
     auto services = vtextension::testing::FakeHostServices {};
     services.commandAnswer = "";
-    auto clock = HastyClock {};
-    auto instance = Instance::create(**engine, **compiled, services, clock, ExtensionLimits {});
+    auto instance = Instance::create(**engine, **compiled, services, ExtensionLimits {});
     REQUIRE(instance.has_value());
 
     CHECK(errorOf((*instance)->render(surface(80, 10))) == ExtensionError::DeadlineExceeded);
@@ -386,14 +391,13 @@ TEST_CASE("Instance.expiredBetweenCalls", "[vtextension]")
 
     auto limits = ExtensionLimits {};
     limits.callDeadline = std::chrono::milliseconds { 20 };
-    auto const engine = Engine::create(backend, limits);
+    auto const engine = Engine::create(backend, vtextension::World::StatusLine, limits);
     REQUIRE(engine.has_value());
     auto const compiled = CompiledExtension::load(
         **engine, wasm::ModuleIdentity {}, toModule(vtextension::testing::MinimalModule), nullptr);
     REQUIRE(compiled.has_value());
     auto services = vtextension::testing::FakeHostServices {};
-    auto clock = core::platform::ManualClock {};
-    auto const instance = Instance::create(**engine, **compiled, services, clock, limits);
+    auto const instance = Instance::create(**engine, **compiled, services, limits);
     REQUIRE(instance.has_value());
 
     CHECK(errorOf((*instance)->render(surface(80, 1))) == ExtensionError::DeadlineExceeded);
@@ -404,6 +408,78 @@ TEST_CASE("Instance.expiredBetweenCalls", "[vtextension]")
     // The instance is done: the next call fails the same way, without entering the guest.
     CHECK(errorOf((*instance)->render(surface(80, 1))) == ExtensionError::DeadlineExceeded);
     CHECK(renders == 1);
+}
+
+namespace
+{
+
+/// A thread CPU clock a test moves on: every thread reads what it holds.
+class SettableCpuClock final: public IThreadCpuClock
+{
+  public:
+    [[nodiscard]] std::optional<ThreadCpuId> currentThread() const noexcept override
+    {
+        return ThreadCpuId { .value = 1 };
+    }
+
+    [[nodiscard]] std::optional<std::chrono::nanoseconds> consumed(
+        ThreadCpuId /*thread*/) const noexcept override
+    {
+        return cpu.load();
+    }
+
+    std::atomic<std::chrono::nanoseconds> cpu { std::chrono::nanoseconds::zero() };
+};
+
+} // namespace
+
+TEST_CASE("Instance.returnedWithItsBudgetSpent", "[vtextension]")
+{
+    // A call that returns having spent its CPU budget fails as overrun, though the watchdog never caught it
+    // running: out of process, what the guest spent in its host is charged only as its result arrives.
+    auto backend = vtextension::testing::FakeWasmBackend {};
+    auto cpuClock = SettableCpuClock {};
+    auto limits = ExtensionLimits {};
+    limits.callDeadline = std::chrono::milliseconds { 200 };
+    auto spend = std::chrono::nanoseconds::zero();
+    backend.guest.exports["render"] =
+        [&](std::span<uint32_t> argv) -> std::expected<void, wasm::CallFailure> {
+        // What the host reports as the result arrives.
+        cpuClock.cpu = cpuClock.cpu.load() + spend;
+        // The result at 16: the list's address (24) and length (2), then at 24 the list, "ok".
+        auto& memory = backend.lastInstance->linearMemory;
+        auto const put = [&](std::size_t at, uint32_t value) {
+            for (auto const index: std::views::iota(std::size_t { 0 }, sizeof(value)))
+                memory.at(at + index) = static_cast<std::byte>(value >> (8 * index));
+        };
+        put(16, 24);
+        put(20, 2);
+        memory.at(24) = std::byte { 'o' };
+        memory.at(25) = std::byte { 'k' };
+        argv.front() = 16;
+        return {};
+    };
+    backend.guest.exports["cabi_post_render"] =
+        [](std::span<uint32_t> /*argv*/) -> std::expected<void, wasm::CallFailure> {
+        return {};
+    };
+    auto const engine = Engine::create(backend, vtextension::World::StatusLine, limits, cpuClock);
+    REQUIRE(engine.has_value());
+    auto const compiled = CompiledExtension::load(
+        **engine, wasm::ModuleIdentity {}, toModule(vtextension::testing::MinimalModule), nullptr);
+    REQUIRE(compiled.has_value());
+    auto services = vtextension::testing::FakeHostServices {};
+    auto const instance = Instance::create(**engine, **compiled, services, limits);
+    REQUIRE(instance.has_value());
+
+    // Within its budget the call returns what the guest rendered.
+    spend = limits.callDeadline / 2;
+    CHECK((*instance)->render(surface(80, 1)).value() == "ok");
+    // Past it, the same call fails as overrun, with nothing interrupted.
+    spend = 2 * limits.callDeadline;
+    CHECK(errorOf((*instance)->render(surface(80, 1))) == ExtensionError::DeadlineExceeded);
+    REQUIRE(backend.lastInstance != nullptr);
+    CHECK(backend.lastInstance->interrupts.load() == 0);
 }
 
 TEST_CASE("Instance.growthRefusedInHostCallAllocation", "[vtextension]")
@@ -446,15 +522,14 @@ TEST_CASE("Instance.growthRefusedInHostCallAllocation", "[vtextension]")
         };
 
         auto const limits = ExtensionLimits {};
-        auto const engine = Engine::create(backend, limits);
+        auto const engine = Engine::create(backend, vtextension::World::StatusLine, limits);
         REQUIRE(engine.has_value());
         auto const compiled = CompiledExtension::load(
             **engine, wasm::ModuleIdentity {}, toModule(vtextension::testing::MinimalModule), nullptr);
         REQUIRE(compiled.has_value());
         auto services = vtextension::testing::FakeHostServices {};
         services.snapshot.title = "a title the host must allocate for";
-        auto clock = core::platform::ManualClock {};
-        auto const instance = Instance::create(**engine, **compiled, services, clock, limits);
+        auto const instance = Instance::create(**engine, **compiled, services, limits);
         REQUIRE(instance.has_value());
 
         CHECK(errorOf((*instance)->render(surface(80, 1))) == testCase.error);
@@ -832,11 +907,11 @@ TEST_CASE("Instance.spawner.commandErrors", "[vtextension][guest]")
 TEST_CASE("Instance.spawner.deadlineStandsStill", "[vtextension][guest]")
 {
     // A command may take longer than a call's deadline: the host bounds it, not the guest's deadline.
-    // An hour passes on the instance's clock while the command runs, and the call still succeeds.
+    // Twice the deadline passes in real time while the command runs, and the call still succeeds.
     auto guest = RunningGuest(readTestModule("spawner.wasm"));
     guest.services.commandAnswer = "slow";
-    guest.services.beforeCommandAnswer = [&] {
-        guest.clock.advance(std::chrono::hours { 1 });
+    guest.services.beforeCommandAnswer = [] {
+        std::this_thread::sleep_for(2 * ExtensionLimits {}.callDeadline);
     };
     CHECK(guest.loadAndRender({}) == "ok:0:slow:");
 }

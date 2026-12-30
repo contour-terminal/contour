@@ -58,7 +58,7 @@ TEST_CASE("PermissionPrompt: the rows cover every guarded role, in enumerator or
 {
     for (auto const index: std::views::iota(std::size_t { 0 }, GuardedRoleRows.size()))
         CHECK(std::to_underlying(GuardedRoleRows[index].role) == index);
-    CHECK(GuardedRoleRows.back().role == GuardedRole::SwitchWindow);
+    CHECK(GuardedRoleRows.back().role == GuardedRole::RunLinkedProgram);
 }
 
 TEST_CASE("PermissionPrompt: configuredPermission reads each role's own setting",
@@ -143,6 +143,16 @@ TEST_CASE("PermissionPrompt: each prompt names its action", "[contour][permissio
     CHECK(rerun.lines[0].style == PromptLineStyle::Verbatim);
     CHECK(rerun.lines[1].text == "It is typed at the prompt and entered.");
     checkRemembersForTheSession(rerun);
+
+    auto const linked = runLinkedProgramPrompt("/tmp/run\x1b]0;evil\x07me");
+    CHECK(faceOf(linked)
+          == PromptFace { "Run the program this link names?", "Cancel", "Run", PermissionDecision::Deny });
+    REQUIRE_FALSE(linked.lines.empty());
+    CHECK(linked.lines[0].text.starts_with("/tmp/run"));
+    CHECK_FALSE(linked.lines[0].text.contains('\x1b'));
+    CHECK(linked.lines[0].style == PromptLineStyle::Verbatim);
+    // No box: remembered, the next link would run another program unasked.
+    CHECK(linked.rememberText.empty());
 }
 
 TEST_CASE("PermissionPrompt: a program-chosen title is shown as text", "[contour][permission][prompt]")
@@ -234,7 +244,8 @@ TEST_CASE("PermissionPrompt: an extension's consent is remembered, and what can 
     CHECK(prompt.allowText == "Allow");
     CHECK(prompt.rememberText == ExtensionRememberText);
     CHECK(prompt.rememberScope == PermissionMemory::Persistent);
-    CHECK(prompt.initialMemory == PermissionMemory::Persistent);
+    // The box starts unticked: the grant is the user's own act, never a default.
+    CHECK(prompt.initialMemory == PermissionMemory::Once);
     CHECK(prompt.defaultDecision == PermissionDecision::Deny);
     CHECK(prompt.allowOnce == AllowOnce::Withheld);
     REQUIRE(prompt.lines.size() == 2);

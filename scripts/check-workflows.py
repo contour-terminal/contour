@@ -556,6 +556,12 @@ _FIXTURE_PRUNE_MISSES_PACE = {
     "macos": {"steps": [_CCACHE_STEP]},
     "prune": {"needs": ["macos"], "steps": [_PRUNE_STEP]},
 }
+_FIXTURE_PRUNE_MISSES_VCPKG = {
+    "windows": {
+        "steps": [{"uses": "actions/cache/save@v4", "with": {"path": "p", "key": "${{ steps.vcpkg_packages.outputs.key }}"}}]
+    },
+    "prune": {"needs": [], "steps": [_PRUNE_STEP]},
+}
 _FIXTURE_OTHER_CACHE_SAVE = {
     "lint": {"steps": [{"uses": "actions/cache/save@v4", "with": {"path": "x", "key": "lint-tools-1"}}]}
 }
@@ -699,6 +705,12 @@ def self_test() -> int:
             "a Pace store saver the prune does not wait for fires",
             check_prune_covers_savers,
             _FIXTURE_PRUNE_MISSES_PACE,
+            1,
+        ),
+        (
+            "a saver of vcpkg's packages the prune does not wait for fires",
+            check_prune_covers_savers,
+            _FIXTURE_PRUNE_MISSES_VCPKG,
             1,
         ),
         ("a cache/save of another key is no compiler cache", check_prune_covers_savers, _FIXTURE_OTHER_CACHE_SAVE, 0),

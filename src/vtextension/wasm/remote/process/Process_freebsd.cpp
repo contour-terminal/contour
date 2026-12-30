@@ -13,6 +13,7 @@
 #include <sys/wait.h>
 
 #include <cerrno>
+#include <chrono>
 #include <csignal>
 #include <expected>
 #include <memory>
@@ -64,6 +65,12 @@ namespace
             if (reaped && *reaped)
                 _status = *reaped;
             return reaped;
+        }
+
+        [[nodiscard]] std::optional<std::chrono::nanoseconds> cpuTime() const noexcept override
+        {
+            // Once reaped, the pid may name another process.
+            return _status ? std::nullopt : posix::processCpuTime(_pid);
         }
 
         [[nodiscard]] Waitable waitable() const noexcept override { return _descriptor.get(); }

@@ -6,6 +6,7 @@
 // disk exactly as the production apply does. So a test exercises the whole stack (controller → store →
 // loader), not a mock of it.
 
+#include <contour/command/Shortcut.hpp>
 #include <contour/config/Config.hpp>
 #include <contour/config/ConfigEnum.hpp>
 #include <contour/config/GlobalOverrides.hpp>
@@ -20,6 +21,7 @@
 #include <contour/window/SettingsController.hpp>
 #include <contour/window/SettingsControls.hpp>
 #include <contour/window/SettingsFields.hpp>
+#include <contour/window/SettingsPlatformNotes.hpp>
 #include <contour/window/SettingsSections.hpp>
 #include <contour/window/ShellIntegrationOffer.hpp>
 
@@ -527,6 +529,49 @@ TEST_CASE("SettingsFields: every global group row names a real key", "[settings]
     }
 }
 
+TEST_CASE("SettingsFields: every platform help note names a row", "[settings]")
+{
+    // A note for a key no row has would never be shown.
+    auto const& descriptors = window::fields::globalFieldDescriptors();
+    for (auto const& note: window::PlatformHelpNotes)
+    {
+        INFO("note for " << note.key);
+        CHECK(std::ranges::any_of(
+            descriptors, [&](auto const& descriptor) { return descriptor.key.toStdString() == note.key; }));
+    }
+}
+
+TEST_CASE("SettingsController: a row's help names only the platform it runs on", "[settings]")
+{
+    // On a Linux desktop (an X11 or Wayland keyboard): no Dock, no Spotlight, no Windows default.
+    auto fx = Fixture(BasicConfig);
+    fx.cfg.keyboardPlatformKind = config::KeyboardPlatformKind::Xkb;
+    auto const help = [&](char const* key) {
+        return rowWithKey(fx.controller->globalFields(), key).value("help").toString();
+    };
+    CHECK(!help("connect_picker_on_start").contains(QStringLiteral("Spotlight")));
+    CHECK(help("connect_picker_on_start").contains(QStringLiteral("application launcher")));
+    CHECK(!help("remember_window_position").contains(QStringLiteral("Windows")));
+    CHECK(help("snap_to_rows").contains(QStringLiteral("Wayland")));
+    CHECK(!help("secure_input").contains(QStringLiteral("macOS")));
+    // Search reads the same help.
+    auto const found = fx.controller->searchSettings(QStringLiteral("Spotlight"));
+    CHECK(found.isEmpty());
+    // On a Mac, the Mac's.
+    fx.cfg.keyboardPlatformKind = config::KeyboardPlatformKind::Mac;
+    CHECK(help("connect_picker_on_start").contains(QStringLiteral("Spotlight")));
+    CHECK(!fx.controller->searchSettings(QStringLiteral("Spotlight")).isEmpty());
+}
+
+TEST_CASE("SettingsController: a fresh controller has no changes to revert", "[settings]")
+{
+    auto fx = Fixture(BasicConfig);
+    CHECK_FALSE(fx.controller->hasChanges());
+    // Opening a profile, a host page or the globals is no change.
+    fx.controller->editProfile(QStringLiteral("main"));
+    CHECK_FALSE(fx.controller->hasChanges());
+}
+
 TEST_CASE("SettingsController: the app's own override is judged by settings.yml alone", "[settings]")
 {
     // m6: a colour scheme change still pending, whose file an editor changed since, would fail "Use New" if
@@ -912,6 +957,181 @@ TEST_CASE("SettingsController: a contour.yml profile cannot be deleted", "[setti
     auto const refused = fx.controller->deleteProfile("main");
     REQUIRE_FALSE(refused.has_value());
     CHECK(refused.error().kind == config::SettingsErrorKind::ReadOnly);
+}
+
+TEST_CASE("SettingsController: a generated profile is edited into its side file", "[settings][generated]")
+{
+    auto fx = Fixture(config::defaultConfigString());
+    auto const contourYml = fx.fileContent("contour.yml");
+    auto const row = rowNamed(fx.controller->profiles(), "main");
+    CHECK(row.value("origin").toString() == "generated");
+    CHECK(row.value("editable").toBool());
+    CHECK(row.value("banner").toString().isEmpty());
+    CHECK(row.value("notice").toString().isEmpty());
+    CHECK_FALSE(row.value("canTakeOver").toBool());
+
+    // Opening it writes nothing.
+    fx.controller->editProfile("main");
+    REQUIRE_FALSE(fx.controller->editingReadOnly());
+    CHECK_FALSE(fx.controller->hasChanges());
+    CHECK(fx.scheduler->pendingDelay() == std::nullopt);
+
+    // Nothing of Settings' to delete or rename yet.
+    CHECK_FALSE(fx.controller->deleteProfile("main").has_value());
+    CHECK_FALSE(fx.controller->renameProfile("main", "mine").has_value());
+
+    REQUIRE(fx.controller->setProfileField("font_size", 21.0).has_value());
+    fx.fire();
+    auto const file = config::relativePathOf(config::profileFile("main"));
+    REQUIRE(fx.fileContent(file).has_value());
+    CHECK(fx.fileContent("contour.yml") == contourYml);
+    CHECK(fx.cfg.profileOrigins.at("main") == config::SettingsOrigin::SideFile);
+    CHECK(fx.cfg.findProfile("main")->fonts.value().size.pt == 21.0);
+    CHECK_FALSE(fx.controller->editingReadOnly());
+
+    SECTION("it is there after a restart")
+    {
+        fx.reload();
+        fx.restartController();
+        fx.controller->editProfile("main");
+        CHECK_FALSE(fx.controller->editingReadOnly());
+        CHECK(fx.cfg.findProfile("main")->fonts.value().size.pt == 21.0);
+    }
+
+    SECTION("Revert takes the side file away again")
+    {
+        fx.controller->revertChanges();
+        CHECK_FALSE(fx.fileContent(file).has_value());
+        CHECK(fx.cfg.profileOrigins.at("main") == config::SettingsOrigin::Generated);
+        CHECK(fx.cfg.findProfile("main")->fonts.value().size.pt != 21.0);
+        CHECK_FALSE(fx.controller->editingReadOnly());
+    }
+
+    SECTION("it cannot be renamed, as main would still be there")
+    {
+        auto const refused = fx.controller->renameProfile("main", "mine");
+        REQUIRE_FALSE(refused.has_value());
+        CHECK(refused.error().kind == config::SettingsErrorKind::ReadOnly);
+        CHECK(refused.error().message.contains("Duplicate it instead"));
+        CHECK(fx.fileContent(file).has_value());
+    }
+
+    SECTION("deleting it returns to contour.yml's, which stays open")
+    {
+        CHECK(rowNamed(fx.controller->profiles(), "main").value("remainsWhenDeleted").toBool());
+        REQUIRE(fx.controller->deleteProfile("main").has_value());
+        CHECK_FALSE(fx.fileContent(file).has_value());
+        CHECK(fx.cfg.profileOrigins.at("main") == config::SettingsOrigin::Generated);
+        CHECK(fx.controller->editingProfile() == "main");
+        CHECK_FALSE(fx.controller->editingReadOnly());
+        CHECK(rowWithKey(fx.controller->profileFields(), "font_size").value("value").toDouble() != 21.0);
+        CHECK(fx.fileContent("contour.yml") == contourYml);
+    }
+    CHECK(fx.errors.isEmpty());
+}
+
+TEST_CASE("SettingsController: the built-in fallback profile is editable", "[settings][generated]")
+{
+    auto fx = Fixture("default_profile: main\n");
+    auto const contourYml = fx.fileContent("contour.yml");
+    fx.controller->editProfile("main");
+    REQUIRE_FALSE(fx.controller->editingReadOnly());
+    REQUIRE(fx.controller->setProfileField("font_size", 21.0).has_value());
+    fx.fire();
+    CHECK(fx.cfg.findProfile("main")->fonts.value().size.pt == 21.0);
+    CHECK(fx.fileContent("contour.yml") == contourYml);
+}
+
+TEST_CASE("SettingsController: a generated profile of a locked configuration is read-only",
+          "[settings][generated]")
+{
+    auto fx = Fixture("gui_config_locked: true\n");
+    fx.controller->editProfile("main");
+    CHECK(fx.controller->editingReadOnly());
+    CHECK_FALSE(fx.controller->setProfileField("font_size", 21.0).has_value());
+    CHECK_FALSE(fx.controller->takeOverProfile("main").has_value());
+}
+
+TEST_CASE("SettingsController: a generated profile changed by hand while it is open turns read-only",
+          "[settings][generated]")
+{
+    auto fx = Fixture("default_profile: main\n");
+    fx.controller->editProfile("main");
+    REQUIRE_FALSE(fx.controller->editingReadOnly());
+
+    fx.handEdit("contour.yml", BasicConfig);
+    fx.reload();
+    CHECK(fx.controller->editingReadOnly());
+    CHECK_FALSE(fx.controller->setProfileField("font_size", 21.0).has_value());
+}
+
+TEST_CASE("SettingsController: a side file that does not parse is never written over",
+          "[settings][generated]")
+{
+    auto const broken = std::string { "font: [unclosed\n" };
+    auto const file = config::relativePathOf(config::profileFile("main"));
+    auto fx = Fixture("default_profile: main\n");
+    std::filesystem::create_directories(fx.configDir() / "profiles");
+    fx.handEdit(file, broken);
+
+    SECTION("beside a generated profile")
+    {
+    }
+    SECTION("beside one maintained by hand")
+    {
+        fx.handEdit("contour.yml", BasicConfig);
+    }
+    fx.reload();
+    fx.controller->editProfile("main");
+    CHECK(fx.controller->editingReadOnly());
+    auto const row = rowNamed(fx.controller->profiles(), "main");
+    CHECK(row.value("notice").toString().contains("profiles/main.yml cannot be read"));
+    CHECK_FALSE(row.value("canTakeOver").toBool());
+    CHECK_FALSE(fx.controller->takeOverProfile("main").has_value());
+    fx.fire();
+    CHECK(fx.fileContent(file) == broken);
+}
+
+TEST_CASE("SettingsController: Edit in Settings saves contour.yml's profile as it is",
+          "[settings][generated]")
+{
+    auto fx = Fixture(BasicConfig);
+    auto const contourYml = fx.fileContent("contour.yml");
+    auto const before = config::emitProfileYaml(*fx.cfg.findProfile("main"));
+    fx.controller->editProfile("main");
+    REQUIRE(fx.controller->editingReadOnly());
+    REQUIRE(rowNamed(fx.controller->profiles(), "main").value("canTakeOver").toBool());
+
+    fx.controller->editInSettings("main");
+    CHECK(fx.controller->editingProfile() == "main");
+    CHECK_FALSE(fx.controller->editingReadOnly());
+    fx.fire();
+    CHECK(config::emitProfileYaml(*fx.cfg.findProfile("main")) == before);
+    CHECK(fx.cfg.profileOrigins.at("main") == config::SettingsOrigin::SideFile);
+    CHECK(fx.fileContent("contour.yml") == contourYml);
+
+    // Both files define it now: the page says which one counts.
+    auto const row = rowNamed(fx.controller->profiles(), "main");
+    CHECK(row.value("notice").toString().contains("contour.yml also defines this profile"));
+    CHECK_FALSE(row.value("canTakeOver").toBool());
+    REQUIRE(fx.controller->setProfileField("font_size", 21.0).has_value());
+    fx.fire();
+    CHECK(fx.cfg.findProfile("main")->fonts.value().size.pt == 21.0);
+
+    SECTION("Revert makes it read-only again")
+    {
+        fx.controller->revertChanges();
+        CHECK(fx.controller->editingReadOnly());
+        CHECK(config::emitProfileYaml(*fx.cfg.findProfile("main")) == before);
+    }
+    SECTION("so does deleting what Settings saved")
+    {
+        REQUIRE(fx.controller->deleteProfile("main").has_value());
+        CHECK(fx.controller->editingProfile() == "main");
+        CHECK(fx.controller->editingReadOnly());
+        CHECK(config::emitProfileYaml(*fx.cfg.findProfile("main")) == before);
+    }
+    CHECK(fx.errors.isEmpty());
 }
 
 TEST_CASE("SettingsController: setDefaultProfile persists to settings.yml and overrides", "[settings]")
@@ -1891,6 +2111,45 @@ TEST_CASE("SettingsController: exposes the configured keybindings read-only", "[
     CHECK(!first.value("action").toString().isEmpty());
 }
 
+TEST_CASE("SettingsController: a keybinding is shown as a reader reads it, not as contour.yml spells it",
+          "[settings]")
+{
+    auto fx = Fixture("default_profile: main\n"
+                      "profiles:\n"
+                      "    main:\n"
+                      "        shell: /bin/sh\n"
+                      "input_mapping:\n"
+                      "    - { mods: [Shift], key: DownArrow, mode: '~AltScreen', action: ScrollOneDown }\n"
+                      "    - { mods: [Control], mouse: Left, action: FollowHyperlink }\n");
+    auto const rowOf = [&](QString const& action) {
+        for (auto const& raw: fx.controller->keybindings())
+            if (raw.toMap().value("action").toString() == action)
+                return raw.toMap();
+        return QVariantMap {};
+    };
+    auto const scroll = rowOf(QStringLiteral("ScrollOneDown"));
+    REQUIRE(!scroll.isEmpty());
+    // The chord as the command palette spells it on this keyboard's platform.
+    auto const style = command::shortcutStyleFor(fx.cfg.keyboardPlatformKind);
+    CHECK(scroll.value("chord").toString().toStdString()
+          == command::shortcutText(vtbackend::Modifiers { vtbackend::Modifier::Shift },
+                                   command::ShortcutInput { vtbackend::Key::DownArrow },
+                                   style));
+    // The action by its command title, the mode in words.
+    CHECK(scroll.value("title").toString() == QStringLiteral("Scroll One Down"));
+    CHECK(scroll.value("when").toString() == QStringLiteral("Not in a full-screen app"));
+    // A configured binding's column says just that.
+    CHECK(scroll.value("context").toString() == scroll.value("when").toString());
+    // contour.yml's own spelling stays beside it.
+    CHECK(scroll.value("trigger").toString() == QStringLiteral("Shift+DownArrow"));
+    CHECK(scroll.value("mode").toString().contains(QStringLiteral("AltScreen")));
+
+    auto const follow = rowOf(QStringLiteral("FollowHyperlink"));
+    REQUIRE(!follow.isEmpty());
+    CHECK(follow.value("chord").toString().endsWith(QStringLiteral("Left Click")));
+    CHECK(follow.value("when").toString().isEmpty());
+}
+
 TEST_CASE("SettingsController: a keybinding's trigger names its click count and its whole character",
           "[settings][semanticblocks]")
 {
@@ -1953,6 +2212,11 @@ TEST_CASE("SettingsController: the bindings viewer lists the built-in bindings n
             REQUIRE(rows.size() == qsizetype { 1 });
             CHECK(rows.first().toMap().value("action").toString().startsWith(action));
             CHECK(rows.first().toMap().value("builtIn").toBool());
+            // The column says so, beside the modes where it has any.
+            auto const context = rows.first().toMap().value("context").toString();
+            auto const when = rows.first().toMap().value("when").toString();
+            CHECK(context
+                  == (when.isEmpty() ? QStringLiteral("built-in") : when + QStringLiteral(" · built-in")));
         };
         builtIn(QStringLiteral("Control+Left x3"), QStringLiteral("SelectCommandBlock"));
         builtIn(QStringLiteral("Right"), QStringLiteral("OpenContextMenu"));
@@ -2185,7 +2449,6 @@ TEST_CASE("SettingsController: profile fields are grouped for the settings page"
         auto const group = row.value("groupTitle").toString();
         INFO("field: " << row.value("key").toString().toStdString());
         CHECK(!group.isEmpty()); // every field belongs to a section
-        CHECK(!row.value("groupGlyph").toString().isEmpty());
         if (!groups.contains(group))
             groups.push_back(group);
     }
@@ -2714,8 +2977,8 @@ TEST_CASE("SettingsController: the indicator placeholder catalog matches what pa
         CHECK(!entry.value("label").toString().isEmpty());
         CHECK(!entry.value("sample").toString().isEmpty());
 
-        // Text, Command and Extension need their payload attribute to be recognized at all; the rest stand
-        // alone.
+        // Text, Command and the named items need their payload attribute to be recognized at all; the rest
+        // stand alone.
         auto const templateText = [&type] {
             if (type == "Text")
                 return QString("{Text:text=x}");
@@ -2725,6 +2988,8 @@ TEST_CASE("SettingsController: the indicator placeholder catalog matches what pa
                 return QString("{Extension:git}");
             if (type == "UserVar")
                 return QString("{UserVar:foo}");
+            if (type == "DaemonExtension")
+                return QString("{DaemonExtension:example}");
             return QString("{%1}").arg(type);
         }();
         auto const items = fx.controller->parseIndicatorSegment(templateText);
@@ -2798,12 +3063,24 @@ profiles:
     CHECK(row.value("optionLabels").toStringList().last() == "Unavailable GPU (1002:7340)");
 }
 
-TEST_CASE("SettingsController: a hand-listed enum row labels each option with its value", "[settings]")
+TEST_CASE("SettingsController: a hand-listed enum row labels its options in words", "[settings]")
 {
     auto fx = Fixture(BasicConfig);
     fx.controller->editProfile("main");
-    auto const row = rowWithKey(fx.controller->profileFields(), "pixel_reporting");
-    CHECK(row.value("optionLabels").toStringList() == row.value("options").toStringList());
+    // The tokens stay what is stored; the labels read as the table-backed rows' do, never the config's
+    // lower-case spelling.
+    auto const pixels = rowWithKey(fx.controller->profileFields(), "pixel_reporting");
+    CHECK(pixels.value("options").toStringList() == QStringList { "logical", "device" });
+    CHECK(pixels.value("optionLabels").toStringList() == QStringList { "Logical", "Device" });
+    auto const link = rowWithKey(fx.controller->profileFields(), "hyperlink_decoration_normal");
+    CHECK(link.value("optionLabels").toStringList().contains("Dotted underline"));
+    // A name the rule would misspell carries its own label.
+    CHECK(
+        rowWithKey(fx.controller->profileFields(), "terminal_id").value("optionLabels").toStringList().first()
+        == "VT100");
+    CHECK(
+        rowWithKey(fx.controller->profileFields(), "status_line_display").value("optionLabels").toStringList()
+        == QStringList { "None", "Indicator" });
 }
 
 TEST_CASE("SettingsController: Show links edits hyperlink_decoration.mode", "[settings][links]")

@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+#include <vtextension/ThreadCpuClock.hpp>
 #include <vtextension/wasm/host/InterruptListener.hpp>
 
 namespace vtextension::wasm::host
@@ -250,6 +251,9 @@ int runExtensionHost(std::span<std::string_view const> arguments,
 
     auto config = HostServerConfig {};
     config.startExecutor = confinement.startThread;
+    // What each guest call spends here, reported to the parent: its deadline is CPU time in and out of
+    // process.
+    config.cpuClock = &nativeThreadCpuClock();
     // Once every thread runs and was prepared: caps first, which the locked-down host could not set.
     config.confine = [&confinement, &sandbox, &tellOf, hardened, restricted, dataBytes = parsed->dataBytes]()
         -> std::expected<Confinement, ConfinementFailure> {

@@ -472,8 +472,7 @@ void SidebarModel::noteChanged()
 
 WorkspaceDirectory SidebarModel::directory() const
 {
-    auto const* const source = _host.directorySource();
-    return source != nullptr ? source->directory() : WorkspaceDirectory {};
+    return _host.directory();
 }
 
 SidebarModel::Rebuilt SidebarModel::build(WorkspaceDirectory const& directory) const
@@ -504,6 +503,11 @@ void SidebarModel::refreshNow()
 {
     auto const unbuilt = std::exchange(_rowsState, RowsState::Current) == RowsState::Unbuilt;
     auto const current = directory();
+    if (auto const available = nextAttention(current, _attention, std::nullopt)
+                                   ? AttentionAvailability::Available
+                                   : AttentionAvailability::Unavailable;
+        std::exchange(_attentionAvailability, available) != available)
+        emit attentionAvailableChanged();
     auto built = build(current);
     announceNewNeeds(current);
     if (unbuilt)

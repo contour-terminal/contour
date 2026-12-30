@@ -1,0 +1,4 @@
+# A served scheme is a URI scheme: a letter, then letters, digits, +, - or .
+name = server
+version = 2
+serve 9lives

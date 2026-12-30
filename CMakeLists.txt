@@ -337,6 +337,13 @@ if(CONTOUR_TESTING)
         # stays, nothing but a ccache entry is touched), against inline fixtures; no network.
         contour_add_lint_gate(prune_cache_generations_selftest prune-cache-generations.py --self-test)
 
+        # What the Windows and macOS CI jobs hand vcpkg to fetch archives gitlab.freedesktop.org refuses
+        # them. Skips nothing: git is there wherever the lint gates run.
+        contour_add_lint_gate(fetch_gitlab_archive_selftest fetch-gitlab-archive.py --self-test)
+
+        # Which of vcpkg's packages the Windows and macOS CI jobs keep between runs, and under which key.
+        contour_add_lint_gate(vcpkg_package_cache_selftest vcpkg-package-cache.py --self-test)
+
         # What a nightly run's outcome does to the issue that stands for it (open, comment, close), and what
         # the issue says, against inline fixtures; no network.
         contour_add_lint_gate(report_nightly_failure_selftest report-nightly-failure.py --self-test)
@@ -410,6 +417,13 @@ if(CONTOUR_TESTING)
         contour_add_lint_gate(check_wasm_runtime_containment check-wasm-runtime-containment.py)
         contour_add_lint_gate(check_wasm_runtime_containment_selftest check-wasm-runtime-containment.py --self-test)
 
+        # Fixtures recorded from real tools (a Claude Code session log, a forge CLI's JSON) hold no address,
+        # account, home directory, real UUID or token: the scrubber's allowlist drops them, and this gate checks
+        # that it held. Its self-test, and the scrubber's, hold both to planted samples.
+        contour_add_lint_gate(check_fixture_privacy check-fixture-privacy.py)
+        contour_add_lint_gate(check_fixture_privacy_selftest check-fixture-privacy.py --self-test)
+        contour_add_lint_gate(scrub_session_log_selftest scrub-session-log.py --self-test)
+
         # No platform test below the keyboard normalizer: the router, the default-binding table and the
         # session's key path are platform-neutral, so a platform macro or BuildKeyboardPlatformKind there
         # fails this gate. The self-test keeps the scanner itself honest.
@@ -421,6 +435,12 @@ if(CONTOUR_TESTING)
         # script names it and the crash-path addr2line). Test code is exempt; the self-test keeps the scanner honest.
         contour_add_lint_gate(check_no_threaded_fork check-no-threaded-fork.py)
         contour_add_lint_gate(check_no_threaded_fork_selftest check-no-threaded-fork.py --self-test)
+
+        # No identifier named after one of the Windows SDK's lowercase object-like macros (near, far, pascal,
+        # cdecl, small, hyper): <windows.h> rewrites it in any translation unit that sees the SDK, so the build
+        # breaks only on Windows. Test code included; the self-test keeps the scanner itself honest.
+        contour_add_lint_gate(check_windows_macro_identifiers check-windows-macro-identifiers.py)
+        contour_add_lint_gate(check_windows_macro_identifiers_selftest check-windows-macro-identifiers.py --self-test)
 
         # The PTY keeper includes nothing of the terminal engine: no vtbackend, vtparser or vtworkspace header,
         # and of vthost only its own and proto/Wire.hpp. The self-test keeps the scanner itself honest.
@@ -438,6 +458,11 @@ if(CONTOUR_TESTING)
         # does a file below its baseline.
         contour_add_lint_gate(check_qml_sizes check-qml-sizes.py)
         contour_add_lint_gate(check_qml_sizes_selftest check-qml-sizes.py --self-test)
+
+        # ...and its faces from chromeStyle.type or the session: a family named in QML ("monospace") is one
+        # the platform may not have, and macOS and Windows substitute a proportional face for it.
+        contour_add_lint_gate(check_qml_fonts check-qml-fonts.py)
+        contour_add_lint_gate(check_qml_fonts_selftest check-qml-fonts.py --self-test)
 
         # The compile-time measurement script's aggregator, checked on embedded fixture traces in both
         # Source event shapes Clang emits; the measurement itself is run by hand (docs/internals/build-times.md).

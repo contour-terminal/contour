@@ -22,6 +22,7 @@
 #include <contour/session/GutterChrome.hpp>
 #include <contour/session/HostedOperation.hpp>
 #include <contour/session/HyperlinkTooltip.hpp>
+#include <contour/session/LocalFileAction.hpp>
 #include <contour/session/MediaAccess.hpp>
 #include <contour/session/PastePreview.hpp>
 #include <contour/session/Permission.hpp>
@@ -38,6 +39,8 @@
 #include <contour/window/HostChipState.hpp>
 #include <contour/window/PaneState.hpp>
 #include <contour/window/SecureInputPolicy.hpp>
+#include <contour/window/ServedChrome.hpp>
+#include <contour/window/ServedChromeText.hpp>
 #include <contour/window/ShellIntegrationOffer.hpp>
 #include <contour/window/StickyHeaderChrome.hpp>
 #include <contour/window/StickyHeaderPlacement.hpp>
@@ -301,6 +304,9 @@ class TerminalSession: public QAbstractItemModel, public vtbackend::Terminal::Ev
     // Whether the pane shows the lock (a window::SecureIndicator's value): the program in it hides what is
     // typed. An int, not the enum, for the QML-facing exception paneState takes.
     Q_PROPERTY(int secureIndicator READ secureIndicator NOTIFY secureIndicatorChanged)
+    // Who draws the pane, for its header's strip (window::servedChromeOf): empty for a pane whose terminal
+    // runs a program, which is every pane but a daemon-scoped extension's served tab.
+    Q_PROPERTY(QString servedStrip READ servedStrip NOTIFY servedChanged)
     // How the session ended while its pane waits (an EndReason's value; 0 while it runs) and what the pane's
     // footer says about it. Ints, not the enums, until they are registered with the meta-object system
     // (AGENT.md, QML-facing exception).
@@ -419,6 +425,12 @@ class TerminalSession: public QAbstractItemModel, public vtbackend::Terminal::Ev
     /// worth computing only while something displays it.
     Q_INVOKABLE void searchBarOpened();
     Q_INVOKABLE void searchBarClosed();
+
+    /// The user dismissed the find bar (Escape, its close button): the search it ran ends with it -- the
+    /// pattern, the match highlights and the status line's "Search:" echo, as every find bar's dismissal
+    /// does. Not called when the bar is merely handed over to another session (searchBarClosed() alone),
+    /// which keeps the outgoing session's search for when the user comes back to it.
+    Q_INVOKABLE void endSearch();
 
     /// Steps to the next/previous match, updating the summary's ordinal.
     Q_INVOKABLE void searchNext();
@@ -988,6 +1000,22 @@ class TerminalSession: public QAbstractItemModel, public vtbackend::Terminal::Ev
     /// @param state Where the connection stands now.
     void setHostConnection(vthost::client::ConnectionState state);
 
+    /// Tells a pane that mirrors a remote session which daemon-scoped extension draws it, as the daemon's
+    /// layout says. Runtime state, not configuration: the daemon says so with each layout it pushes. A local
+    /// session is never served and ignores it. GUI thread.
+    /// @param mark Who draws the pane; nullopt for a pane whose terminal runs a program.
+    void setServedMark(std::optional<window::ServedMark> mark);
+
+    /// @return Who draws the pane, as the daemon last said; nullopt for a program's pane. GUI thread.
+    [[nodiscard]] std::optional<window::ServedMark> const& servedMark() const noexcept { return _servedMark; }
+
+    /// @return The pane header's served strip, translated (window::servedStripText); empty for a program's
+    ///         pane.
+    [[nodiscard]] QString servedStrip() const
+    {
+        return window::servedStripText(window::servedChromeOf(_servedMark));
+    }
+
     /// How the session ended, while its pane waits for Restart or Close, as an EndReason's value for QML;
     /// 0 (None) while it runs. GUI thread only (see _end).
     [[nodiscard]] int getSessionEnd() const noexcept { return static_cast<int>(_end); }
@@ -1405,6 +1433,12 @@ class TerminalSession: public QAbstractItemModel, public vtbackend::Terminal::Ev
     /// @param memory How long the answer stands.
     void applyPendingRerun(contour::session::permission::PermissionDecision decision,
                            contour::session::permission::PermissionMemory memory);
+
+    /// Runs the program followHyperlink() asked about, if @p decision allows it.
+    /// @param decision Whether the user allowed it.
+    /// @param memory How long the answer stands.
+    void applyPendingLinkedProgram(contour::session::permission::PermissionDecision decision,
+                                   contour::session::permission::PermissionMemory memory);
 
     /// Hands the switch a program asked for its answer (SwitchAsk::answered) -- with @p memory, which the
     /// asker keeps, not the session (GuardedRole::SwitchWindow is RememberedIn::Asker).
@@ -1918,6 +1952,7 @@ class TerminalSession: public QAbstractItemModel, public vtbackend::Terminal::Ev
     bool operator()(actions::ShowSwitcher);
     bool operator()(actions::NewDaemon);
     bool operator()(actions::UpgradeDaemon);
+    bool operator()(actions::ExtensionAction const& event);
     bool operator()(actions::OpenContextMenu);
     bool operator()(actions::SelectAll);
     bool operator()(actions::SoftReset);
@@ -2092,6 +2127,8 @@ class TerminalSession: public QAbstractItemModel, public vtbackend::Terminal::Ev
     void sessionEndChanged();
     /// secureIndicator() may have changed: the echo, or the configured `secure_input`. GUI thread.
     void secureIndicatorChanged();
+    /// servedMark() and servedStrip() changed. GUI thread.
+    void servedChanged();
     /// What paneFooter() and the footer's message and buttons say changed: the session ended, a restart's
     /// stopped command was noted or went, or its Run Again became possible. GUI thread.
     void paneFooterChanged();
@@ -2231,6 +2268,12 @@ class TerminalSession: public QAbstractItemModel, public vtbackend::Terminal::Ev
     /// @return Whether the shell has shown a prompt. Takes the terminal lock.
     [[nodiscard]] window::ShellPromptPresence shellPromptPresence() const;
 
+    /// Runs @p fun on the GUI thread, through @p display's queue. That queue lives as long as the display,
+    /// which a closed session does not: one gone by the time @p fun's turn comes drops it.
+    /// @param display The display to post through.
+    /// @param fun What to run; may name this session, but must look _display up anew.
+    void postThrough(DisplaySurface& display, std::function<void()> fun);
+
     /// Announces the end recorded (sessionEndChanged()), and has the pane's header stop following the
     /// program in front, which has gone. GUI thread, outside _onClosedMutex.
     void announceSessionEnd();
@@ -2360,6 +2403,11 @@ class TerminalSession: public QAbstractItemModel, public vtbackend::Terminal::Ev
     void followReload(std::string const& profileName);
     bool resetConfig();
     void followHyperlink(vtbackend::HyperlinkInfo const& hyperlink);
+    /// Starts another Contour, detached, on a local file a link names.
+    /// @param action What is done with the file, for the message should it not start.
+    /// @param path The file.
+    /// @param editor What that Contour runs on the file; empty to run the file itself.
+    void startOnLocalFile(LocalFileAction action, std::string_view path, QStringList const& editor);
 
     /// What the follow gesture finds at the pointer's cell (vtbackend::Terminal::lookUpLinkAt()), read in the
     /// same hold of the terminal lock as the cell, and acted on as followLinkAt() acts.
@@ -2644,6 +2692,8 @@ class TerminalSession: public QAbstractItemModel, public vtbackend::Terminal::Ev
     QTimer _inputEchoPollTimer;
     /// Where the connection to the host stands, for a mirrored pane. @see setHostConnection
     vthost::client::ConnectionState _hostConnection = vthost::client::ConnectionState::Connected;
+    /// Who draws the pane, for a mirrored one a daemon-scoped extension serves. @see setServedMark
+    std::optional<window::ServedMark> _servedMark;
     /// When the resync grace ends -- armed at construction for a mirrored pane, and by each return of the
     /// connection to Connected: live-looking output before then repaints the mirror and is not news
     /// (window::outputOriginOf). The fallback behind the mirror's own marking (screenReplayed(), a pty's
@@ -3067,6 +3117,9 @@ class TerminalSession: public QAbstractItemModel, public vtbackend::Terminal::Ev
     /// The command line RerunCommand asked to run, while its dialog is up. Kept, not read again when the
     /// answer comes: the block's record may have gone by then, and what runs is what was shown.
     std::optional<vtbackend::CommandLineText> _pendingRerun;
+    /// The path of the program a followed link names, while its dialog is up (followHyperlink()). Kept, not
+    /// read again when the answer comes: what runs is what was shown. GUI thread only.
+    std::optional<std::string> _pendingLinkedProgram;
     /// The switch a program asked for, while its dialog is up (askToSwitchWindow()). GUI thread only.
     std::optional<SwitchAsk> _pendingSwitch;
     /// What askToSwitchWindow() named the last question it asked; @see withdrawSwitchAsk().

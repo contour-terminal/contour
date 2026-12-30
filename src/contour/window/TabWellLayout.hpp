@@ -2,8 +2,10 @@
 #pragma once
 
 /// @file
-/// How wide the pills of the tab well are: equal width up to the maximum, icon-only below the minimum,
-/// and a scrolling well below the icon-only width (R-f). Pure and Qt-free.
+/// How wide the pills of the tab well are: equal width up to the maximum, and at the minimum -- which keeps a
+/// readable label -- in a well that scrolls once they no longer fit; icon-only only where not even one
+/// labelled pill fits. A scrolling well shows whole pills only, never a sliver of one at its edge. Pure and
+/// Qt-free.
 
 #include <algorithm>
 #include <cstdint>
@@ -43,6 +45,7 @@ struct TabWellLayout
     double wellWidth = 0;                             ///< The well's visible width.
     TabLabelMode label = TabLabelMode::Full;          ///< What the pills show.
     TabWellOverflow overflow = TabWellOverflow::Fits; ///< Whether the well scrolls.
+    int visibleTabs = 0;                              ///< How many whole pills the well shows at once.
 
     bool operator==(TabWellLayout const&) const = default;
 };
@@ -60,12 +63,30 @@ struct TabWellLayout
     return (2 * metrics.padding) + (n * tabWidth) + ((n - 1) * metrics.gap);
 }
 
+/// @param available The width the well may take.
+/// @param tabWidth  Every pill's width.
+/// @param metrics   The widths to lay out with.
+/// @return How many whole pills of @p tabWidth a well of @p available shows: at least one.
+[[nodiscard]] constexpr int wholeTabsWithin(double available,
+                                            double tabWidth,
+                                            TabWellMetrics const& metrics) noexcept
+{
+    auto const pitch = tabWidth + metrics.gap;
+    if (pitch <= 0)
+        return 1;
+    // n pills need 2·padding + n·tabWidth + (n-1)·gap, so n ≤ (available - 2·padding + gap) / pitch.
+    auto const fits = (available - (2 * metrics.padding) + metrics.gap) / pitch;
+    return std::max(1, static_cast<int>(fits));
+}
+
 /// Lays out the tab well.
 /// @param available The width the band leaves the well; a negative width counts as zero.
 /// @param tabCount  The number of tabs; zero or fewer gives the default layout.
 /// @param metrics   The widths to lay out with.
-/// @return Equal pills of min(maxTab, share) while the share reaches minTab, icon-only pills at the share
-///         while it reaches iconOnlyTab, else icon-only pills at iconOnlyTab in a scrolling well.
+/// @return Equal pills of min(maxTab, share) while the share reaches minTab; else labelled pills at minTab in
+/// a
+///         scrolling well as wide as the whole pills that fit, while one does; else icon-only pills at the
+///         share while it reaches iconOnlyTab, else at iconOnlyTab in a scrolling well of whole pills.
 [[nodiscard]] constexpr TabWellLayout layoutTabWell(double available,
                                                     int tabCount,
                                                     TabWellMetrics const& metrics) noexcept
@@ -75,25 +96,36 @@ struct TabWellLayout
     auto const n = static_cast<double>(tabCount);
     auto const width = std::max(0.0, available);
     auto const share = (width - (2 * metrics.padding) - ((n - 1) * metrics.gap)) / n;
+    auto const scrolling = [&](double tabWidth, TabLabelMode label) {
+        auto const shown = std::min(tabCount, wholeTabsWithin(width, tabWidth, metrics));
+        return TabWellLayout { .tabWidth = tabWidth,
+                               .wellWidth = std::min(width, wellWidthOf(shown, tabWidth, metrics)),
+                               .label = label,
+                               .overflow = TabWellOverflow::Scrolls,
+                               .visibleTabs = shown };
+    };
+    auto const fitting = [&](double tabWidth, TabLabelMode label) {
+        return TabWellLayout { .tabWidth = tabWidth,
+                               .wellWidth = std::min(width, wellWidthOf(tabCount, tabWidth, metrics)),
+                               .label = label,
+                               .overflow = TabWellOverflow::Fits,
+                               .visibleTabs = tabCount };
+    };
 
-    auto layout = TabWellLayout {};
     if (share >= metrics.minTab)
-        layout.tabWidth = std::min(metrics.maxTab, share);
-    else if (share >= metrics.iconOnlyTab)
-        layout = { .tabWidth = share, .label = TabLabelMode::IconOnly };
-    else
-        layout = { .tabWidth = metrics.iconOnlyTab,
-                   .label = TabLabelMode::IconOnly,
-                   .overflow = TabWellOverflow::Scrolls };
-    layout.wellWidth = std::min(width, wellWidthOf(tabCount, layout.tabWidth, metrics));
-    return layout;
+        return fitting(std::min(metrics.maxTab, share), TabLabelMode::Full);
+    if (width >= wellWidthOf(1, metrics.minTab, metrics))
+        return scrolling(metrics.minTab, TabLabelMode::Full);
+    if (share >= metrics.iconOnlyTab)
+        return fitting(share, TabLabelMode::IconOnly);
+    return scrolling(metrics.iconOnlyTab, TabLabelMode::IconOnly);
 }
 
 /// @param tabCount The number of tabs.
 /// @param metrics  The widths to lay out with.
 /// @return The least width at which layoutTabWell() still shows every pill with its label: the padding at
 ///         both ends, @p tabCount pills of the minimum width and the gaps between them; 0 without tabs. What
-///         the location chip leaves the tab well, so the chip gives way before any pill goes icon-only.
+///         the location chip leaves the tab well, so the chip gives way before the well scrolls.
 [[nodiscard]] constexpr double labelledTabWellMinimum(int tabCount, TabWellMetrics const& metrics) noexcept
 {
     return tabCount <= 0 ? 0 : wellWidthOf(tabCount, metrics.minTab, metrics);

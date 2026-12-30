@@ -7,6 +7,7 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <chrono>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -349,6 +350,7 @@ class HostServer::Impl
     [[nodiscard]] ServerExit run();
     void stop() noexcept { finish(ServerExit::Stopped); }
     void interruptSlot(uint32_t slot) noexcept;
+    [[nodiscard]] std::optional<std::chrono::nanoseconds> laneCpuTime(std::size_t lane) const noexcept;
 
   private:
     /// One lane, served by an executor thread of its own; only that thread touches it, but for shutdown().
@@ -363,6 +365,9 @@ class HostServer::Impl
         /// The host calls of HostDelivery::Deferred functions the outermost call made, for its CallResult.
         std::vector<proto::CallHost> deferred;
         LocalAnswer answering = LocalAnswer::None; ///< Whether the thread answers a host function itself.
+        /// The lane thread's CPU time when it last reported one (HostServerConfig::laneCpuTime); nothing
+        /// outside a call, or where it cannot be read.
+        std::optional<std::chrono::nanoseconds> cpuReported;
         /// The executor thread's preparation: entered at its first call, renewed for a later generation.
         std::unique_ptr<IThreadGuard> guard;
     };
@@ -475,6 +480,24 @@ class HostServer::Impl
             _config.onLaneReceived(proto::kindOf(pdu));
     }
 
+    /// @return The calling lane thread's CPU time, as HostServerConfig::cpuClock reads it; nothing without
+    ///         one.
+    [[nodiscard]] std::optional<std::chrono::nanoseconds> laneCpuTime() const
+    {
+        return _config.cpuClock != nullptr ? _config.cpuClock->consumedByCurrentThread() : std::nullopt;
+    }
+
+    /// Takes what the lane's thread spent since it last reported, and marks it reported.
+    /// @return The nanoseconds spent; 0 where either reading is missing, or the clock went back.
+    [[nodiscard]] uint64_t cpuSinceReported(Lane& lane) const
+    {
+        auto const now = laneCpuTime();
+        auto const before = std::exchange(lane.cpuReported, now);
+        if (!now || !before || *now < *before)
+            return 0;
+        return static_cast<uint64_t>((*now - *before).count());
+    }
+
     /// @return The live instance @p id; null if there is none.
     [[nodiscard]] std::shared_ptr<InstanceSlot> instanceOf(uint32_t id);
 
@@ -482,6 +505,9 @@ class HostServer::Impl
     HostServerConfig _config;
     PduStream _control;
     std::vector<Lane> _lanes; ///< Never resized once constructed: each executor holds its lane's address.
+    /// Each lane's executor thread's clock (ThreadCpuId::value), while it serves; 0 before and after. What
+    /// another thread reads it by (laneCpuTime()).
+    std::vector<std::atomic<uint64_t>> _laneThreads;
     LaneHostContext _hostContext;
     /// The control thread's preparation, for loads and instantiations; renewed for a later generation.
     std::unique_ptr<IThreadGuard> _controlGuard;
@@ -511,7 +537,8 @@ HostServer::Impl::Impl(IHostedEngine& engine,
                        HostServerConfig config):
     _engine { engine },
     _config { std::move(config) },
-    _control { std::move(control), proto::ChannelKind::Control, proto::Direction::ToHelper, _config.limits }
+    _control { std::move(control), proto::ChannelKind::Control, proto::Direction::ToHelper, _config.limits },
+    _laneThreads(lanes.size())
 {
     _lanes.reserve(lanes.size());
     for (auto&& [index, channel]: core::views::enumerate(lanes))
@@ -525,6 +552,7 @@ HostServer::Impl::Impl(IHostedEngine& engine,
                                 .calls = {},
                                 .deferred = {},
                                 .answering = LocalAnswer::None,
+                                .cpuReported = std::nullopt,
                                 .guard = nullptr });
 }
 
@@ -545,8 +573,14 @@ ServerExit HostServer::Impl::run()
             auto const prepared = _engine.prepareThread();
             priming.note(prepared);
             lanesPrepared.count_down();
-            if (prepared)
-                runLane(lane);
+            if (!prepared)
+                return;
+            auto& thread = _laneThreads.at(lane.tag - 1);
+            if (auto const id =
+                    _config.cpuClock != nullptr ? _config.cpuClock->currentThread() : std::nullopt)
+                thread.store(id->value);
+            runLane(lane);
+            thread.store(0);
         });
         if (!started)
             break;
@@ -1090,7 +1124,11 @@ Served HostServer::Impl::serve(Lane& lane, proto::Call const& request)
             auto const outer = std::exchange(CurrentLane, &lane);
             auto const outermost = lane.calls.empty();
             if (outermost)
+            {
                 lane.deferred.clear();
+                // What the thread spent between calls is no guest's.
+                lane.cpuReported = laneCpuTime();
+            }
             lane.calls.push_back(LaneCall { .instance = slot.get(), .prepared = request.prepared });
             auto called = slot->instance->call(callable->second.function, argv);
             // The result is copied out, and the post-return frees it, in the guest's own call: under its
@@ -1124,6 +1162,7 @@ Served HostServer::Impl::serve(Lane& lane, proto::Call const& request)
     // there) answers nothing more.
     if (lane.ended)
         return std::unexpected(*lane.ended);
+    result.guestCpuNanoseconds = cpuSinceReported(lane);
     // Released before the answer goes out: the parent may call the instance on another lane once it arrives.
     return send(lane.stream, result);
 }
@@ -1171,7 +1210,8 @@ std::expected<void, ExtensionError> HostServer::Impl::awaitHost(Lane& lane,
     // then ends the connection once that call returned.
     auto const sent = send(lane.stream,
                            proto::CallHost { .functionIndex = static_cast<uint32_t>(functionIndex),
-                                             .arguments = { arguments.begin(), arguments.end() } });
+                                             .arguments = { arguments.begin(), arguments.end() },
+                                             .guestCpuNanoseconds = cpuSinceReported(lane) });
     if (!sent)
     {
         lane.ended = sent.error();
@@ -1314,6 +1354,14 @@ std::expected<void, ExtensionError> HostServer::Impl::answerPrepared(
     return {};
 }
 
+std::optional<std::chrono::nanoseconds> HostServer::Impl::laneCpuTime(std::size_t lane) const noexcept
+{
+    if (_config.cpuClock == nullptr || lane >= _laneThreads.size())
+        return std::nullopt;
+    auto const thread = _laneThreads[lane].load();
+    return thread != 0 ? _config.cpuClock->consumed(ThreadCpuId { .value = thread }) : std::nullopt;
+}
+
 HostServer::HostServer(IHostedEngine& engine,
                        std::vector<Channel> lanes,
                        Channel control,
@@ -1337,6 +1385,11 @@ void HostServer::stop() noexcept
 void HostServer::interruptSlot(uint32_t slot) noexcept
 {
     _impl->interruptSlot(slot);
+}
+
+std::optional<std::chrono::nanoseconds> HostServer::laneCpuTime(std::size_t lane) const noexcept
+{
+    return _impl->laneCpuTime(lane);
 }
 
 } // namespace vtextension::wasm::host

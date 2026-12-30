@@ -9,6 +9,7 @@
 #include <contour/config/ConfigDocumentationTags.hpp>
 #include <contour/config/ConfigEnum.hpp>
 #include <contour/config/ConfigFwd.hpp>
+#include <contour/config/DaemonExtensionConfig.hpp>
 #include <contour/config/DefaultsEdition.hpp>
 #include <contour/config/FinishNotificationConfig.hpp>
 #include <contour/config/GpuSelector.hpp>
@@ -49,7 +50,7 @@
 #include <vtpty/Process.hpp>
 #include <vtpty/SshSession.hpp>
 
-#include <vtrasterizer/BoxDrawingRenderer.hpp>
+#include <vtrasterizer/BoxDrawingStyle.hpp>
 #include <vtrasterizer/Decorator.hpp>
 #include <vtrasterizer/FontDescriptions.hpp>
 #include <vtrasterizer/GlyphScaling.hpp>
@@ -894,6 +895,10 @@ struct DaemonSettings
 
     /// How the PTY keeper keeps the daemon (`daemon.keeper`).
     DaemonKeeperConfig keeper {};
+
+    /// The extensions the daemon runs with no window attached (`daemon.extensions.<name>`), in the file's
+    /// order. Read when the daemon starts: a change takes effect at its next start.
+    std::vector<DaemonExtensionConfig> extensions {};
 };
 
 struct HorizontalMarginTag
@@ -1001,6 +1006,9 @@ struct EditionDefaults
     vtbackend::PreeditStyle preeditStyle;           ///< How an input method's preedit is drawn.
     SecureInputMode secureInput;                    ///< `secure_input`: the lock and Secure Keyboard Entry.
     vtbackend::ScrollbarMarkSources scrollBarMarks; ///< The profile's `scrollbar.marks`.
+    /// Whether a saved configuration file is reloaded by itself (`live_config`). A `bool` for the reason
+    /// hyperlinkHoverTooltip is one: the YAML key it seeds is.
+    bool liveConfig;
 };
 
 /// The defaults @p edition ships.
@@ -1062,7 +1070,7 @@ struct TerminalProfile
     ConfigEntry<vtpty::Process::ExecInfo, documentation::Shell> shell { {
         .program =
             []() {
-                auto const program = vtpty::Process::loginShell(true);
+                auto const program = vtpty::Process::loginShell(vtpty::SandboxEscape::Escapes);
                 return program | core::views::joinWith(std::string_view(" "));
             }(),
         .arguments = {},
@@ -1235,10 +1243,10 @@ struct Config
     ConfigEntry<RendererConfig, documentation::Renderer> renderer {};
     ConfigEntry<std::string, documentation::SshDefaultTerm> sshDefaultTerm {};
     ConfigEntry<std::string, documentation::WordDelimiters> wordDelimiters {
-        " /\\()\"'-.,:;<>~!@#$%^&*+=[]{{}}~?|│"
+        " /\\()\"'-.,:;<>~!@#$%^&*+=[]{}?|│"
     };
     ConfigEntry<std::string, documentation::ExtendedWordDelimiters> extendedWordDelimiters {
-        " /\\()\"'-.,:;<>~!@#$%^&*+=[]{{}}~?|│"
+        " /\\()\"'-.,:;<>~!@#$%^&*+=[]{}?|│"
     };
     ConfigEntry<int, documentation::CommandPaletteRecentCount> commandPaletteRecentCount { 5 };
     ConfigEntry<int, documentation::PTYReadBufferSize> ptyReadBufferSize { static_cast<int>(
@@ -1342,7 +1350,7 @@ struct Config
     ConfigEntry<contour::config::SelectionAction, documentation::OnMouseSelection> onMouseSelection {
         contour::config::SelectionAction::CopyToSelectionClipboard
     };
-    ConfigEntry<bool, documentation::Live> live { false };
+    ConfigEntry<bool, documentation::Live> live { editionDefaults(defaultsEdition).liveConfig };
     ConfigEntry<std::set<std::string>, documentation::ExperimentalFeatures> experimentalFeatures {};
     ConfigEntry<ImagesConfig, documentation::Images> images {};
     ConfigEntry<DaemonSettings, documentation::Daemon> daemon {};
@@ -1365,10 +1373,14 @@ struct Config
 
     /// Runtime-only provenance of each entry in @ref profiles / @ref colorschemes, populated by the
     /// loader (never serialized). The GUI consults these to gate editability: a name absent from the
-    /// map, or mapped to anything other than SettingsOrigin::SideFile, is read-only in the settings page.
+    /// map, or mapped to anything other than SettingsOrigin::SideFile or SettingsOrigin::Generated, is
+    /// read-only in the settings page.
     /// @{
     std::unordered_map<std::string, SettingsOrigin> profileOrigins {};
     std::unordered_map<std::string, SettingsOrigin> colorSchemeOrigins {};
+    /// The origins of the profiles there are without the `profiles/<name>.yml` side files: what is in effect
+    /// again once a side file of the same name is gone.
+    std::unordered_map<std::string, SettingsOrigin> profileOriginsWithoutSideFiles {};
     /// The same for each entry of @ref hosts: MainConfig for `hosts:` of contour.yml (or a file it includes),
     /// SideFile for a `hosts/<name>.yml` Settings wrote.
     std::unordered_map<std::string, SettingsOrigin> hostOrigins {};
@@ -1391,13 +1403,15 @@ struct Config
     /// variant's copy constructor in every file that includes this header, where a prvalue is moved in.
     ConfigEntry<InputMappings, documentation::InputMappings> inputMappings { makeDefaultInputMappings(
         defaultsEdition, keyboardPlatformKind) };
-    ConfigEntry<vtrasterizer::BoxDrawingRenderer::GitDrawingsStyle, documentation::GitDrawings>
-        gitDrawings {};
-    ConfigEntry<vtrasterizer::BoxDrawingRenderer::ArcStyle, documentation::BoxArcStyle> boxArcStyle {
-        vtrasterizer::BoxDrawingRenderer::ArcStyle::Round
+    // The defaults are BoxDrawingStyle's own, so the two cannot disagree.
+    ConfigEntry<vtrasterizer::BoxDrawingStyle::GitDrawingsStyle, documentation::GitDrawings> gitDrawings {
+        vtrasterizer::BoxDrawingStyle {}.gitDrawings
     };
-    ConfigEntry<vtrasterizer::BoxDrawingRenderer::BrailleStyle, documentation::BrailleStyle> brailleStyle {
-        vtrasterizer::BoxDrawingRenderer::BrailleStyle::Circle
+    ConfigEntry<vtrasterizer::BoxDrawingStyle::ArcStyle, documentation::BoxArcStyle> boxArcStyle {
+        vtrasterizer::BoxDrawingStyle {}.arcStyle
+    };
+    ConfigEntry<vtrasterizer::BoxDrawingStyle::BrailleStyle, documentation::BrailleStyle> brailleStyle {
+        vtrasterizer::BoxDrawingStyle {}.brailleStyle
     };
 
     /// Looks up a profile by name, returning nullptr if none exists — the FALLIBLE lookup for
@@ -1544,6 +1558,17 @@ void compareEntries(Config& config, auto const& output);
 /// @return The gutter settings vtbackend draws with.
 [[nodiscard]] vtbackend::GutterSettings gutterSettingsFor(Config const& config,
                                                           vtbackend::BlockColumnForm form);
+
+/// How the renderer draws box-drawing, git-graph and Braille glyphs under @p config: `box_arc_style`,
+/// `git_drawings` and `braille_style`, as one value.
+/// @param config The loaded configuration.
+/// @return The style a renderer built from @p config draws with.
+[[nodiscard]] inline vtrasterizer::BoxDrawingStyle boxDrawingStyleFor(Config const& config)
+{
+    return vtrasterizer::BoxDrawingStyle { .arcStyle = config.boxArcStyle.value(),
+                                           .gitDrawings = config.gitDrawings.value(),
+                                           .brailleStyle = config.brailleStyle.value() };
+}
 
 /// One profile's @ref emulationSettings, from a configuration already loaded in memory -- what
 /// `contour client` needs, whose new sessions follow the configuration as a reload left it.
@@ -1744,11 +1769,18 @@ std::expected<std::unordered_map<std::string, Layout>, std::string> loadLayoutsF
 /// @return The file name, without a directory.
 [[nodiscard]] std::filesystem::path sideFileName(std::string_view name);
 
+/// Whether `profiles/<name>.yml` is there and not in effect, because it cannot be read or does not parse.
+/// Saving the profile would write over a file the user has yet to fix.
+/// @param config A loaded configuration.
+/// @param name   The profile's name.
+[[nodiscard]] bool hasUnusedProfileSideFile(Config const& config, std::string const& name);
+
 /// Serializes a single profile's body as the exact text written to a `profiles/<name>.yml` GUI side
 /// file: a bare top-level map of the profile's fields (no `profiles:`/name wrapper), so the same
 /// reader that parses an inline profile parses it back. Produced by the reflection-driven config
 /// writer, so every profile field serializes here identically to how it appears in contour.yml and is
-/// covered without hand-listing.
+/// covered without hand-listing. The keys a generated contour.yml only documents (wm_class, tab_label,
+/// frozen_dec_modes) are stated here as well.
 /// @param profile The profile to serialize.
 /// @return The complete YAML document text for the side file.
 [[nodiscard]] std::string emitProfileYaml(TerminalProfile const& profile);

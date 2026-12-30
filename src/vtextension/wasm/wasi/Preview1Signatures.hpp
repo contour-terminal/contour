@@ -85,6 +85,7 @@ inline constexpr auto Preview1Functions = std::to_array<Preview1Function>({
     detail::preview1("clock_time_get", { detail::I32, detail::I64, detail::I32 }, detail::Errno),
     detail::preview1("clock_res_get", { detail::I32, detail::I32 }, detail::Errno),
     detail::preview1("fd_write", { detail::I32, detail::I32, detail::I32, detail::I32 }, detail::Errno),
+    detail::preview1("fd_read", { detail::I32, detail::I32, detail::I32, detail::I32 }, detail::Errno),
     detail::preview1("fd_close", { detail::I32 }, detail::Errno),
     detail::preview1("fd_fdstat_get", { detail::I32, detail::I32 }, detail::Errno),
     detail::preview1("fd_prestat_get", { detail::I32, detail::I32 }, detail::Errno),

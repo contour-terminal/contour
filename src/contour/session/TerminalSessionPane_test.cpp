@@ -1317,6 +1317,52 @@ TEST_CASE("TerminalSession: a configuration reload keeps Reduce Motion", "[conto
     CHECK(session->profile().screenTransitionDuration.value() == 333ms);
 }
 
+TEST_CASE("TerminalSession: what it posted through a display is dropped once it is gone",
+          "[contour][session][lifetime]")
+{
+    TestApp testApp;
+    auto held = makeSessionWithSurface(testApp.app());
+    held.surface->runPostsImmediately = false;
+
+    // A program resizes its window, switches to the alternate screen and names a pointer shape, and exits.
+    held->terminal().writeToScreen("\033[8;30;100t\033[?1049h\033]22;\033\\");
+    REQUIRE_FALSE(held.surface->pendingPosts.empty());
+
+    held->detachDisplay(*held.surface);
+    held.session.reset();
+    held.surface->drainPosts();
+    CHECK(held.surface->pendingPosts.empty());
+}
+
+TEST_CASE("TerminalSession: a detached session announces nothing through the display it left",
+          "[contour][session][accessibility][lifetime]")
+{
+    // The announcer speaks for an accessible object of the display's, which goes with the display.
+    struct LifetimeAnnouncer final: contour::platform::Announcer
+    {
+        explicit LifetimeAnnouncer(std::shared_ptr<int> token): _token { std::move(token) } {}
+        void announce(QString const&, QAccessible::AnnouncementPoliteness) override { ++*_token; }
+
+      private:
+        std::shared_ptr<int> _token;
+    };
+
+    TestApp testApp;
+    testApp.app().config().accessibilityAnnouncements = true;
+    auto held = makeSessionWithSurface(testApp.app());
+    auto const announced = std::make_shared<int>(0);
+    held->setAnnouncer(std::make_unique<LifetimeAnnouncer>(announced));
+    held->bell();
+    QCoreApplication::sendPostedEvents(held.session.get());
+    REQUIRE(*announced == 1);
+
+    held->detachDisplay(*held.surface);
+    CHECK(announced.use_count() == 1);
+    held->bell();
+    QCoreApplication::sendPostedEvents(held.session.get());
+    CHECK(*announced == 1);
+}
+
 TEST_CASE("TerminalSession: an explicit copy tells its window how many lines it copied",
           "[contour][session][clipboard][notices]")
 {
@@ -1383,7 +1429,7 @@ TEST_CASE("TerminalSession: a vi yank tells its window once, outside the termina
         if (!controller->notices().toastShown())
             return;
         ++toasts;
-        std::ignore = controller->toastHost(QStringLiteral("hidden"), QStringLiteral("top"), 0, 0);
+        std::ignore = controller->toastHost();
     });
 
     vtbackend::test::failOnDeadlock(std::chrono::seconds(10), [&] {

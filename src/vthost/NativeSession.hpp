@@ -29,6 +29,7 @@
 
 #include <vtbackend/core/ClipboardTarget.hpp>
 #include <vtbackend/core/CommandBlockId.hpp>
+#include <vtbackend/core/Image.hpp>
 #include <vtbackend/core/Primitives.hpp>
 
 #include <core/Random.hpp>
@@ -71,6 +72,7 @@
 #include <vthost/AuthorizedKeys.hpp>
 #include <vthost/ClientCensus.hpp>
 #include <vthost/ConnectionAcceptor.hpp>
+#include <vthost/DaemonConsentKey.hpp>
 #include <vthost/DaemonControl.hpp>
 #include <vthost/FlushPolicy.hpp>
 #include <vthost/ImageWire.hpp>
@@ -99,6 +101,15 @@ struct KeyAuthPolicy
 // PreAuthTimeout, how long a connection has by default to authenticate, lives in KeyAuth.hpp, where a client
 // that waits on it can name it too.
 
+/// What gates the daemon extensions' questions: the daemon's consent key, which a window proves it read over
+/// a fresh nonce before it is asked one (proto::ConsentProof).
+struct ConsentGate
+{
+    ConsentKey key;     ///< The key this run made once it held its socket.
+    std::string socket; ///< The daemon's socket, canonical, which a proof is bound to.
+    std::reference_wrapper<core::IRandom> random; ///< Where each connection's nonce comes from: a CSPRNG.
+};
+
 /// What the daemon side of the handshake admits: the token, versions and capabilities it requires
 /// and offers.
 struct HandshakePolicy
@@ -116,6 +127,9 @@ struct HandshakePolicy
     /// stranger, but one that says nothing would hold its connection -- and the relay of a stdio attach in
     /// front of it -- for ever. The handlers turn it into @ref authDeadline as they accept.
     std::chrono::milliseconds helloTimeout = PreAuthTimeout;
+    /// The consent key, for a daemon that offers proto::Capability::DaemonExtensionConsent; empty for none,
+    /// whose every connection is asked no daemon extension's question.
+    std::optional<ConsentGate> consent = std::nullopt;
     /// The instant, on the event loop's clock, by which a hello must have been accepted; the connection is
     /// closed at it otherwise. Empty for a session constructed without a handler. Per connection, as it runs
     /// from the accept: set by the handler that knows when that was, from @ref helloTimeout.
@@ -151,7 +165,10 @@ struct HandshakePolicy
                                                                    proto::Capability::WorkspaceColor,
                                                                    // compat(0.9.0): Names may stay; the
                                                                    // legacy branches taken without it go.
-                                                                   proto::Capability::Names });
+                                                                   proto::Capability::Names,
+                                                                   proto::Capability::DaemonExtensionConsent,
+                                                                   proto::Capability::ExtensionPresence,
+                                                                   proto::Capability::UrlOpen });
 };
 
 /// When a connection sends a session's program-status set.
@@ -323,6 +340,25 @@ class NativeSession final: public SessionStreamEvents, public UpgradeObserver
     /// a client attaching later is asked from SessionHost::pendingPermissionRequests() instead.
     void sessionPermissionRequested(vtworkspace::SessionId session,
                                     proto::PermissionRequest const& request) override;
+
+    /// Asks this client's user in a window, if it shares proto::Capability::DaemonExtensionConsent, and keeps
+    /// the ConsentTicket its reply is recorded with. One already sent is sent again only for
+    /// ConsentOffer::Again.
+    [[nodiscard]] ConsentDelivery daemonExtensionRequested(proto::ExtensionPermissionRequest const& request,
+                                                           ConsentOffer offer) override;
+
+    /// Closes the question in this client's window, if it was sent it, and drops its ticket.
+    void daemonExtensionSettled(proto::ExtensionPermissionSettled const& settled) override;
+
+    /// Sends the daemon-scoped extensions' palette rows, if this client shares
+    /// proto::Capability::ExtensionPresence.
+    void extensionPresenceChanged(proto::ExtensionPresence const& presence) override;
+    /// Sends RevealPane, to a client that shows the extensions' palette rows.
+    void revealPane(vtworkspace::SessionId session) override;
+    /// @return Able once both ends offered proto::Capability::UrlOpen.
+    [[nodiscard]] LinkOpening linkOpening() const noexcept override;
+    /// Sends OpenUrl, to a client that opens links.
+    void openUrl(std::string_view url) override;
 
     /// Adapts the host's model-change fan-out into a "layout changed" callback naming the workspace or the
     /// tab the change is in: every structural change re-pushes the whole LayoutState of a workspace. It is a
@@ -964,6 +1000,20 @@ class NativeSession final: public SessionStreamEvents, public UpgradeObserver
         Parked = 1, ///< One waits, and re-queues every session in @ref _recordsAwaitingRoom when it wakes.
     };
 
+    /// Whether @ref sendImages is live.
+    enum class ImageSender : uint8_t
+    {
+        Idle = 0,    ///< None: the next request spawns one.
+        Sending = 1, ///< One answers every request in @ref _imageRequests, and what is added to it meanwhile.
+    };
+
+    /// A client's request for a picture's pixels.
+    struct ImageRequest
+    {
+        uint64_t serial = 0;     ///< What the answer is told apart by.
+        proto::FetchImage fetch; ///< The picture asked for.
+    };
+
     /// One session's push, built under the terminal's lock and emitted after it is released.
     ///
     /// Building and emitting are separate steps because the two emission policies differ and
@@ -1199,6 +1249,17 @@ class NativeSession final: public SessionStreamEvents, public UpgradeObserver
     /// @param claim The streamer's claim on `this` (@see claimStreamer).
     [[nodiscard]] core::async::Task<void> streamSnapshots(SpawnedFlowClaim claim);
 
+    /// Answers every request in @ref _imageRequests in turn, each once the send queue is empty.
+    /// @param claim The sender's claim on `this` (@see claimImageSender).
+    [[nodiscard]] core::async::Task<void> sendImages(SpawnedFlowClaim claim);
+
+    /// @return The picture @p fetch names in its session, or nullptr when there is none.
+    [[nodiscard]] std::shared_ptr<vtbackend::Image const> requestedImage(
+        proto::FetchImage const& fetch) const;
+
+    /// Answers @p request with the picture's pixels, or with ImageGone when its session holds it no more.
+    void sendImage(ImageRequest const& request);
+
     /// Emits @p delta as one PDU, or as a run of @ref _snapshotPieceBytes-sized ones when its rows
     /// exceed that, waiting for room before each.
     /// @param delta The snapshot to send (consumed).
@@ -1308,6 +1369,38 @@ class NativeSession final: public SessionStreamEvents, public UpgradeObserver
                && _negotiated->shared.contains(proto::Capability::ExtensionPermissions);
     }
 
+    /// Tells whether this client is asked daemon-scoped extensions' questions: both ends offered
+    /// proto::Capability::DaemonExtensionConsent, which only the GUI does, and the client proved it read the
+    /// daemon's consent key. A reply from any other is ignored.
+    /// @return true once the proof held.
+    [[nodiscard]] bool asksDaemonConsent() const noexcept
+    {
+        return _negotiated.has_value()
+               && _negotiated->shared.contains(proto::Capability::DaemonExtensionConsent)
+               && _consentStanding == ConsentStanding::Proven;
+    }
+
+    /// Tells whether this client has a palette for the daemon-scoped extensions' rows: both ends offered
+    /// proto::Capability::ExtensionPresence. Only such a client is sent them, and may invoke one.
+    /// @return true once a handshake shared the capability.
+    [[nodiscard]] bool showsExtensionPresence() const noexcept
+    {
+        return _negotiated.has_value() && _negotiated->shared.contains(proto::Capability::ExtensionPresence);
+    }
+
+    /// Applies the client's choice of a daemon-scoped extension's palette row, if it shares the capability;
+    /// one waiting for its grant has this client asked again (if it may be asked at all).
+    /// @param invoke What it chose.
+    void invokeExtensionAction(proto::InvokeExtensionAction const& invoke);
+
+    /// Takes the client's proof that it read the daemon's consent key; a right one has it asked the pending
+    /// questions, a wrong one leaves it never asked.
+    void acceptConsentProof(proto::ConsentProof const& proof);
+
+    /// Records the client's reply to a daemon-scoped extension's question, if it can answer and was sent it.
+    /// @param reply What it answered.
+    void answerDaemonExtension(proto::ExtensionPermissionReply const& reply);
+
     /// Tells whether this client is asked @p request: it is asked permission questions, and, for one that
     /// asks for control permissions, both ends offered proto::Capability::ControlPermissions -- a client
     /// that would prompt without them is not asked, and the question waits for another.
@@ -1341,11 +1434,13 @@ class NativeSession final: public SessionStreamEvents, public UpgradeObserver
     [[nodiscard]] SpawnedFlowClaim claimStreamer(vtworkspace::SessionId session);
     /// @return A claim that holds @ref _roomWaiter Parked until a requeueOnSendRoom() frame gives it back.
     [[nodiscard]] SpawnedFlowClaim claimRoomWaiter();
+    /// @return A claim that holds @ref _imageSender Sending until a sendImages() frame gives it back.
+    [[nodiscard]] SpawnedFlowClaim claimImageSender();
     /// @return A claim that holds @ref _layoutBatch Open until an endLayoutBatch() frame gives it back.
     [[nodiscard]] SpawnedFlowClaim claimLayoutBatch();
 
     /// @return Whether no flow this connection spawned holds `this` any more: no flush, no snapshot
-    ///         streamer, no waiter for send room, no layout batch left to end.
+    ///         streamer, no waiter for send room, no image sender, no layout batch left to end.
     [[nodiscard]] bool spawnedFlowsEnded() const noexcept;
 
     core::net::EventLoop& _loop;
@@ -1456,6 +1551,10 @@ class NativeSession final: public SessionStreamEvents, public UpgradeObserver
     /// Whether @ref requeueOnSendRoom is live, which @ref run waits out before it lets `this` go — kept
     /// apart from the set, which a closed session leaves while the waiter still holds `this`.
     RoomWaiter _roomWaiter = RoomWaiter::Idle;
+    /// The pictures asked for and not answered yet, in the order asked.
+    std::deque<ImageRequest> _imageRequests;
+    /// Whether @ref sendImages is live, which @ref run waits out before it lets `this` go.
+    ImageSender _imageSender = ImageSender::Idle;
     /// How this connection's end is told to the host: Closed once the client said Goodbye, else a drop.
     DetachKind _detachKind = DetachKind::Dropped;
     /// The directory the hello stated the attach's own session starts in (@ref attachSpawnRequest); empty for
@@ -1486,6 +1585,19 @@ class NativeSession final: public SessionStreamEvents, public UpgradeObserver
     /// run(), while it waits for spawnedFlowsEnded(): what the last SpawnedFlowClaim given back resumes.
     std::coroutine_handle<> _spawnedFlowsWaiter;
     bool _closed = false;
+    /// The daemon-scoped extensions' questions this client was sent and has not answered, each the key its
+    /// reply is recorded with.
+    std::vector<ConsentTicket> _consentTickets;
+    /// Whether the client proved it read the daemon's consent key.
+    enum class ConsentStanding : uint8_t
+    {
+        Unproven = 0, ///< Not yet: its hello's nonce waits for a proof, if it was sent one.
+        Proven,       ///< It did: it is asked the daemon extensions' questions.
+        Refused,      ///< Its proof was wrong: it is never asked.
+    };
+    ConsentStanding _consentStanding = ConsentStanding::Unproven;
+    /// The nonce its ServerHello carried, which its proof must be over; none when it was sent none.
+    std::optional<ConsentNonce> _consentNonce;
     /// The session this connection's input backed up in, past the high-water mark: the connection is read
     /// no further until it drains. @see awaitInputRoom
     std::optional<vtworkspace::SessionId> _inputBackedUp;

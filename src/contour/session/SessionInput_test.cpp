@@ -233,7 +233,7 @@ namespace
 /// as a keysym, which for the events built here (nativeVirtualKey 0) means "unknown".
 [[nodiscard]] contour::input::KeyboardLayout const& xkbLayout()
 {
-    static auto const layout = contour::input::makeXkbKeyboardLayout(nullptr);
+    static auto const layout = contour::input::makeXkbKeyboardLayout({});
     return *layout;
 }
 

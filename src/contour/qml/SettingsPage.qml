@@ -40,6 +40,10 @@ Rectangle {
     readonly property string _subpage: root._kind === "profile" && root._parts.length > 2 ? root._parts[2] : ""
     readonly property string _profileName: root._kind === "profile" ? root._parts[1] : ""
     readonly property bool _isProfilePage: root._kind === "profile"
+    // The list's row of the profile shown; null on any other page.
+    readonly property var _profileRow: (root.controller && root._isProfilePage
+                                        ? root.controller.profiles.find(row => row.name === root._profileName)
+                                        : null) ?? null
     readonly property string _hostName: root._kind === "host" ? root._parts.slice(1).join(":") : ""
     readonly property bool _isHostPage: root._kind === "host"
     readonly property var _sections: root.controller ? root.controller.sections : []
@@ -72,6 +76,11 @@ Rectangle {
         "links": qsTr("Links"),
         "statusline": qsTr("Status Line")
     })
+
+    /// Gives the sidebar's search field the keyboard focus: where it stands when the window opens.
+    function focusSearch() {
+        sidebar.focusSearch();
+    }
 
     /// Opens the page @p id names.
     /// @return Whether it opened it: a page or a profile this release does not know leaves the page as it is.
@@ -171,17 +180,17 @@ Rectangle {
             root.currentPage = "profile:" + root.controller.editingProfile;
     }
 
-    /// Opens the page a section's link, or a search result for one, names.
-    /// @param target A link's target, as `controller.sections` and the search results spell it.
-    function openLink(target) {
-        if (target === "default-profile-status-line")
-            root.openPage("profile:" + root.controller.defaultProfile + ":statusline");
+    /// Opens the default profile's sub-page a section's link, or a search result for one, names.
+    /// @param subpage A link's `subpage`, as `controller.sections` and the search results carry it.
+    function openLink(subpage) {
+        if (subpage.length > 0)
+            root.openPage("profile:" + root.controller.defaultProfile + ":" + subpage);
     }
 
     /// Opens a search result's page and shows its row.
     function openResult(result) {
         if (result.target !== undefined) {
-            root.openLink(result.target);
+            root.openLink(result.subpage);
             return;
         }
         if (result.scope === "profile") {
@@ -228,7 +237,9 @@ Rectangle {
         heading: qsTr("Delete “%1”").arg(root.pendingDeleteName)
         confirmText: qsTr("Delete")
         message: root.pendingDeleteKind === "profile"
-                 ? qsTr("Delete the profile “%1”? This removes its GUI side file and cannot be undone.").arg(root.pendingDeleteName)
+                 ? (root.controller && root.controller.profiles.some(row => row.name === root.pendingDeleteName && row.remainsWhenDeleted)
+                    ? qsTr("Delete what Settings saved for the profile “%1”? The profile stays, without the changes made here.").arg(root.pendingDeleteName)
+                    : qsTr("Delete the profile “%1”? This removes its GUI side file and cannot be undone.").arg(root.pendingDeleteName))
                  : root.pendingDeleteKind === "host"
                  ? qsTr("Delete the host “%1”? This removes its GUI side file and cannot be undone.").arg(root.pendingDeleteName)
                  : isLinkPattern
@@ -352,7 +363,9 @@ Rectangle {
 
                 RowLayout {
                     anchors.fill: parent
-                    anchors.leftMargin: chromeStyle.space.s8
+                    // The title starts where the page's group titles and rows do (SettingsGroupsPage.textInset).
+                    anchors.leftMargin: pageLoader.item && pageLoader.item.textInset !== undefined
+                                        ? pageLoader.item.textInset : chromeStyle.space.s8
                     anchors.rightMargin: chromeStyle.space.s8
                     spacing: chromeStyle.space.s6
 
@@ -389,24 +402,22 @@ Rectangle {
                     }
 
                     // A host's page opens a window attached to it, as Attach to Host does.
-                    Button {
+                    KitButton {
                         objectName: "attachHostButton"
                         visible: root._isHostPage
                         enabled: root.controller !== null && root.controller.hostAttachable
                         text: qsTr("Attach")
-                        font: chromeStyle.type.body
                         Accessible.name: qsTr("Attach to %1").arg(root._hostName)
                         onClicked: root.controller.requestAttachHost(root._hostName)
                     }
 
-                    // Every change applies as it is made; this puts back what the session changed.
-                    Button {
+                    // Every change applies as it is made; this puts back what the session changed. With
+                    // nothing changed it is dimmed and takes no press.
+                    KitButton {
                         objectName: "revertChangesButton"
                         visible: !root._locked
                         enabled: root.controller !== null && root.controller.hasChanges
                         text: qsTr("Revert Changes")
-                        font: chromeStyle.type.body
-                        Accessible.name: text
                         onClicked: root.controller.revertChanges()
                     }
 
@@ -426,27 +437,31 @@ Rectangle {
                 objectName: "lockedBanner"
                 Layout.fillWidth: true
                 dismissible: false
-                glyph: "⚿"
+                icon: chromeStyle.layout.lockIcon
                 text: root._locked ? qsTr("Settings are locked: gui_config_locked is set in contour.yml.") : ""
             }
 
-            // A profile that contour.yml defines, or that is built in, is read-only; a copy is editable.
+            // A profile that is maintained in contour.yml, or that is built in, is read-only; a copy is editable,
+            // and so is contour.yml's once Settings saved it to a file of its own.
             Banner {
                 id: readOnlyBanner
                 objectName: "readOnlyBanner"
                 Layout.fillWidth: true
-                readonly property var _origin: root.controller && root._isProfilePage
-                                               ? root.controller.profiles.find(row => row.name === root._profileName)
-                                               : null
                 readonly property bool _shown: root.controller !== null && !root._locked
                                                && ((root._isProfilePage && root.controller.editingReadOnly)
                                                    || (root._isHostPage && root.controller.editingHostReadOnly))
                 dismissible: false
+                readonly property bool _canTakeOver: _shown && root._profileRow !== null && root._profileRow.canTakeOver
+                secondActionName: "editInSettingsButton"
+                secondActionText: _canTakeOver ? qsTr("Edit in Settings") : ""
+                onSecondActionTriggered: root.controller.editInSettings(root._profileName)
                 actionName: "duplicateToEditButton"
                 actionText: qsTr("Duplicate to Edit")
-                glyph: "⚿"
-                text: !_shown ? "" : (_origin && _origin.origin === "builtin")
+                icon: chromeStyle.layout.lockIcon
+                text: !_shown ? "" : (root._profileRow && root._profileRow.origin === "builtin")
                                      ? qsTr("Built in · Duplicate to Edit")
+                                     : _canTakeOver
+                                     ? qsTr("Defined in contour.yml. Edit in Settings saves this profile to a file of its own, which is used from then on; contour.yml is not changed.")
                                      : qsTr("Defined in contour.yml · Duplicate to Edit")
                 onActionTriggered: {
                     if (root._isHostPage) {
@@ -457,6 +472,15 @@ Rectangle {
                     root.controller.duplicate(root._profileName);
                     root.showEditedProfile();
                 }
+            }
+
+            // One of the two files that define the profile is not in effect: contour.yml's version, or a side
+            // file that does not parse.
+            Banner {
+                objectName: "profileNoticeBanner"
+                Layout.fillWidth: true
+                dismissible: false
+                text: root._profileRow ? root._profileRow.notice : ""
             }
 
             // The reason for the last refusal: a refused value leaves its row showing the stored value
@@ -501,7 +525,7 @@ Rectangle {
             controller: root.controller
             sectionId: root._kind === "section" ? root._parts[1] : "general"
             onProfileRequested: name => root.openPage("profile:" + name)
-            onLinkRequested: target => root.openLink(target)
+            onLinkRequested: subpage => root.openLink(subpage)
             onHostRequested: name => root.openPage("host:" + name)
             onAddHostRequested: {
                 root.controller.addHost();

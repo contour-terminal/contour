@@ -2,6 +2,7 @@
 #include <vtpty/CommandCapture.hpp>
 #include <vtpty/CommandCaptureStop.hpp>
 #include <vtpty/Win32Handle.hpp>
+#include <vtpty/Win32HeldSpawn.hpp>
 
 #include <algorithm>
 #include <array>
@@ -24,9 +25,6 @@ namespace
 {
     /// Size of the stdout pipe's buffer; large so a chatty command rarely waits for us to read.
     constexpr auto PipeBufferSize = DWORD { 1024 * 1024 };
-
-    /// How long a killed command may take to disappear before run() stops waiting for it.
-    constexpr auto KillGracePeriod = DWORD { 1000 };
 
     /// Granularity at which waits re-check the stop token and the deadline.
     constexpr auto PollSlice = DWORD { 10 };
@@ -111,13 +109,9 @@ namespace
         startupInfo.StartupInfo.hStdError = nul.get();
         startupInfo.lpAttributeList = attributeList->get();
 
-        auto job = UniqueHandle { CreateJobObjectW(nullptr, nullptr) };
-        if (!job.valid())
-            return std::unexpected(lastError());
-        auto limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION {};
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        if (!SetInformationJobObject(job.get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits)))
-            return std::unexpected(lastError());
+        auto job = createKillOnCloseJob();
+        if (!job)
+            return std::unexpected(job.error());
 
         auto processInfo = PROCESS_INFORMATION {};
         if (!CreateProcessW(nullptr,
@@ -132,16 +126,11 @@ namespace
                             &processInfo))
             return std::unexpected(lastError());
 
-        auto process = UniqueHandle { processInfo.hProcess };
-        auto thread = UniqueHandle { processInfo.hThread };
-        if (!AssignProcessToJobObject(job.get(), process.get()) || ResumeThread(thread.get()) == DWORD(-1))
-        {
-            auto const cause = lastError();
-            TerminateProcess(process.get(), 1);
-            return std::unexpected(cause);
-        }
+        auto running = startSuspendedInJob(processInfo, std::move(*job), std::nullopt);
+        if (!running)
+            return std::unexpected(errorFrom(running.error().systemError));
         // Our copies of the child's ends are closed on return; otherwise the pipe never reports EOF.
-        return Spawned { std::move(job), std::move(process), std::move(readEnd) };
+        return Spawned { std::move(running->job), std::move(running->process), std::move(readEnd) };
     }
 
     /// @param pipe Read end of a pipe.
@@ -230,7 +219,7 @@ namespace
         if (!captured)
         {
             // TerminateJobObject is asynchronous: wait (bounded) so the command is gone when we return.
-            TerminateJobObject(spawned->job.get(), 1);
+            TerminateJobObject(spawned->job.get(), TerminatedExitCode);
             WaitForSingleObject(spawned->process.get(), KillGracePeriod);
             return std::unexpected(CommandCaptureError { captured.error(), {} });
         }

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+#include <contour/command/Command.hpp>
 #include <contour/command/Shortcut.hpp>
 #include <contour/config/FileOpenerTemplate.hpp>
 #include <contour/config/GlobalOverrides.hpp>
@@ -14,6 +15,7 @@
 #include <contour/window/SettingsControls.hpp>
 #include <contour/window/SettingsFields.hpp>
 #include <contour/window/SettingsHostFields.hpp>
+#include <contour/window/SettingsPlatformNotes.hpp>
 #include <contour/window/SettingsSearch.hpp>
 #include <contour/window/SettingsSections.hpp>
 #include <contour/window/ShellInstallRows.hpp>
@@ -38,6 +40,7 @@
 
 #include <yaml-cpp/yaml.h>
 
+#include <QtCore/QCoreApplication>
 #include <QtCore/QStringList>
 #include <QtGui/QColor>
 #include <QtQml/QJSValue>
@@ -380,6 +383,19 @@ namespace
         BuiltIn,    ///< A built-in fallback the configuration leaves free.
     };
 
+    /// What the bindings viewer's "When" column says of a binding.
+    /// @param when The match modes it is limited to, in words; empty for always.
+    /// @param origin Where the binding comes from.
+    /// @return @p when, with "built-in" beside it for a built-in fallback.
+    [[nodiscard]] QString bindingContext(QString const& when, BindingOrigin origin)
+    {
+        if (origin == BindingOrigin::Configured)
+            return when;
+        if (when.isEmpty())
+            return QCoreApplication::translate("SettingsController", "built-in");
+        return QCoreApplication::translate("SettingsController", "%1 · built-in").arg(when);
+    }
+
     /// How the bindings viewer names a key.
     QString inputLabel(vtbackend::Key key)
     {
@@ -398,11 +414,35 @@ namespace
         return QString::fromUcs4(&codepoint, 1);
     }
 
-    /// Builds a read-only display row { trigger, action, mode, builtIn } for one input binding, or an empty
-    /// map when the binding carries no action. `action` names every action the binding runs, in order.
+    /// How the bindings viewer shows a key chord: as the command palette does, ⇧⌘↓ or Ctrl+Shift+DownArrow.
+    std::string chordLabel(vtbackend::Modifiers modifiers, vtbackend::Key key, command::ShortcutStyle style)
+    {
+        return command::shortcutText(modifiers, command::ShortcutInput { key }, style);
+    }
+
+    /// How the bindings viewer shows a character chord, as the command palette does.
+    std::string chordLabel(vtbackend::Modifiers modifiers, char32_t codepoint, command::ShortcutStyle style)
+    {
+        return command::shortcutText(modifiers, command::ShortcutInput { codepoint }, style);
+    }
+
+    /// How the bindings viewer shows a mouse chord: "Ctrl+Left Click".
+    std::string chordLabel(vtbackend::Modifiers modifiers,
+                           vtbackend::MouseButton button,
+                           command::ShortcutStyle style)
+    {
+        return command::mouseChordText(modifiers, button, style);
+    }
+
+    /// Builds a read-only display row for one input binding, or an empty map when the binding carries no
+    /// action: { trigger, action, mode } in contour.yml's own spelling ("Shift+DownArrow", "ScrollOneDown",
+    /// "~AltScreen"), { chord, title, when } as a reader is shown them (the chord as the platform spells it,
+    /// each action by its command title, the modes in words), and builtIn. `action` and `title` name every
+    /// action the binding runs, in order.
     template <typename Input>
     QVariantMap keybindingRow(vtbackend::InputBinding<Input, config::ActionList> const& binding,
-                              BindingOrigin origin)
+                              BindingOrigin origin,
+                              command::ShortcutStyle style)
     {
         if (binding.binding.empty())
             return {};
@@ -419,6 +459,16 @@ namespace
         row[QStringLiteral("mode")] =
             binding.modes.any() ? QString::fromStdString(std::format("{}", binding.modes)) : QString {};
         row[QStringLiteral("builtIn")] = origin == BindingOrigin::BuiltIn;
+        row[QStringLiteral("chord")] =
+            QString::fromStdString(chordLabel(binding.modifiers, binding.input, style)
+                                   + vtbackend::clickCountSuffix(binding.clickCount));
+        auto titles = QStringList {};
+        for (auto const& action: binding.binding)
+            titles.push_back(QString::fromStdString(command::commandTitle(action)));
+        row[QStringLiteral("title")] = titles.join(QStringLiteral(", "));
+        auto const when = QString::fromStdString(command::matchModesText(binding.modes));
+        row[QStringLiteral("when")] = when;
+        row[QStringLiteral("context")] = bindingContext(when, origin);
         return row;
     }
 
@@ -450,10 +500,12 @@ namespace
     /// Appends the bindings viewer's row for each of @p bindings, the configuration's own.
     template <typename Input>
     void appendConfiguredBindings(
-        QVariantList& rows, std::vector<vtbackend::InputBinding<Input, config::ActionList>> const& bindings)
+        QVariantList& rows,
+        std::vector<vtbackend::InputBinding<Input, config::ActionList>> const& bindings,
+        command::ShortcutStyle style)
     {
         for (auto const& binding: bindings)
-            if (auto row = keybindingRow(binding, BindingOrigin::Configured); !row.isEmpty())
+            if (auto row = keybindingRow(binding, BindingOrigin::Configured, style); !row.isEmpty())
                 rows.push_back(std::move(row));
     }
 
@@ -466,9 +518,10 @@ namespace
         std::vector<vtbackend::InputBinding<Input, config::ActionList>> const& configured,
         config::Config const& config)
     {
+        auto const style = command::shortcutStyleFor(config.keyboardPlatformKind);
         for (auto const& fallback: fallbacks)
             if (fallback.enabled(config) && reachable(fallback.mapping, configured))
-                if (auto row = keybindingRow(fallback.mapping, BindingOrigin::BuiltIn); !row.isEmpty())
+                if (auto row = keybindingRow(fallback.mapping, BindingOrigin::BuiltIn, style); !row.isEmpty())
                     rows.push_back(std::move(row));
     }
 
@@ -480,6 +533,7 @@ namespace
             case SettingsOrigin::Builtin: return QStringLiteral("builtin");
             case SettingsOrigin::MainConfig: return QStringLiteral("main");
             case SettingsOrigin::SideFile: return QStringLiteral("side");
+            case SettingsOrigin::Generated: return QStringLiteral("generated");
         }
         return QStringLiteral("builtin");
     }
@@ -686,6 +740,24 @@ SettingsOrigin SettingsController::profileOrigin(std::string const& name) const
     return it != origins.end() ? it->second : SettingsOrigin::Builtin;
 }
 
+std::optional<SettingsOrigin> SettingsController::profileOriginWithoutSideFile(std::string const& name) const
+{
+    auto const& origins = _config().profileOriginsWithoutSideFiles;
+    auto const it = origins.find(name);
+    return it != origins.end() ? std::optional { it->second } : std::nullopt;
+}
+
+QString SettingsController::profileNotice(std::string const& name) const
+{
+    if (config::hasUnusedProfileSideFile(_config(), name))
+        return tr("%1 cannot be read, so it is not used. Fix or remove it.")
+            .arg(QString::fromStdString(config::displayPathOf(config::profileFile(name))));
+    if (profileOrigin(name) == SettingsOrigin::SideFile
+        && profileOriginWithoutSideFile(name) == SettingsOrigin::MainConfig)
+        return tr("contour.yml also defines this profile. The settings here are used instead.");
+    return {};
+}
+
 bool SettingsController::colorSchemeSideFileExists(std::string const& name) const
 {
     auto const file = config::colorSchemeFile(name);
@@ -708,12 +780,16 @@ std::optional<std::string> SettingsController::loadedBytesOf(config::SideFile co
 
 void SettingsController::followReloadedDrafts()
 {
-    if (_profileAccess == DraftAccess::Editable)
+    // A lock that came or went re-seeds every draft by itself, once the session is a new one.
+    if (_profileAccess != DraftAccess::Closed && !locked())
     {
-        auto const file = config::profileFile(_editingProfile.toStdString());
+        auto const name = _editingProfile.toStdString();
+        auto const file = config::profileFile(name);
+        auto const readAnew =
+            _profileAccess == DraftAccess::Editable && loadedBytesOf(file) != _draftSeededFrom;
         if (_session->pendingFor(file) == config::PendingChange::None
-            && loadedBytesOf(file) != _draftSeededFrom
-            && _config().findProfile(_editingProfile.toStdString()) != nullptr)
+            && (readAnew || draftAccessFor(profileOrigin(name)) != _profileAccess)
+            && _config().findProfile(name) != nullptr)
             editProfile(_editingProfile);
     }
     if (_hostAccess == DraftAccess::Editable && !openHostUnsaved())
@@ -971,7 +1047,11 @@ void SettingsController::rebuildProfileRows()
         auto row = QVariantMap {};
         row[QStringLiteral("name")] = QString::fromStdString(name);
         row[QStringLiteral("origin")] = originString(origin);
-        auto const& rule = profileActionRule(profileEditability(origin, _editability));
+        auto const withoutSideFile = profileOriginWithoutSideFile(name);
+        auto const& rule = profileActionRule(profileEditability(origin, withoutSideFile, _editability));
+        row[QStringLiteral("notice")] = profileNotice(name);
+        row[QStringLiteral("canTakeOver")] = canTakeOver(name).has_value();
+        row[QStringLiteral("remainsWhenDeleted")] = withoutSideFile.has_value();
         row[QStringLiteral("editable")] = offers(rule, ProfileAction::Edit);
         row[QStringLiteral("banner")] = toQString(rule.banner);
         row[QStringLiteral("actions")] = actionsOffered(rule);
@@ -1043,9 +1123,11 @@ void SettingsController::refresh()
     // press can still reach, so a binding Contour adds later shows up here without a configuration edit.
     _keybindings.clear();
     auto const& mappings = cfg.inputMappings.value();
-    appendConfiguredBindings(_keybindings, mappings.keyMappings);
-    appendConfiguredBindings(_keybindings, mappings.charMappings);
-    appendConfiguredBindings(_keybindings, mappings.mouseMappings);
+    // Shown as the command palette spells a chord for this keyboard (⇧⌘↓ on a Mac).
+    auto const chordStyle = command::shortcutStyleFor(cfg.keyboardPlatformKind);
+    appendConfiguredBindings(_keybindings, mappings.keyMappings, chordStyle);
+    appendConfiguredBindings(_keybindings, mappings.charMappings, chordStyle);
+    appendConfiguredBindings(_keybindings, mappings.mouseMappings, chordStyle);
     appendBuiltInBindings(_keybindings,
                           config::builtinFallbackKeyMappings(cfg.keyboardPlatformKind),
                           mappings.keyMappings,
@@ -1063,6 +1145,11 @@ void SettingsController::refresh()
     emit globalFieldsChanged();
 }
 
+QString SettingsController::helpFor(QString const& key, QString const& help) const
+{
+    return toQString(helpOnPlatform(key.toStdString(), help.toStdString(), _config().keyboardPlatformKind));
+}
+
 // {{{ Profile draft
 
 QVariantList SettingsController::profileFields() const
@@ -1078,7 +1165,7 @@ QVariantList SettingsController::profileFields() const
             auto row = QVariantMap {};
             row[QStringLiteral("key")] = descriptor.key;
             row[QStringLiteral("label")] = descriptor.label;
-            row[QStringLiteral("help")] = descriptor.help;
+            row[QStringLiteral("help")] = helpFor(descriptor.key, descriptor.help);
             row[QStringLiteral("value")] = descriptor.get(_draft);
 #ifdef _WIN32
             if (descriptor.type == SettingsValueType::Environment)
@@ -1094,7 +1181,6 @@ QVariantList SettingsController::profileFields() const
                             descriptor.control);
             row[QStringLiteral("group")] = static_cast<int>(group.group);
             row[QStringLiteral("groupTitle")] = toQString(settingsGroupRow(group.group).title);
-            row[QStringLiteral("groupGlyph")] = group.glyph;
             fields.push_back(row);
         }
     return fields;
@@ -1158,6 +1244,7 @@ std::expected<void, SettingsError> SettingsController::profileDraftWritable() co
         case SettingsOrigin::MainConfig:
             return refuse(SettingsErrorKind::ReadOnly, "Defined in contour.yml · Duplicate to Edit.");
         case SettingsOrigin::Builtin:
+        case SettingsOrigin::Generated:
         case SettingsOrigin::SideFile: break;
     }
     return refuse(SettingsErrorKind::ReadOnly, "Built in · Duplicate to Edit.");
@@ -1348,6 +1435,38 @@ std::expected<QString, SettingsError> SettingsController::duplicateProfile(QStri
     if (auto const valid = checkNewName(copyName); !valid)
         return std::unexpected(valid.error());
     return openNewProfile(copyName, *source);
+}
+
+std::expected<void, SettingsError> SettingsController::canTakeOver(std::string const& name) const
+{
+    if (locked())
+        return lockedRefusal();
+    if (isSideFileProfile(name) || profileOrigin(name) != SettingsOrigin::MainConfig)
+        return refuse(SettingsErrorKind::ReadOnly,
+                      std::format("The profile “{}” is not one that contour.yml defines.", name));
+    if (config::hasUnusedProfileSideFile(_config(), name))
+        return refuse(SettingsErrorKind::ReadOnly,
+                      std::format("{} cannot be read, and saving would write over it.",
+                                  config::displayPathOf(config::profileFile(name))));
+    return {};
+}
+
+std::expected<void, SettingsError> SettingsController::takeOverProfile(QString const& name)
+{
+    auto const key = name.toStdString();
+    if (auto const possible = canTakeOver(key); !possible)
+        return possible;
+    auto const* source = _config().findProfile(key);
+    if (source == nullptr)
+        return refuse(SettingsErrorKind::UnknownSetting, std::format("There is no profile '{}'.", key));
+    // A file made since the configuration was loaded is a conflict, not written over.
+    _session->observe(config::profileFile(key), loadedBytesOf(config::profileFile(key)));
+    return openNewProfile(key, *source).transform([](QString const&) {});
+}
+
+void SettingsController::editInSettings(QString const& name)
+{
+    report(takeOverProfile(name));
 }
 
 std::expected<QString, SettingsError> SettingsController::createProfile()
@@ -1937,7 +2056,8 @@ std::expected<void, SettingsError> SettingsController::deleteProfile(QString con
     if (locked())
         return lockedRefusal();
     if (!isSideFileProfile(name.toStdString()))
-        return refuse(SettingsErrorKind::ReadOnly, "Only profiles made in Settings can be deleted here.");
+        return refuse(SettingsErrorKind::ReadOnly,
+                      "Only what Settings saved can be deleted here: contour.yml is never written.");
 
     // The open draft's file was observed when it was opened. Another is as the loader read it, as in a
     // rename: a hand edit made since is a conflict, not removed unseen.
@@ -1946,6 +2066,16 @@ std::expected<void, SettingsError> SettingsController::deleteProfile(QString con
                           loadedBytesOf(config::profileFile(name.toStdString())));
     if (auto const staged = stage(config::profileFile(name.toStdString()), std::nullopt); !staged)
         return staged;
+
+    if (profileOriginWithoutSideFile(name.toStdString()))
+    {
+        // It does not go: what is in effect without the file shows at once, not the draft just dropped.
+        auto settled = settlePendingOf(config::profileFile(name.toStdString()));
+        if (settled && _editingProfile == name)
+            editProfile(name);
+        emit changesChanged();
+        return settled;
+    }
 
     if (_editingProfile == name)
     {
@@ -1973,6 +2103,12 @@ std::expected<void, SettingsError> SettingsController::renameProfile(QString con
     auto const trimmed = newName.trimmed();
     if (trimmed == oldName)
         return {}; // nothing to do
+    if (profileOriginWithoutSideFile(oldName.toStdString()))
+        return refuse(
+            SettingsErrorKind::ReadOnly,
+            std::format("“{}” would still exist under its old name, as it is not defined in Settings "
+                        "alone. Duplicate it instead.",
+                        oldName.toStdString()));
     if (auto const valid =
             checkRename(oldName.toStdString(),
                         trimmed.toStdString(),
@@ -2092,7 +2228,7 @@ QVariantList SettingsController::globalFields() const
         auto const key = descriptor.key.toStdString();
         row[QStringLiteral("key")] = descriptor.key;
         row[QStringLiteral("label")] = descriptor.label;
-        row[QStringLiteral("help")] = descriptor.help;
+        row[QStringLiteral("help")] = helpFor(descriptor.key, descriptor.help);
         row[QStringLiteral("group")] = static_cast<int>(descriptor.group);
         row[QStringLiteral("groupTitle")] = toQString(settingsGroupRow(descriptor.group).title);
         row[QStringLiteral("value")] = descriptor.get(cfg);
@@ -2312,6 +2448,7 @@ QVariantList SettingsController::sections() const
             links.push_back(QVariantMap {
                 { QStringLiteral("title"), toQString(link.title) },
                 { QStringLiteral("target"), toQString(link.id) },
+                { QStringLiteral("subpage"), toQString(link.subpage) },
             });
         sections.push_back(QVariantMap {
             { QStringLiteral("id"), toQString(row.id) },
@@ -2334,6 +2471,7 @@ QVariantList SettingsController::sidebar() const
             { QStringLiteral("id"), toQString(section.id) },
             { QStringLiteral("title"), toQString(section.title) },
             { QStringLiteral("icon"), static_cast<int>(section.icon) },
+            { QStringLiteral("depth"), 0 },
         });
         // A section that lists entities of its own has their rows beneath it.
         switch (section.section)
@@ -2343,6 +2481,7 @@ QVariantList SettingsController::sidebar() const
                 {
                     auto row = raw.toMap();
                     row[QStringLiteral("kind")] = QStringLiteral("profile");
+                    row[QStringLiteral("depth")] = 1; // beneath "Profiles"
                     auto const* profile =
                         _config().findProfile(row.value(QStringLiteral("name")).toString().toStdString());
                     auto const tabColor = profile != nullptr ? profile->tabColor.value() : std::nullopt;
@@ -2355,6 +2494,7 @@ QVariantList SettingsController::sidebar() const
                 {
                     auto row = raw.toMap();
                     row[QStringLiteral("kind")] = QStringLiteral("host");
+                    row[QStringLiteral("depth")] = 1; // beneath "Hosts"
                     rows.push_back(row);
                 }
                 break;
@@ -2368,6 +2508,8 @@ QVariantList SettingsController::sidebar() const
     rows.push_back(QVariantMap {
         { QStringLiteral("kind"), QStringLiteral("edit") },
         { QStringLiteral("title"), toQString(EditConfigEntryTitle) },
+        { QStringLiteral("icon"), static_cast<int>(EditConfigEntryIcon) },
+        { QStringLiteral("depth"), 0 },
     });
     return rows;
 }
@@ -2376,18 +2518,23 @@ QVariantList SettingsController::searchSettings(QString const& query) const
 {
     // The open profile's fields, then the globals: the order the page lists them in.
     auto entries = std::vector<SettingsSearchEntry> {};
+    // Each descriptor's text crosses from QString once, and its help is built as the std::string the search
+    // reads, not through a QString and back, on every keystroke.
+    auto const platform = _config().keyboardPlatformKind;
+    auto const entryOf = [platform](auto const& descriptor, SettingsGroup group) {
+        auto key = descriptor.key.toStdString();
+        auto help = helpOnPlatform(key, descriptor.help.toStdString(), platform);
+        return SettingsSearchEntry { .key = std::move(key),
+                                     .label = descriptor.label.toStdString(),
+                                     .help = std::move(help),
+                                     .group = group };
+    };
     if (_profileAccess != DraftAccess::Closed)
         for (auto const& group: profileFieldGroups())
             for (auto const& descriptor: group.fields)
-                entries.push_back({ .key = descriptor.key.toStdString(),
-                                    .label = descriptor.label.toStdString(),
-                                    .help = descriptor.help.toStdString(),
-                                    .group = group.group });
+                entries.push_back(entryOf(descriptor, group.group));
     for (auto const& descriptor: globalFieldDescriptors())
-        entries.push_back({ .key = descriptor.key.toStdString(),
-                            .label = descriptor.label.toStdString(),
-                            .help = descriptor.help.toStdString(),
-                            .group = descriptor.group });
+        entries.push_back(entryOf(descriptor, descriptor.group));
     // A host's rows, found whether or not a host is open: the page opens one to show them.
     for (auto const& row: HostPageRows)
         entries.push_back({ .key = std::string { row.key },
@@ -2415,6 +2562,7 @@ QVariantList SettingsController::searchSettings(QString const& query) const
                 { QStringLiteral("label"), QString::fromStdString(entry.label) },
                 { QStringLiteral("section"), toQString(settingsSectionRow(link.section).id) },
                 { QStringLiteral("target"), toQString(link.id) },
+                { QStringLiteral("subpage"), toQString(link.subpage) },
                 { QStringLiteral("scope"), scopeToken(SettingsScope::Global) },
             });
             continue;
