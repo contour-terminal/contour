@@ -40,6 +40,7 @@ constexpr std::string_view LastReleaseBeforeNegotiation = "0.8.0";
 /// One row per release that shipped version negotiation, oldest first, then the UnreleasedProtocol row.
 /// A release's row is never edited once the release has shipped.
 constexpr std::array ReleasedProtocols {
+    ReleasedProtocol { .release = "0.9.0", .versions = { .min = 5, .max = 5 } },
     ReleasedProtocol { .release = UnreleasedProtocol, .versions = SupportedVersions },
 };
 
