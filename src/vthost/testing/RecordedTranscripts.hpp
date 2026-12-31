@@ -57,16 +57,17 @@ namespace v4
 } // namespace v4
 
 /// Protocol version 5: image cells carry their placement's identity and geometry. The same attach as v4's,
-/// recorded from the build that introduced it.
+/// recorded as 0.9.0, the first release that speaks it, writes it: its ServerHello ends with the
+/// consentNonce's presence byte (Capability::DaemonExtensionConsent).
 namespace v5
 {
     constexpr auto ClientHello = recorded("\x4e\x01\x01\x04\x00\x00\x00\x1f\x05\x05\x01\x01\x00\x01\xd0\x0f"
                                           "\x00\x01\x01\x00\x01\x00\x00\x01\x04\x20\x2e\x2f\x5c\x01\xea\x0f"
                                           "\x00\x00\x00\x05\x00\x00\x00\x00");
-    constexpr auto ServerHello = recorded("\x60\x01\x02\x04\x00\x00\x00\x29\x05\x05\x05\x01\x01\x10\x35\x66"
+    constexpr auto ServerHello = recorded("\x62\x01\x02\x04\x00\x00\x00\x2a\x05\x05\x05\x01\x01\x10\x35\x66"
                                           "\x31\x64\x32\x63\x33\x62\x34\x61\x35\x39\x36\x38\x37\x37\x0d\x72"
                                           "\x65\x63\x6f\x72\x64\x65\x64\x2d\x68\x6f\x73\x74\x00\x00\x00\x00"
-                                          "\x00");
+                                          "\x00\x00");
     constexpr auto ResizeRequest = recorded("\x08\x02\x04\x64\x1e");
     constexpr auto Input = recorded("\x0e\x03\x03\x01\x03\x6c\x73\x0d");
 } // namespace v5
@@ -119,15 +120,16 @@ namespace v4::control
     constexpr auto UpgradeDaemonReply = recorded("\x08\x02\x2a\x00\x00");
 } // namespace v4::control
 
-/// Protocol version 5's control conversation, the same as v4's but for the versions its hellos state.
+/// Protocol version 5's control conversation, the same as v4's but for the versions its hellos state and the
+/// consentNonce's presence byte its ServerHello ends with.
 namespace v5::control
 {
     constexpr auto ClientHello = recorded("\x2a\x01\x01\x04\x00\x00\x00\x0d\x05\x05\x02\x02\x12\x00\x00\x01"
                                           "\x00\x05\x00\x00\x00\x00");
-    constexpr auto ServerHello = recorded("\x6c\x01\x02\x04\x00\x00\x00\x2f\x05\x05\x05\x02\x02\x12\x10\x35"
+    constexpr auto ServerHello = recorded("\x6e\x01\x02\x04\x00\x00\x00\x30\x05\x05\x05\x02\x02\x12\x10\x35"
                                           "\x66\x31\x64\x32\x63\x33\x62\x34\x61\x35\x39\x36\x38\x37\x37\x0d"
                                           "\x72\x65\x63\x6f\x72\x64\x65\x64\x2d\x68\x6f\x73\x74\x05\x30\x2e"
-                                          "\x38\x2e\x31\x00\x00\x00\x00");
+                                          "\x38\x2e\x31\x00\x00\x00\x00\x00");
     constexpr auto DaemonStatusRequest = recorded("\x04\x02\x19");
     constexpr auto DaemonStatusReply =
         recorded("\x4a\x02\x1a\x05\x30\x2e\x38\x2e\x31\xe7\x24\x5a\x14\x2f\x72\x75"

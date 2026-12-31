@@ -106,7 +106,7 @@
 
     -->
 
-    <release version="0.9.0" urgency="medium" type="development">
+    <release version="0.9.0" urgency="medium" date="2026-12-31">
       <description>
         <p>Contour is now daemon-first: a plain contour shows sessions a daemon hosts, starting it when none runs, so closing the window no longer ends your shells. Reopen Contour, or attach from another machine over ssh or TLS, and they are still there. Set <code>daemon: { mode: in_process }</code> to keep sessions in the window as before.</p>
         <p>Its window and Settings are redesigned to feel native on macOS, Windows 11 and Linux, with a Terminal style of their own, a command palette, command blocks, split panes with cards and a status line.</p>
