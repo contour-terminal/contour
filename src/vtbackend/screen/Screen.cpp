@@ -3550,9 +3550,22 @@ void Screen::renderImage(shared_ptr<Image const> image,
                             ? margin().vertical.to
                             : boxed_cast<LineOffset>(pageSize().lines) - 1;
     auto const linesAvailable = boxed_cast<LineCount>(bottom - topLeft.line) + 1;
-    auto const linesToBeRendered = std::min(gridSize.lines, linesAvailable);
+    // Keep the full raster size, but bound Kitty's scroll work to a page even when its height is implicit.
+    auto const placementLines = cursorPolicy == ImageCursorPolicy::AdvancePastImage
+                                    ? std::min(gridSize.lines, pageSize().lines)
+                                    : gridSize.lines;
+    auto const linesToBeRendered = std::min(placementLines, linesAvailable);
+    auto const scrollRemainingLines = autoScroll && linesToBeRendered != placementLines;
     auto const columnsAvailable = pageSize().columns - topLeft.column;
     auto const columnsToBeRendered = ColumnCount(std::min(columnsAvailable, gridSize.columns));
+    // A scrolling Kitty placement must not leave fragments outside the columns that scroll with it.
+    auto const columnsToDraw =
+        scrollRemainingLines && cursorPolicy == ImageCursorPolicy::AdvancePastImage
+                && _terminal->isModeEnabled(DECMode::LeftRightMargin) && topLeft.line <= margin().vertical.to
+                && isCursorInsideHorizontalMargins()
+            ? std::min(columnsToBeRendered,
+                       boxed_cast<ColumnCount>(margin().horizontal.to - topLeft.column + 1))
+            : columnsToBeRendered;
     // What the image leaves free of its cells is painted in the background it was placed with. The default
     // background is left to the cells instead: a background image or a translucent window shows through
     // there, where an opaque fill would stand out as a border along the image.
@@ -3576,10 +3589,10 @@ void Screen::renderImage(shared_ptr<Image const> image,
 
     // Both extents have to be positive before the grid is walked: the iterator's makeOffset() divides
     // by the column count, which a cursor sitting in the pending-wrap column reduces to zero.
-    if (unbox(linesToBeRendered) > 0 && unbox(columnsToBeRendered) > 0)
+    if (unbox(linesToBeRendered) > 0 && unbox(columnsToDraw) > 0)
     {
         for (GridSize::Offset const gridOffset:
-             GridSize { .lines = linesToBeRendered, .columns = columnsToBeRendered })
+             GridSize { .lines = linesToBeRendered, .columns = columnsToDraw })
         {
             auto cell = at(topLeft + gridOffset);
             cell.setImageFragment(rasterizedImage,
@@ -3594,23 +3607,31 @@ void Screen::renderImage(shared_ptr<Image const> image,
                               .column = topLeft.column });
                 break;
             case ImageCursorPolicy::AdvancePastImage:
-                advanceCursorPastImage(
-                    topLeft, GridSize { .lines = linesToBeRendered, .columns = columnsToBeRendered });
+                if (!scrollRemainingLines)
+                    advanceCursorPastImage(
+                        topLeft, GridSize { .lines = linesToBeRendered, .columns = columnsToBeRendered });
                 break;
         }
     }
 
     // If there are lines remaining (image didn't fit on screen) and autoScroll is enabled,
     // scroll content up and render the remaining lines.
-    if (linesToBeRendered != gridSize.lines && autoScroll)
+    if (scrollRemainingLines)
     {
-        auto const remainingLineCount = gridSize.lines - linesToBeRendered;
+        auto const remainingLineCount = placementLines - linesToBeRendered;
+        auto scrolledLineCount = LineCount(0);
         // Where line feeds scroll, rather than only move the cursor.
         placeCursor({ .line = bottom, .column = topLeft.column });
         for (auto const lineOffset: core::times(*remainingLineCount))
         {
-            linefeed(topLeft.column);
-            for (auto const columnOffset: core::views::iotaAs<ColumnOffset>(*columnsToBeRendered))
+            if (lineFeedTarget() != LineFeedTarget::ScrollsIn)
+                break;
+            if (cursorPolicy == ImageCursorPolicy::AdvancePastImage)
+                index();
+            else
+                linefeed(topLeft.column);
+            ++scrolledLineCount;
+            for (auto const columnOffset: core::views::iotaAs<ColumnOffset>(*columnsToDraw))
             {
                 auto const fragOffset =
                     CellLocation { .line = boxed_cast<LineOffset>(linesToBeRendered) + lineOffset,
@@ -3622,10 +3643,18 @@ void Screen::renderImage(shared_ptr<Image const> image,
         }
         if (cursorPolicy == ImageCursorPolicy::BelowImage)
             linefeed(topLeft.column);
+        else if (cursorPolicy == ImageCursorPolicy::AdvancePastImage && unbox(columnsToBeRendered) > 0)
+        {
+            // Resolve the wrap edge at the original position, then walk to the last image row.
+            placeCursor(topLeft);
+            advanceCursorPastImage(topLeft,
+                                   GridSize { .lines = boxed_cast<LineCount>(bottom - topLeft.line) + 1,
+                                              .columns = columnsToBeRendered });
+        }
         else
             // It stays on the text it was on, as long as that is on the page.
             placeCursor(
-                { .line = std::max(topLeft.line - boxed_cast<LineOffset>(remainingLineCount), LineOffset(0)),
+                { .line = std::max(topLeft.line - boxed_cast<LineOffset>(scrolledLineCount), LineOffset(0)),
                   .column = topLeft.column });
     }
 
@@ -8053,7 +8082,7 @@ void Screen::renderKittyImage(kitty_graphics::Command const& command,
                 ImageSize {},
                 ImageAlignment::TopStart,
                 ImageResize::ResizeToFit,
-                /*autoScroll*/ false,
+                /*autoScroll*/ !command.doNotMoveCursor,
                 command.doNotMoveCursor ? ImageCursorPolicy::Stay : ImageCursorPolicy::AdvancePastImage,
                 command.zIndex < 0 ? ImageLayer::Below : ImageLayer::Above,
                 placementId);
