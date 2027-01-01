@@ -1422,8 +1422,7 @@ optional<vtrasterizer::AtlasTextureScreenshot> RhiRenderer::readAtlas()
         .atlasInstanceId = 0, .size = _atlasTextureSize, .format = _atlasProperties.format, .buffer = {}
     };
 
-    auto const expectedBytes =
-        static_cast<size_t>(_atlasTextureSize.area()) * elementCount(_atlasProperties.format);
+    auto const expectedBytes = _atlasTextureSize.area() * elementCount(_atlasProperties.format);
 
     if (!_atlasReadbackResult.data.isEmpty()
         && _atlasReadbackResult.pixelSize

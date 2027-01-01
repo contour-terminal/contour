@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <expected>
 #include <initializer_list>
+#include <limits>
 #include <optional>
 #include <random>
 #include <ranges>
@@ -37,6 +38,29 @@ using vtextension::wasm::Linkage;
 using vtextension::wasm::PreparedAddress;
 using vtextension::wasm::PreparedBlock;
 using vtextension::wasm::ValueType;
+
+TEST_CASE("Wire.varint64 bounds the last byte", "[vtextension]")
+{
+    auto const largest =
+        std::array<uint8_t, 10> { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01 };
+    CHECK(Reader { largest }.varint64() == std::numeric_limits<uint64_t>::max());
+
+    auto tooLarge = largest;
+    tooLarge.back() = 0x02;
+    auto const overflow = Reader { tooLarge }.varint64();
+    REQUIRE_FALSE(overflow.has_value());
+    CHECK(overflow.error() == DecodeError::MalformedVarint);
+
+    auto continued = largest;
+    continued.back() = 0x81;
+    auto const overlong = Reader { continued }.varint64();
+    REQUIRE_FALSE(overlong.has_value());
+    CHECK(overlong.error() == DecodeError::MalformedVarint);
+
+    auto const truncated = Reader { std::span { largest }.first<9>() }.varint64();
+    REQUIRE_FALSE(truncated.has_value());
+    CHECK(truncated.error() == DecodeError::Truncated);
+}
 
 namespace
 {

@@ -377,14 +377,14 @@ class Modes
         _decFrozen.reset();
         for (auto const number: state.dec)
         {
-            auto const mode = *fromDECModeNum(number);
+            auto const mode = fromDECModeNum(number).value();
             _dec[wordOf(mode)].fetch_or(bitOf(mode), std::memory_order_relaxed);
         }
         for (auto const number: state.frozen)
-            _decFrozen.set(static_cast<size_t>(*fromDECModeNum(number)), true);
+            _decFrozen.set(static_cast<size_t>(fromDECModeNum(number).value()), true);
         _savedModes.clear();
         for (auto const& [number, stack]: state.saved)
-            _savedModes[*fromDECModeNum(number)] = std::vector<bool>(stack.begin(), stack.end());
+            _savedModes[fromDECModeNum(number).value()] = std::vector<bool>(stack.begin(), stack.end());
         return {};
     }
 
@@ -4385,7 +4385,11 @@ class Terminal: public IStatusLinePublishTarget
     void keepSixelRegistersAtHook();
 
     /// Forgets what keepSixelRegistersAtHook() kept, as the sixel string ends.
-    void dropSixelRegistersAtHook() noexcept { _sixelRegistersAtHook.reset(); }
+    void dropSixelRegistersAtHook() noexcept
+    {
+        _sixelRegistersAtHook.reset();
+        _inFlightTailReplayability = TailReplayability::Allowed;
+    }
 
     constexpr void resetInstructionCounter() noexcept { _instructionCounter = 0; }
     constexpr void incrementInstructionCounter(size_t n = 1) noexcept { _instructionCounter += n; }
@@ -4496,6 +4500,11 @@ class Terminal: public IStatusLinePublishTarget
     {
         return _inFlightTailCompleteness;
     }
+
+    /// Keeps the sequence in flight from being replayed after a state handover, as one that outgrew
+    /// Settings::inFlightTailLimit is: for a sequence that has had an effect before it ended. Lasts until the
+    /// sequence ends.
+    void abandonInFlightTail() noexcept { _inFlightTailReplayability = TailReplayability::Forbidden; }
 
     /// @return How many bytes the buffer of the in-flight tail holds on to, in use or not.
     [[nodiscard]] size_t inFlightTailCapacity() const noexcept { return _inFlightTail.capacity(); }
@@ -6047,6 +6056,14 @@ class Terminal: public IStatusLinePublishTarget
 
     /// Whether _inFlightTail holds the whole sequence in flight.
     TailCompleteness _inFlightTailCompleteness = TailCompleteness::Complete;
+
+    /// Whether the sequence in flight may be replayed after a state handover.
+    enum class TailReplayability : uint8_t
+    {
+        Forbidden = 0, ///< @see abandonInFlightTail()
+        Allowed,
+    };
+    TailReplayability _inFlightTailReplayability = TailReplayability::Allowed;
 
     /// Where the last DCS was hooked. Captured: a replay hooks the DCS in flight as it was hooked first.
     HookOrigin _inFlightHookOrigin = HookOrigin::Stream;

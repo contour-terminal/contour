@@ -198,6 +198,9 @@ void ImageRenderer::fillGap(crispy::Point pos,
     if (placement.hasImage && placement.coversCell)
         return; // the image reaches every edge: there is no gap left to fill
 
+    if (color.alpha() == 0)
+        return; // the gap shows the cell behind it
+
     auto const cellWidth = unbox<int>(_cellSize.width);
     auto const cellHeight = unbox<int>(_cellSize.height);
 
@@ -243,6 +246,8 @@ void ImageRenderer::renderImage(crispy::Point pos, vtbackend::ImageFragment cons
     // opaquely, in the background colour that was current when the image was placed. The CPU path this
     // replaced got that for free: it built a CELL-SIZED tile and wrote the gap colour into every pixel
     // outside the image, so the upload covered the whole cell either way.
+    //
+    // An image placed with the default background has a transparent gap color, and fillGap() draws nothing.
     //
     // A kitty placeholder image is the exception: kitty shows the cell's own background around the fitted
     // image, and the background pass has already drawn it, so there is nothing to paint.

@@ -45,8 +45,8 @@ enum class EncodeError : uint8_t
 /// One frame read off the front of a buffer.
 struct DecodedFrame
 {
-    Pdu pdu;              ///< The PDU it carries.
-    std::size_t consumed; ///< How many bytes of the buffer the frame spans.
+    Pdu pdu;                 ///< The PDU it carries.
+    std::size_t consumed {}; ///< How many bytes of the buffer the frame spans.
 };
 
 /// Reads the header of the frame at the front of @p buffer, and checks it as decodeFrame() does: its length,

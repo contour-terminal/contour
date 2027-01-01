@@ -287,7 +287,8 @@ SwitcherNameState switcherNameState(std::string_view name,
             state.subject = SwitcherHintSubject::SwitchToRunning;
             break;
         case NameVerdict::Invalid:
-            state.message = vthost::describe(vthost::validateDaemonName(name).error());
+            if (auto const validation = vthost::validateDaemonName(name); !validation)
+                state.message = vthost::describe(validation.error());
             break;
     }
     return state;

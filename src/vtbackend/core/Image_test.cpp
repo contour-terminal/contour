@@ -40,13 +40,14 @@ std::shared_ptr<Image> makeCoordinateImage(ImageSize size)
         ImageId(1), ImagePoolId(0), ImageFormat::RGBA, std::move(data), size, [](auto) {});
 }
 
-/// Counts the cells of a full-page sixel's span that the image fails to cover -- i.e. the gap.
+/// Counts the cells of a full-page image's span that the image fails to cover -- i.e. the gap.
 ///
 /// Drives the live composition rather than a model of it: an application is told the cell is
 /// @p reportedCell (it divides what TerminalDisplay::reportedPixelSize reports by the grid to get it)
-/// and sizes its canvas to `reportedCell * page`. Screen::sixelImage spans that canvas across the page
-/// and builds the RasterizedImage with the REPORTED cell -- but ImageRenderer::renderImage then asks
-/// for the placement with the DEVICE cell, and that is what fragmentPlacement aspect-fits it into.
+/// and sizes its canvas to `reportedCell * page`. Screen spans that canvas across the page and, for every
+/// protocol that fits the image into its cells (sixel maps each cell on its own instead), builds the
+/// RasterizedImage with the REPORTED cell -- but ImageRenderer::renderImage then asks for the placement with
+/// the DEVICE cell, and that is what fragmentPlacement aspect-fits it into.
 ///
 /// So the two cells must be SIMILAR, not merely close: ImageResize::ResizeToFit scales by
 /// std::min(gridW/imageW, gridH/imageH), which honors whichever axis lost less and letterboxes the
@@ -59,7 +60,7 @@ std::shared_ptr<Image> makeCoordinateImage(ImageSize size)
 [[nodiscard]] int uncoveredCells(ImageSize deviceCell, ImageSize reportedCell, PageSize page)
 {
     auto const canvas = reportedCell * page; // what the application draws
-    // Screen::sixelImage derives the span as ceil(canvas / reportedCell); a canvas that is a whole
+    // Screen derives the span as ceil(canvas / reportedCell); a canvas that is a whole
     // number of reported cells -- which a full-page image is, by construction -- ceils to exactly the
     // page. Stated as the page rather than re-deriving it, so this test does not carry its own second
     // copy of that rounding rule to drift from Screen.cpp's.
@@ -84,7 +85,7 @@ std::shared_ptr<Image> makeCoordinateImage(ImageSize size)
 
 } // namespace
 
-TEST_CASE("RasterizedImage.fullPageSixel leaves no gap when the reported cell is the device cell",
+TEST_CASE("RasterizedImage.fullPageImage leaves no gap when the reported cell is the device cell",
           "[RasterizedImage]")
 {
     // The measured cell of a real display scaled by 1.75 (2560x1600 native, 1463x915 logical).

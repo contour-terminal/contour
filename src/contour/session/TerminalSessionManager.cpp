@@ -2191,7 +2191,7 @@ void TerminalSessionManager::refreshWorkspaceGit(vtworkspace::WorkspaceId worksp
         cwd = session->workingDirectory();
     if (cwd.empty() || cwd == ".")
         return;
-    _gitTracker->refresh(workspace, std::filesystem::path { std::move(cwd) });
+    _gitTracker->refresh(workspace, std::filesystem::path { cwd });
 }
 
 void TerminalSessionManager::refreshGitOfSession(vtworkspace::SessionId session)

@@ -181,6 +181,7 @@ class Reader
         auto value = uint64_t { 0 };
         for (auto const index: std::views::iota(std::size_t { 0 }, maxBytes))
         {
+            // A 64-bit value has at most ten seven-bit groups; no shift may reach 64 bits.
             if (index >= MaxVarint64Bytes)
                 return std::unexpected(DecodeError::MalformedVarint);
             auto const next = u8();

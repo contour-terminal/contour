@@ -124,7 +124,7 @@ struct RecordingEvents: ModelEvents
     std::optional<PaneId> lastZoomedLeaf;
 
     /// Count how many log entries start with @p prefix (for exact-once assertions).
-    [[nodiscard]] long countPrefix(std::string const& prefix) const
+    [[nodiscard]] std::vector<std::string>::difference_type countPrefix(std::string const& prefix) const
     {
         return std::count_if(log.begin(), log.end(), [&](auto const& e) { return e.starts_with(prefix); });
     }

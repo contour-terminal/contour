@@ -223,48 +223,36 @@ void setBlurBehind(QWindow* window, BlurBehindWish blur, QRegion const& region)
             return;
 
         // 2. Fallback to undocumented SetWindowCompositionAttribute (Windows 10)
-        const HINSTANCE hModule = LoadLibrary(TEXT("user32.dll"));
+        auto const hModule = LoadLibrary(TEXT("user32.dll"));
         if (hModule)
         {
-            enum WindowCompositionAttribute : int
-            {
-                // ...
-                WCA_ACCENT_POLICY = 19,
-                // ...
-            };
-            enum AcceptState : int
-            {
-                ACCENT_DISABLED = 0,
-                ACCENT_ENABLE_GRADIENT = 1,
-                ACCENT_ENABLE_TRANSPARENTGRADIENT = 2,
-                ACCENT_ENABLE_BLURBEHIND = 3,
-                ACCENT_ENABLE_ACRYLICBLURBEHIND = 4,
-                ACCENT_ENABLE_HOSTBACKDROP = 5,
-            };
+            // These fields are four-byte integers in the Windows composition API.
+            constexpr int AccentPolicyAttribute = 19;
+            constexpr int AccentDisabled = 0;
+            constexpr int AccentAcrylicBlurBehind = 4;
             struct ACCENTPOLICY
             {
-                AcceptState nAccentState;
+                int nAccentState;
                 UINT nFlags;
                 COLORREF nColor;
                 LONG nAnimationId;
             };
             struct WINCOMPATTRDATA
             {
-                WindowCompositionAttribute nAttribute;
+                int nAttribute;
                 void const* pData;
                 ULONG ulDataSize;
             };
-            typedef BOOL(WINAPI * pSetWindowCompositionAttribute)(HWND, WINCOMPATTRDATA const*);
-            pSetWindowCompositionAttribute const SetWindowCompositionAttribute =
-                (pSetWindowCompositionAttribute) GetProcAddress(hModule, "SetWindowCompositionAttribute");
-            if (SetWindowCompositionAttribute)
+            using SetWindowCompositionAttributeFn = BOOL(WINAPI*)(HWND, WINCOMPATTRDATA const*);
+            auto const setWindowCompositionAttribute = reinterpret_cast<SetWindowCompositionAttributeFn>(
+                GetProcAddress(hModule, "SetWindowCompositionAttribute"));
+            if (setWindowCompositionAttribute)
             {
                 // Use a dark semi-transparent tint (0x99000000) for Acrylic to be visible.
-                auto const policy = enable
-                                        ? ACCENTPOLICY { ACCENT_ENABLE_ACRYLICBLURBEHIND, 0, 0x99000000, 0 }
-                                        : ACCENTPOLICY { ACCENT_DISABLED, 0, 0, 0 };
-                auto const data = WINCOMPATTRDATA { WCA_ACCENT_POLICY, &policy, sizeof(ACCENTPOLICY) };
-                BOOL rs = SetWindowCompositionAttribute(hwnd, &data);
+                auto const policy = enable ? ACCENTPOLICY { AccentAcrylicBlurBehind, 0, 0x99000000, 0 }
+                                           : ACCENTPOLICY { AccentDisabled, 0, 0, 0 };
+                auto const data = WINCOMPATTRDATA { AccentPolicyAttribute, &policy, sizeof(ACCENTPOLICY) };
+                auto const rs = setWindowCompositionAttribute(hwnd, &data);
                 if (!rs)
                     qDebug() << "SetWindowCompositionAttribute" << rs;
             }

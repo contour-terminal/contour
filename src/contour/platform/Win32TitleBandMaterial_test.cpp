@@ -17,10 +17,12 @@
 
     #include <QtQuick/QQuickWindow>
 
+    #include <catch2/catch_message.hpp>
     #include <catch2/catch_test_macros.hpp>
 
     #include <memory>
     #include <optional>
+    #include <string_view>
     #include <vector>
 
     #include <Windows.h>
@@ -89,20 +91,20 @@ constexpr auto WindowHeight = 500;
 /// Captureless functions over static state, because DwmApi holds raw function pointers; reset per case.
 struct StubDwm
 {
-    static inline auto backdropResult = HRESULT { S_OK };
-    static inline auto margins = std::vector<FrameMargins> {};
+    static inline auto BackdropResult = S_OK;
+    static inline auto Margins = std::vector<FrameMargins> {};
 
     static HRESULT WINAPI setWindowAttribute(HWND /*hwnd*/,
                                              DWORD attribute,
                                              LPCVOID /*value*/,
                                              DWORD /*size*/)
     {
-        return attribute == static_cast<DWORD>(DwmwaSystemBackdropType) ? backdropResult : S_OK;
+        return attribute == static_cast<DWORD>(DwmwaSystemBackdropType) ? BackdropResult : S_OK;
     }
 
     static HRESULT WINAPI extendFrameIntoClientArea(HWND /*hwnd*/, MARGINS const* native)
     {
-        margins.push_back(FrameMargins { .left = native->cxLeftWidth,
+        Margins.push_back(FrameMargins { .left = native->cxLeftWidth,
                                          .right = native->cxRightWidth,
                                          .top = native->cyTopHeight,
                                          .bottom = native->cyBottomHeight });
@@ -113,8 +115,8 @@ struct StubDwm
     /// @return The stub's entry points, with the system's DPI ones, so a frame can be kept over them.
     [[nodiscard]] static DwmApi make(HRESULT result)
     {
-        backdropResult = result;
-        margins.clear();
+        BackdropResult = result;
+        Margins.clear();
         auto const& system = contour::platform::dwmApi();
         return DwmApi { .setWindowAttribute = &setWindowAttribute,
                         .extendFrameIntoClientArea = &extendFrameIntoClientArea,
@@ -195,8 +197,8 @@ TEST_CASE("a rejected backdrop attribute reports Unsupported and restores the ma
     auto const applied = material->apply(fixture.window, micaAlt());
     REQUIRE_FALSE(applied.has_value());
     CHECK(applied.error() == TitleBandMaterialError::Unsupported);
-    REQUIRE_FALSE(StubDwm::margins.empty());
-    CHECK(StubDwm::margins.back() == contour::platform::ClientFrameMargins);
+    REQUIRE_FALSE(StubDwm::Margins.empty());
+    CHECK(StubDwm::Margins.back() == contour::platform::ClientFrameMargins);
 
     SECTION("any other failure is Rejected")
     {
@@ -212,8 +214,8 @@ TEST_CASE("a rejected backdrop attribute reports Unsupported and restores the ma
         auto const accepting = StubDwm::make(S_OK);
         auto const other = contour::platform::makeWin32TitleBandMaterial(accepting);
         CHECK(other->apply(fixture.window, micaAlt()).has_value());
-        REQUIRE_FALSE(StubDwm::margins.empty());
-        CHECK(StubDwm::margins.back() == contour::platform::SheetOfGlassMargins);
+        REQUIRE_FALSE(StubDwm::Margins.empty());
+        CHECK(StubDwm::Margins.back() == contour::platform::SheetOfGlassMargins);
     }
 }
 
@@ -227,8 +229,8 @@ TEST_CASE("a client band where DWM lacks the backdrop attribute is no failure", 
     auto fixture = MaterialWindow {};
 
     CHECK(material->apply(fixture.window, TitleBandRequest {}).has_value());
-    REQUIRE_FALSE(StubDwm::margins.empty());
-    CHECK(StubDwm::margins.back() == contour::platform::ClientFrameMargins);
+    REQUIRE_FALSE(StubDwm::Margins.empty());
+    CHECK(StubDwm::Margins.back() == contour::platform::ClientFrameMargins);
 }
 
 // [win11-22h2]: SKIPs on an older Windows, so CI's "[win32] cases actually ran" guard leaves it out.
@@ -257,13 +259,13 @@ TEST_CASE("a composition restart extends the window's frame again", "[native][wi
     auto const material = contour::platform::makeWin32TitleBandMaterial(api);
     auto fixture = MaterialWindow { api };
     REQUIRE(material->apply(fixture.window, micaAlt()).has_value());
-    StubDwm::margins.clear();
+    StubDwm::Margins.clear();
 
     // A restart drops what DwmExtendFrameIntoClientArea established. The frame's filter extends it again
     // from the window's records: the sheet of glass under Mica, not a fixed one-pixel margin.
     SendMessageW(fixture.hwnd(), WM_DWMCOMPOSITIONCHANGED, 0, 0);
-    REQUIRE_FALSE(StubDwm::margins.empty());
-    CHECK(StubDwm::margins.back() == contour::platform::SheetOfGlassMargins);
+    REQUIRE_FALSE(StubDwm::Margins.empty());
+    CHECK(StubDwm::Margins.back() == contour::platform::SheetOfGlassMargins);
 }
 
 TEST_CASE("the corner preference stays round under Mica", "[native][win32][mica]")
@@ -273,7 +275,10 @@ TEST_CASE("the corner preference stays round under Mica", "[native][win32][mica]
     auto const material = contour::platform::makeTitleBandMaterial();
     auto fixture = MaterialWindow {};
     // Unsupported below 22H2 is fine here: the frame owns the corner either way (R-h).
-    (void) material->apply(fixture.window, micaAlt());
+    auto const applied = material->apply(fixture.window, micaAlt());
+    INFO("Title-band material: " << (applied
+                                         ? std::string_view { "applied" }
+                                         : contour::platform::titleBandMaterialErrorName(applied.error())));
 
     CHECK(attributeOf(fixture.hwnd(), contour::platform::DwmwaWindowCornerPreference)
           == std::optional { contour::platform::DwmwcpRound });

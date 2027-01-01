@@ -1244,29 +1244,29 @@ thread_local auto executorLane = std::size_t { 0 };
 ///         confine finds, its executors' threads told their lane (executorLane).
 [[nodiscard]] HostServerConfig recordingThreads(std::shared_ptr<PreparedThreads> const& seen)
 {
-    auto config = HostServerConfig {};
     auto lanes = std::make_shared<std::atomic<std::size_t>>(0);
-    config.startExecutor =
-        [seen, lanes](std::size_t stackBytes,
-                      std::function<void()> body) -> std::expected<ExecutorThread, std::error_code> {
-        return ExecutorThread::start(stackBytes,
-                                     [seen, lane = lanes->fetch_add(1) + 1, body = std::move(body)] {
-                                         executorLane = lane;
-                                         {
-                                             auto const lock = std::scoped_lock { seen->mutex };
-                                             seen->executors.push_back(std::this_thread::get_id());
-                                         }
-                                         body();
-                                     });
+    return HostServerConfig {
+        .confine =
+            [seen] {
+                auto const lock = std::scoped_lock { seen->mutex };
+                seen->preparedAtConfine = seen->prepared.size();
+                seen->confinedOn = std::this_thread::get_id();
+                ++seen->confines;
+                return Confinement { .state = proto::LockdownState::Unsandboxed };
+            },
+        .startExecutor = [seen, lanes](std::size_t stackBytes, std::function<void()> body)
+            -> std::expected<ExecutorThread, std::error_code> {
+            return ExecutorThread::start(stackBytes,
+                                         [seen, lane = lanes->fetch_add(1) + 1, body = std::move(body)] {
+                                             executorLane = lane;
+                                             {
+                                                 auto const lock = std::scoped_lock { seen->mutex };
+                                                 seen->executors.push_back(std::this_thread::get_id());
+                                             }
+                                             body();
+                                         });
+        },
     };
-    config.confine = [seen] {
-        auto const lock = std::scoped_lock { seen->mutex };
-        seen->preparedAtConfine = seen->prepared.size();
-        seen->confinedOn = std::this_thread::get_id();
-        ++seen->confines;
-        return Confinement { .state = proto::LockdownState::Unsandboxed };
-    };
-    return config;
 }
 
 /// @return An engine that records each thread it prepares in @p seen, and fails lane @p failingLane's
@@ -1817,11 +1817,12 @@ TEST_CASE("HostServer.grantedGrowthThatCannotBeOpenedEndsTheHost", "[vtextension
     // The parent counts granted bytes as the memory's: a host that cannot open them fails itself, rather than
     // let the guest see a refusal the parent never gave.
     auto const failingToOpen = [] {
-        auto config = HostServerConfig {};
-        config.openGuestMemory = [](GuestMemoryMapping& /*memory*/, uint64_t /*bytes*/) {
-            return std::expected<void, MappingError> { std::unexpected(MappingError::Io) };
+        return HostServerConfig {
+            .openGuestMemory =
+                [](GuestMemoryMapping& /*memory*/, uint64_t /*bytes*/) {
+                    return std::expected<void, MappingError> { std::unexpected(MappingError::Io) };
+                },
         };
-        return config;
     };
 
     SECTION("on a lane")

@@ -210,6 +210,16 @@ class BasicCellProxy
         degradeShapeIfNeeded();
     }
 
+    /// Empties the cell, as reset() does, but leaves the image it shows.
+    void resetKeepingImage()
+        requires(!IsConst)
+    {
+        auto fragment = imageFragment();
+        reset();
+        if (fragment)
+            (*_line->imageFragments)[static_cast<uint16_t>(_col)] = std::move(fragment);
+    }
+
     [[nodiscard]] int appendCharacter(char32_t ch,
                                       ClusterWidthPolicy policy = ClusterWidthPolicy::ClusterAware) noexcept
         requires(!IsConst)

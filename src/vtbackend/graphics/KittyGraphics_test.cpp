@@ -779,6 +779,93 @@ TEST_CASE("KittyGraphics.cursor.C_1_keeps_the_cursor_where_it_was", "[kitty]")
           == CellLocation { .line = LineOffset(1), .column = ColumnOffset(2) });
 }
 
+TEST_CASE("KittyGraphics.cursor.a_placement_at_the_bottom_scrolls_all_its_rows_into_view", "[kitty]")
+{
+    auto mock = MockTerm<vtpty::MockPty> { PageSize { LineCount(4), ColumnCount(8) } };
+    mock.writeToScreen("\033[4;1H\033_Ga=T,f=24,i=7,s=2,v=1,c=2,r=3;/wAAAP8A\033\\X"sv);
+    auto const& screen = mock.terminal.primaryScreen();
+    for (auto const line: std::views::iota(0, 3))
+    {
+        auto const fragment = screen.at(LineOffset(line + 1), ColumnOffset(0)).imageFragment();
+        REQUIRE(fragment);
+        CHECK(fragment->offset().line == LineOffset(line));
+    }
+    CHECK(screen.at(LineOffset(3), ColumnOffset(2)).toUtf8() == "X");
+}
+
+TEST_CASE("KittyGraphics.cursor.C_1_at_the_bottom_does_not_scroll", "[kitty]")
+{
+    auto mock = MockTerm<vtpty::MockPty> { PageSize { LineCount(4), ColumnCount(8) } };
+    mock.writeToScreen("\033[4;1H\033_Ga=T,f=24,i=7,s=2,v=1,c=2,r=3,C=1;/wAAAP8A\033\\"sv);
+    auto const& screen = mock.terminal.primaryScreen();
+    CHECK(screen.cursor().position == CellLocation { .line = LineOffset(3), .column = ColumnOffset(0) });
+    CHECK_FALSE(screen.at(LineOffset(2), ColumnOffset(0)).imageFragment());
+    auto const fragment = screen.at(LineOffset(3), ColumnOffset(0)).imageFragment();
+    REQUIRE(fragment);
+    CHECK(fragment->offset().line == LineOffset(0));
+}
+
+TEST_CASE("KittyGraphics.cursor.bottom_overflow_preserves_the_visible_row_when_scrolling_is_blocked",
+          "[kitty]")
+{
+    auto mock = MockTerm<vtpty::MockPty> { PageSize { LineCount(4), ColumnCount(8) } };
+    SECTION("outside horizontal margins")
+    {
+        mock.writeToScreen("\033[?69h\033[3;6s"sv);
+    }
+    SECTION("below the vertical scroll region")
+    {
+        mock.writeToScreen("\033[1;3r"sv);
+    }
+    mock.writeToScreen("\033[4;1H\033_Ga=T,f=24,i=7,s=2,v=1,c=2,r=3;/wAAAP8A\033\\"sv);
+    auto const& screen = mock.terminal.primaryScreen();
+    CHECK_FALSE(screen.at(LineOffset(2), ColumnOffset(0)).imageFragment());
+    auto const fragment = screen.at(LineOffset(3), ColumnOffset(0)).imageFragment();
+    REQUIRE(fragment);
+    CHECK(fragment->offset().line == LineOffset(0));
+    CHECK(screen.cursor().position == CellLocation { .line = LineOffset(3), .column = ColumnOffset(2) });
+}
+
+TEST_CASE("KittyGraphics.cursor.scrolling_placement_stays_within_horizontal_margins", "[kitty]")
+{
+    auto mock = MockTerm<vtpty::MockPty> { PageSize { LineCount(4), ColumnCount(10) } };
+    mock.writeToScreen("\033[?69h\033[3;6s\033[4;5H\033_Ga=T,f=24,i=7,s=2,v=1,c=3,r=2;/wAAAP8A\033\\"sv);
+    auto const& screen = mock.terminal.primaryScreen();
+    auto const first = screen.at(LineOffset(1), ColumnOffset(4)).imageFragment();
+    auto const second = screen.at(LineOffset(2), ColumnOffset(4)).imageFragment();
+    REQUIRE(first);
+    REQUIRE(second);
+    CHECK(first->offset().line == LineOffset(0));
+    CHECK(second->offset().line == LineOffset(1));
+    CHECK_FALSE(screen.at(LineOffset(3), ColumnOffset(6)).imageFragment());
+    CHECK(screen.cursor().position == CellLocation { .line = LineOffset(3), .column = ColumnOffset(2) });
+}
+
+TEST_CASE("KittyGraphics.cursor.scrolling_uses_the_placement_origin_for_wrapping", "[kitty]")
+{
+    auto mock = MockTerm<vtpty::MockPty> { PageSize { LineCount(6), ColumnCount(10) } };
+    mock.writeToScreen(
+        "\033[2;3r\033[?69h\033[3;6s\033[1;5H\033_Ga=T,f=24,i=7,s=2,v=1,c=2,r=4;/wAAAP8A\033\\"sv);
+    CHECK(mock.terminal.primaryScreen().cursor().position
+          == CellLocation { .line = LineOffset(2), .column = ColumnOffset(6) });
+}
+
+TEST_CASE("KittyGraphics.cursor.implicit_height_is_bounded_to_the_page", "[kitty]")
+{
+    auto mock = KittyTerm { PageSize { LineCount(4), ColumnCount(8) } };
+    mock.writeToScreen("\033[4;1H\033_Ga=T,f=24,i=7,s=1,v=6;/wAA/wAA/wAA/wAA/wAA/wAA\033\\"sv);
+    auto const& screen = mock.terminal.primaryScreen();
+    for (auto const line: std::views::iota(0, 4))
+    {
+        auto const fragment = screen.at(LineOffset(line), ColumnOffset(0)).imageFragment();
+        REQUIRE(fragment);
+        CHECK(fragment->offset().line == LineOffset(line));
+        CHECK(fragment->rasterizedImage().cellSpan().lines == LineCount(6));
+        CHECK(fragment->rasterizedImage().fragmentPlacement(fragment->offset()).hasImage);
+    }
+    CHECK(screen.cursor().position == CellLocation { .line = LineOffset(3), .column = ColumnOffset(1) });
+}
+
 TEST_CASE("KittyGraphics.cursor.text_after_a_placement_continues_beside_it", "[kitty]")
 {
     // What the advance is for: `icat`-style output writes the caption right after the image.
@@ -869,8 +956,8 @@ TEST_CASE("KittyGraphics.cursor.moving_down_scrolls_inside_a_DECSTBM_region", "[
     };
     CHECK(rowAt(0) == 0);  // scrolled up from line 1
     CHECK(rowAt(1) == 1);  // scrolled up from line 2
-    CHECK(rowAt(2) == -1); // the region's freshly scrolled-in row
-    CHECK(rowAt(3) == 2);  // outside the region: never scrolled
+    CHECK(rowAt(2) == 2);  // the last image row was drawn after scrolling
+    CHECK(rowAt(3) == -1); // outside the region: untouched
 }
 // }}}
 

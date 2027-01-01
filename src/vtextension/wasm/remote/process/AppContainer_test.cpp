@@ -32,7 +32,6 @@
 #ifdef _WIN32
     #include <algorithm>
     #include <array>
-    #include <cstddef>
     #include <format>
     #include <fstream>
     #include <ranges>

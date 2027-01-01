@@ -5794,7 +5794,7 @@ class RecordingGitProbe final: public vthost::IGitStatusProbe
 
     /// @param path A directory.
     /// @return How often it was asked about.
-    [[nodiscard]] long askedAbout(std::string const& path) const
+    [[nodiscard]] std::vector<std::string>::difference_type askedAbout(std::string const& path) const
     {
         auto const all = asked();
         return std::ranges::count(all, path);

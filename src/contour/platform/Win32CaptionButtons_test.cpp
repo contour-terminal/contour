@@ -90,7 +90,7 @@ struct CaptionWindow
         auto result = CaptionLayout { .buttons = {}, .windowWidth = width, .resizeBorder = 6 };
         auto const at = [&](WindowControlKind kind, double trailingIndex) {
             result.buttons[static_cast<size_t>(kind)] =
-                LogicalRect { .x = width - (trailingIndex + 1) * ButtonWidth,
+                LogicalRect { .x = width - ((trailingIndex + 1) * ButtonWidth),
                               .y = 0,
                               .width = ButtonWidth,
                               .height = ButtonHeight };

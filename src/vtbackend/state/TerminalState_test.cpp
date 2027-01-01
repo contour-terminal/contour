@@ -218,6 +218,8 @@ TEST_CASE("a state that does not fit the terminal is refused", "[TerminalState]"
     CHECK_FALSE(refused([](TerminalState& s) { s.pages.pop_back(); }).has_value());
     CHECK_FALSE(refused([](TerminalState& s) { s.paging.cursorPage = PageIndex { 99 }; }).has_value());
     CHECK_FALSE(refused([](TerminalState& s) { s.modes.dec.push_back(7777); }).has_value());
+    CHECK_FALSE(refused([](TerminalState& s) { s.modes.frozen.push_back(7777); }).has_value());
+    CHECK_FALSE(refused([](TerminalState& s) { s.modes.saved[7777] = { 1 }; }).has_value());
     CHECK_FALSE(refused([](TerminalState& s) { s.input.keyboard.currentStackTop = 99; }).has_value());
     CHECK_FALSE(
         refused([](TerminalState& s) { s.margins.tabs = { ColumnOffset(9), ColumnOffset(3) }; }).has_value());

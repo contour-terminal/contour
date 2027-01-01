@@ -104,7 +104,7 @@ TEST_CASE("contour.exe names its product, publisher and purpose", "[versioninfo]
     CHECK(info.value(L"OriginalFilename") == "contour.exe");
     auto const copyright = info.value(L"LegalCopyright");
     REQUIRE(copyright.has_value());
-    CHECK(copyright->find("Christian Parpart") != std::string::npos);
+    CHECK(copyright->contains("Christian Parpart"));
 }
 
 TEST_CASE("contour.exe's versions are this build's", "[versioninfo]")

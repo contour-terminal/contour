@@ -57,7 +57,7 @@ struct TlsDaemon
 
     /// Accepts one connection, finishes its handshake and reads what the client sends until it closes.
     /// @param bytes Set to how many application bytes arrived.
-    core::async::Task<void> serveCounting(core::net::EventLoop* loop, std::size_t* bytes)
+    core::async::Task<void> serveCounting(core::net::EventLoop* loop, std::size_t* bytes) const
     {
         auto accepted = co_await listener->accept();
         if (!accepted)

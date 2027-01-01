@@ -206,10 +206,11 @@ DescriptorLimit limitOf(HeldDescriptor descriptor)
     return asItsRole ? DescriptorLimit::AsItsRole : DescriptorLimit::Otherwise;
 }
 
-std::unique_ptr<ISandbox> makeSystemSandbox(SandboxDescriptors descriptors, [[maybe_unused]] GuestCode code)
+std::unique_ptr<ISandbox> makeSystemSandbox(SandboxDescriptors const& descriptors,
+                                            [[maybe_unused]] GuestCode code)
 {
     // Capability mode leaves memory protection alone, so how the engine runs code changes nothing here.
-    return std::make_unique<FreeBsdSandbox>(std::move(descriptors));
+    return std::make_unique<FreeBsdSandbox>(descriptors);
 }
 
 } // namespace vtextension::wasm::host

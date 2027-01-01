@@ -420,6 +420,10 @@ TEST_CASE("switcherNameState judges the label as it is typed", "[switcher]")
                                  .actionTitle = {},
                                  .equivalentCommand = {},
                                  .subject = SwitcherHintSubject::None });
+    CHECK(switcherNameState(".hidden", running, style).message
+          == vthost::describe(vthost::DaemonNameError::LeadingDot));
+    CHECK(switcherNameState(std::string(65, 'a'), running, style).message
+          == vthost::describe(vthost::DaemonNameError::TooLong));
 }
 
 TEST_CASE("a window without a daemon is offered no way to open a workspace in a new window", "[switcher]")

@@ -748,14 +748,15 @@ void applyRemoteLayout(contour::session::TerminalSessionManager& manager,
     // pairing for a tab the realizer made.
     auto* win = manager.model().workspace(window);
     auto shownAs = std::vector<std::pair<std::size_t, vtworkspace::Tab*>> {};
-    for (auto const [index, wireTab]: core::views::enumerate(layout.tabs))
-        for (auto const i: std::views::iota(0, win != nullptr ? win->tabCount() : 0))
-            if (auto* tab = win->tabAt(i); sameTree(bound, wireTab.root, *tab->rootPane()))
-            {
-                controller.pairTab(tab->id(), wireTab.tabId);
-                shownAs.emplace_back(index, tab);
-                break;
-            }
+    if (win != nullptr)
+        for (auto const [index, wireTab]: core::views::enumerate(layout.tabs))
+            for (auto const i: std::views::iota(0, win->tabCount()))
+                if (auto* tab = win->tabAt(i); sameTree(bound, wireTab.root, *tab->rootPane()))
+                {
+                    controller.pairTab(tab->id(), wireTab.tabId);
+                    shownAs.emplace_back(index, tab);
+                    break;
+                }
     if (converges)
         placeTabs(manager.model(), controller, window, layout);
 

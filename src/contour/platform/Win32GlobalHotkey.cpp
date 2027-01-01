@@ -99,7 +99,7 @@ bool Win32GlobalHotkey::nativeEventFilter(QByteArray const& eventType, void* mes
     if (_id == 0 || !isWindowsMessage(eventType))
         return false;
     auto const* const msg = static_cast<MSG const*>(message);
-    if (msg->message != WM_HOTKEY || msg->wParam != static_cast<WPARAM>(_id))
+    if (msg->message != WM_HOTKEY || std::cmp_not_equal(msg->wParam, _id))
         return false;
     if (_onPressed)
         _onPressed({});

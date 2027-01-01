@@ -12,7 +12,6 @@
 
     #include <QtCore/QCoreApplication>
     #include <QtGui/QGuiApplication>
-    #include <QtGui/QWindow>
 
     #include <Windows.h>
 #endif

@@ -145,6 +145,9 @@
           <li>Fixes an image in one tab sometimes being drawn with another tab's picture, stretched to its size, such as a frame of a GIF played earlier in another tab flashing in place of the current one</li>
           <li>Fixes inline images drawn smaller than they were sent, such as the Mermaid diagrams Claude Code renders at twice their size, looking jagged: each pixel now averages the image pixels it covers instead of picking one of them, so text and thin lines in a picture stay smooth, and transparent edges keep their colour</li>
           <li>Fixes text printed after a sixel image starting too far below it, which left a gap under the image</li>
+          <li>Fixes transparent sixel images showing a border over a background image and erasing the images and hyperlinks below them</li>
+          <li>Changes the background of sixel images that ask for one: it erases what is below to the terminal background, and reaches to the margins when the image declares no size</li>
+          <li>Fixes sixel images being blurred, cut off, or losing rows when taller than the screen, and images that scroll ignoring the scroll margins</li>
           <li>Fixes <code>contour capture</code> freezing the terminal when the first line it captures is longer than 4096 bytes (#2456)</li>
           <li>Fixes Vi mode freezing on <code>b</code> once the output had scrolled the line under the cursor away, such as after a program switched to the alternate screen (#2456)</li>
           <li>Fixes <code>l</code> in Vi mode moving the cursor past the right edge from a wide character that ends the line (#2456)</li>

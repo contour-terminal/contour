@@ -87,11 +87,11 @@ using FieldCaps = bool (*)(Pdu const& pdu, uint64_t bodyBytes, PduLimits const& 
 /// What the protocol says about one PDU kind.
 struct PduRow
 {
-    PduKind kind;                                                             ///< The kind described.
-    ChannelSet channels;                                                      ///< The channels it travels on.
-    Direction direction;                                                      ///< The way it travels.
-    uint64_t (*sizeCap)(PduLimits const&);                                    ///< Its largest body, in bytes.
-    std::expected<Pdu, DecodeError> (*decode)(std::span<uint8_t const> body); ///< Decodes its body.
+    PduKind kind = PduKind::Hello;             ///< The kind described.
+    ChannelSet channels = ChannelSet::Control; ///< The channels it travels on.
+    Direction direction {};                    ///< The way it travels.
+    uint64_t (*sizeCap)(PduLimits const&) {};  ///< Its largest body, in bytes.
+    std::expected<Pdu, DecodeError> (*decode)(std::span<uint8_t const> body) {}; ///< Decodes its body.
     FieldCaps fieldCaps = nullptr; ///< Its fields' own caps; none (null) where the body's cap is all.
 };
 

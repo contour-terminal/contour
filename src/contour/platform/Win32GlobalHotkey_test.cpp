@@ -31,7 +31,7 @@ using vtbackend::Modifiers;
 namespace
 {
 
-auto const UnboundChord =
+auto const unboundChord =
     HotkeyChord { .modifiers = Modifiers { Modifier::Control, Modifier::Alt, Modifier::Shift },
                   .key = Key::F19 };
 
@@ -57,7 +57,7 @@ TEST_CASE("Win32GlobalHotkey registers an unbound chord", "[native][win32][globa
     auto hotkey = Win32GlobalHotkey {};
     auto settled = std::optional<HotkeyResult> {};
     auto const result = hotkey.registerHotkey(
-        UnboundChord, [](std::string const&) {}, [&settled](HotkeyResult answer) { settled = answer; });
+        unboundChord, [](std::string const&) {}, [&settled](HotkeyResult answer) { settled = answer; });
     CHECK(result.has_value());
     REQUIRE(settled.has_value());
     CHECK(settled->has_value());
@@ -70,8 +70,10 @@ TEST_CASE("Win32GlobalHotkey calls back when WM_HOTKEY arrives", "[native][win32
         SKIP("Requires the native Windows platform.");
     auto hotkey = Win32GlobalHotkey {};
     auto presses = 0;
-    REQUIRE(
-        hotkey.registerHotkey(UnboundChord, [&presses](std::string const&) { ++presses; }, {}).has_value());
+    auto onPressed = [&presses](std::string const&) {
+        ++presses;
+    };
+    REQUIRE(hotkey.registerHotkey(unboundChord, onPressed, {}).has_value());
 
     deliverHotkey(hotkey.registeredId() + 1000); // another hot key's id
     CHECK(presses == 0);
@@ -88,15 +90,15 @@ TEST_CASE("Win32GlobalHotkey reports a taken chord", "[native][win32][globalhotk
     if (!onNativeWindows())
         SKIP("Requires the native Windows platform.");
     auto first = Win32GlobalHotkey {};
-    REQUIRE(first.registerHotkey(UnboundChord, [](std::string const&) {}, {}).has_value());
+    REQUIRE(first.registerHotkey(unboundChord, [](std::string const&) {}, {}).has_value());
 
     auto second = Win32GlobalHotkey {};
-    auto const taken = second.registerHotkey(UnboundChord, [](std::string const&) {}, {});
+    auto const taken = second.registerHotkey(unboundChord, [](std::string const&) {}, {});
     REQUIRE_FALSE(taken.has_value());
     CHECK(taken.error() == HotkeyError::AlreadyTaken);
 
     first.unregisterHotkey();
-    CHECK(second.registerHotkey(UnboundChord, [](std::string const&) {}, {}).has_value());
+    CHECK(second.registerHotkey(unboundChord, [](std::string const&) {}, {}).has_value());
 }
 
 TEST_CASE("Win32GlobalHotkey refuses a key without a row", "[native][win32][globalhotkey]")
@@ -115,7 +117,7 @@ TEST_CASE("Win32GlobalHotkey is unsupported off the native Windows platform", "[
     if (onNativeWindows())
         SKIP("Covers the other platform plugins.");
     auto hotkey = Win32GlobalHotkey {};
-    auto const result = hotkey.registerHotkey(UnboundChord, [](std::string const&) {}, {});
+    auto const result = hotkey.registerHotkey(unboundChord, [](std::string const&) {}, {});
     REQUIRE_FALSE(result.has_value());
     CHECK(result.error() == HotkeyError::Unsupported);
 }
